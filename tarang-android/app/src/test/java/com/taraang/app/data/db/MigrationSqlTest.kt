@@ -7,7 +7,7 @@ import org.junit.Test
 /**
  * 스키마 마이그레이션 검사(TaraangDatabase KDoc 규칙). 기기 없이 sqlite-jdbc로:
  * 동결된 1.json으로 만든 DB에 실제 행을 넣고 → 앱이 쓰는 [MIGRATION_1_2_SQL]을 돌린 뒤 →
- * (1) 행이 그대로 남는지 (2) 표 구조가 Room이 내보낸 2.json과 같은지 본다.
+ * (1) 행이 그대로 남는지 (2) 표 구조가 Room이 내보낸 2.json과 같은지 본다. v2 → v3([MIGRATION_2_3_SQL])도 같은 방식이다.
  */
 class MigrationSqlTest {
 
@@ -63,6 +63,73 @@ class MigrationSqlTest {
             assertEquals(1L, db.queryLong(SessionQueries.COUNT_COUNTED_AT_LEVEL, mapOf("level" to 2, "minDurationMs" to min)))
             assertEquals(0L, db.queryLong(SessionQueries.COUNT_COUNTED_AT_LEVEL, mapOf("level" to 4, "minDurationMs" to min)))
         }
+    }
+
+    private fun SqliteTestDb.insertV2Rows() {
+        exec(
+            "INSERT INTO sessions (id, courseId, courseLevel, mode, startedAtMs, endedAtMs, interrupted, courseJson, courseDistanceM, drivenM) " +
+                "VALUES ('s1', 'L4-x', 4, 'LIVE', 100, 400000, 0, '{}', 1000, 800.0)",
+        )
+        exec("INSERT INTO events (sessionId, type, timestampMs, lat, lon, maneuverIndex, detail) VALUES ('s1', 'TURN_SIGNAL_MISSED', 150, 35.231, 129.084, 3, 'd')")
+        exec("INSERT INTO feelings (sessionId, maneuverIndex, feeling) VALUES ('s1', 3, 'TENSE')")
+        exec(
+            "INSERT INTO goals (id, name, originLat, originLon, destinationLat, destinationLon, skillsJson, hardSpotsJson, createdAtMs) " +
+                "VALUES ('g1', '출근', 35.2, 129.0, 35.3, 129.1, '{}', '[{\"id\":\"h\",\"lat\":35.25,\"lon\":129.05,\"label\":\"x\"}]', 1)",
+        )
+    }
+
+    private fun SqliteTestDb.assertMatchesSchema(version: Int) {
+        SqliteTestDb.fromSchema(version).use { fresh ->
+            tables.forEach { t ->
+                assertEquals("$t columns", fresh.columns(t), columns(t))
+                assertEquals("$t indices", fresh.indices(t), indices(t))
+            }
+        }
+    }
+
+    @Test
+    fun `v2 to v3 keeps every row and matches the exported v3 schema`() {
+        SqliteTestDb.fromSchema(2).use { db ->
+            db.insertV2Rows()
+
+            MIGRATION_2_3_SQL.forEach(db::exec)
+
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM sessions WHERE id = 's1' AND courseDistanceM = 1000 AND drivenM = 800.0"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM events WHERE type = 'TURN_SIGNAL_MISSED'"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM feelings WHERE feeling = 'TENSE'"))
+            // 옛 목표는 코스가 없다("코스 필요"). 어려운 지점은 그대로.
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM goals WHERE id = 'g1' AND courseJson IS NULL AND hardSpotsJson LIKE '%35.25%'"))
+            db.exec("UPDATE goals SET courseJson = '{}' WHERE id = 'g1'")
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM goals WHERE courseJson IS NOT NULL"))
+            // 목표를 지우면 코스도 같은 행이라 함께 사라진다.
+            db.exec("DELETE FROM goals WHERE id = 'g1'")
+            assertEquals(0L, db.queryLong("SELECT COUNT(*) FROM goals WHERE courseJson IS NOT NULL"))
+
+            db.assertMatchesSchema(3)
+        }
+    }
+
+    @Test
+    fun `v1 to v3 chain keeps rows and matches the exported v3 schema`() {
+        SqliteTestDb.fromSchema(1).use { db ->
+            db.exec("INSERT INTO sessions (id, courseId, courseLevel, mode, startedAtMs, endedAtMs, interrupted) VALUES ('s1', 'L2-x', 2, 'LIVE', 100, 400000, 0)")
+            db.exec(
+                "INSERT INTO goals (id, name, originLat, originLon, destinationLat, destinationLon, skillsJson, hardSpotsJson, createdAtMs) " +
+                    "VALUES ('g1', '출근', 35.2, 129.0, 35.3, 129.1, '{}', '[]', 1)",
+            )
+            (MIGRATION_1_2_SQL + MIGRATION_2_3_SQL).forEach(db::exec)
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM sessions WHERE courseJson IS NULL AND courseDistanceM IS NULL"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM goals WHERE courseJson IS NULL"))
+            db.assertMatchesSchema(3)
+        }
+    }
+
+    @Test
+    fun `v2 schema file is frozen`() {
+        // 2.json은 이미 나간 v2의 근거다. 바꿔야 한다면 버전을 올린다.
+        val text = SqliteTestDb.schemaFile(2).readText()
+        assertTrue(text.contains("\"version\": 2"))
+        assertTrue(text.contains("015ef1d1d966ffd8176fbf5efb84303f"))
     }
 
     @Test

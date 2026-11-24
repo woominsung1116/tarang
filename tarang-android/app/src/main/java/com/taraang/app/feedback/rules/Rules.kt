@@ -92,7 +92,7 @@ class SchoolZoneSpeedRule(private val config: FeedbackConfig) : FeedbackRule {
             events += RuleEvent(DriveEventType.SCHOOL_ZONE_SPEEDING, "제한 ${limit.toInt()}km/h, 추정 ${ctx.speedKmh?.toInt()}km/h")
         }
         if (!over.inEpisode || spokenInZone) return null
-        return FeedbackCandidate(type, FeedbackMessages.SCHOOL_ZONE_SPEED)
+        return FeedbackCandidate(type, FeedbackMessages.schoolZoneSpeed(limit.toInt()))
     }
 
     override fun onSpoken(ctx: TickContext) {
@@ -147,6 +147,7 @@ class TurnSignalRule(private val config: FeedbackConfig) : FeedbackRule {
 
     private val judge = TurnSignalJudge(config)
     private var naggedTurnId = -1
+    private var naggedAtMs: Long? = null
 
     override fun evaluate(ctx: TickContext, events: MutableList<RuleEvent>): FeedbackCandidate? {
         val turn = ctx.turn ?: return null
@@ -158,16 +159,47 @@ class TurnSignalRule(private val config: FeedbackConfig) : FeedbackRule {
         }
         val expected = TurnSignalJudge.expectedSignal(turn.kind) ?: return null
         if (turn.id == naggedTurnId || signal == expected || turn.distanceM > config.turnSignalNagDistanceM) return null
+        // TBT가 흔들려 같은 회전에 새 id가 붙은 경우만 막는다: 안내한 회전을 아직 못 지났을 때(id는 늘기만 한다).
+        // 안내한 회전을 실제로 지난 뒤의 새 회전은 바로 안내한다. 못 지난 채 경로가 바뀐 경우를 위해 시간 상한을 둔다.
+        val last = naggedAtMs
+        if (last != null && naggedTurnId > ctx.lastPassedTurnId && ctx.nowMs - last < config.turnSignalRenagMs) return null
         return FeedbackCandidate(type, FeedbackMessages.TURN_SIGNAL)
     }
 
     override fun onSpoken(ctx: TickContext) {
         ctx.turn?.let { naggedTurnId = it.id }
+        naggedAtMs = ctx.nowMs
     }
 
     override fun reset() {
         naggedTurnId = -1
+        naggedAtMs = null
     }
+}
+
+/**
+ * 우선순위 5. 내 길 지점(사용자가 찍은 지점·지난 주행 실수, [com.taraang.app.feedback.KnownSpots]) 150~50m 전에 지점당 한 번 예고한다.
+ * 50m 안까지 다른 발화에 밀리면 그 지점은 포기한다(추적기가 넘긴다). 같은 우선순위인 [SkillPreviewRule]보다 규칙 목록 앞에 둔다.
+ * 이벤트로 기록하지 않는다(ARCHITECTURE.md 5장).
+ */
+class KnownSpotPreviewRule(private val config: FeedbackConfig) : FeedbackRule {
+    override val type = FeedbackType.KNOWN_SPOT_PREVIEW
+    override val requires = setOf(SignalKey.POSITION)
+
+    private val announced = mutableSetOf<Int>()
+
+    override fun evaluate(ctx: TickContext, events: MutableList<RuleEvent>): FeedbackCandidate? {
+        val next = ctx.nextKnownSpot ?: return null
+        if (next.spot.id in announced || next.distanceM > config.knownSpotPreviewMaxM || next.distanceM < config.knownSpotPreviewMinM) return null
+        return FeedbackCandidate(type, FeedbackMessages.knownSpot(next.spot.kind, next.spot.maneuver, next.spot.label))
+    }
+
+    override fun onSpoken(ctx: TickContext) {
+        ctx.nextKnownSpot?.let { announced += it.spot.id }
+    }
+
+    // 위치가 잠시 끊겨도 이미 예고한 지점은 다시 말하지 않는다.
+    override fun reset() = Unit
 }
 
 /**

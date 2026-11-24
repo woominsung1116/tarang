@@ -11,6 +11,15 @@ data class FeedbackConfig(
     val maxMessagesPerDrive: Int = 12, // 코칭 가설값
     val sameTypeCooldownMs: Long = 60_000, // 코칭 가설값
     val silentNearTurnM: Double = 20.0, // 코칭 가설값: 회전 조작 중에는 말하지 않는다
+    /** 코칭 가설값: 깜빡이 안내는 최소 간격을 건너뛰므로 따로 상한을 둬 [maxMessagesPerDrive]의 나머지를 높은 우선순위 몫으로 남긴다. */
+    val maxTurnSignalNagsPerDrive: Int = 6,
+    /** 코칭 가설값: 깜빡이 안내 바로 뒤에 다른 안내가 붙지 않게 쉬는 시간. */
+    val afterNagBreathMs: Long = 3_000,
+    /**
+     * 코칭 가설값: 안내한 회전을 아직 지나지 않았는데 회전 id가 새로 생기면(TBT 종류 흔들림·거리 튐) 이 시간 안에는 다시 말하지 않는다.
+     * 안내한 회전을 지난 뒤의 새 회전에는 적용하지 않는다. 회전을 못 지난 채 경로가 바뀐 경우에 막힘이 끝나는 상한이다.
+     */
+    val turnSignalRenagMs: Long = 8_000,
 
     // 방향지시등
     val turnSignalNagDistanceM: Double = 50.0, // 코칭 가설값: 기록 판정(40m)보다 먼저 한 번 알려 줄 여유
@@ -37,6 +46,14 @@ data class FeedbackConfig(
     // 연습 기술 예고
     val skillPreviewMaxM: Double = 150.0, // 코칭 가설값
     val skillPreviewMinM: Double = 50.0, // 코칭 가설값
+
+    // 내 길 지점 예고(4단계, ARCHITECTURE.md 5장). 모두 코칭 가설값
+    val knownSpotPreviewMaxM: Double = 150.0, // 연습 기술 예고와 같은 창
+    val knownSpotPreviewMinM: Double = 50.0,
+    /** 코스 선을 따라 이 거리 안의 지점은 하나로 합친다(같은 교차로에서 두 문장이 나오지 않게). */
+    val knownSpotMergeM: Double = 30.0,
+    /** 지점 예고는 같은 타입 쿨다운을 건너뛰므로(지점당 1회) 따로 상한을 둬 주행당 상한의 나머지를 다른 타입 몫으로 남긴다. */
+    val maxKnownSpotPreviewsPerDrive: Int = 6,
     val maneuverReachedM: Double = 25.0,
     val maneuverMatchM: Double = 80.0,
 

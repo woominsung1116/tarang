@@ -6,12 +6,14 @@ import com.taraang.app.core.AppResult
 import com.taraang.app.core.Clock
 import com.taraang.app.core.Logger
 import com.taraang.app.domain.model.DriveEvent
+import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSession
 import com.taraang.app.domain.model.DriveSummary
 import com.taraang.app.domain.model.FeedbackMessage
 import com.taraang.app.domain.model.FeedbackSettings
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.SegmentFeeling
+import com.taraang.app.domain.model.PastMistake
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.repository.DriveRepository
 import com.taraang.app.domain.repository.SettingsRepository
@@ -45,6 +47,8 @@ class DriveControllerStateTest {
             AppResult.Ok(started.first { it.id == sessionId }.copy(endedAtMs = 1))
         override suspend fun saveFeelings(feelings: List<SegmentFeeling>) = AppResult.Ok(Unit)
         override suspend fun summary(sessionId: String): AppResult<DriveSummary> = AppResult.Err(AppError.Storage("n/a"))
+        override suspend fun eventCounts(): AppResult<Map<String, Map<DriveEventType, Int>>> = AppResult.Ok(emptyMap())
+        override suspend fun lastDriveMistakes(courseId: String, mode: SignalMode): AppResult<List<PastMistake>> = AppResult.Ok(emptyList())
         override suspend fun levelProgress() = LevelProgress(1, 0, 3)
         override suspend fun closeInterruptedSessions() = 0
         override suspend fun deleteAllHistory(): AppResult<Unit> = AppResult.Ok(Unit)

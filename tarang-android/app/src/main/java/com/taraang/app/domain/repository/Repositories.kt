@@ -1,15 +1,19 @@
 package com.taraang.app.domain.repository
 
+import com.taraang.app.core.AppError
 import com.taraang.app.core.AppResult
 import com.taraang.app.core.LatLng
 import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.DemoGoal
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveSession
+import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSummary
 import com.taraang.app.domain.model.FeedbackMessage
 import com.taraang.app.domain.model.FeedbackSettings
 import com.taraang.app.domain.model.GoalRoute
 import com.taraang.app.domain.model.LevelProgress
+import com.taraang.app.domain.model.PastMistake
 import com.taraang.app.domain.model.SegmentFeeling
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.model.Skill
@@ -26,9 +30,27 @@ interface CourseRepository {
 
     /** 목표 경로(출발→도착)를 운전 기술 단위로 분해한다(IDEA 3.1). 서버 `/v1/route-skills`. 결과는 저장하지 않아도 되는 계산값. */
     suspend fun analyzeRoute(origin: LatLng, destination: LatLng): AppResult<Map<Skill, Int>>
+    /**
+     * 목표 경로 → 4단계 편도 코스(ARCHITECTURE.md 4.2 `/v1/goal-course`). 번들 시연 목표 일치 → 서버 → Err 순.
+     * 저장하지 않는다(목표 저장이 [com.taraang.app.domain.model.GoalRoute.course]로 함께 저장한다).
+     */
+    suspend fun goalCourse(origin: LatLng, destination: LatLng): AppResult<Course>
+    /** 번들 시연 목표(이름·도착·어려운 지점). 목표 화면 "시연값 채우기"가 쓴다. 번들에 없으면 null. */
+    suspend fun demoGoal(): DemoGoal?
     suspend fun get(courseId: String): Course?
+    /**
+     * 최근 서버 실패 기억을 지운다. 사용자가 "다시 시도"를 눌렀을 때 부르면 다음 [recommend]가 바로 서버를 부른다.
+     * 서버 주소를 바꾸면 기억은 저절로 쓰이지 않는다(주소별 기억). 기억이 없는 구현(미리보기·테스트 가짜)은 할 일이 없다.
+     */
+    fun forgetServerFailure() = Unit
     /** 번들 코스의 출발지. 시연·오프라인 기본값. */
     fun demoOrigin(): LatLng
+    /**
+     * 번들 시연 코스(부산대)만 준다. 서버를 부르지 않는다. 홈 "부산대 시연 코스 보기"가 쓴다(지금 위치와 무관하게 시연 주행을 보이려고).
+     * 출처는 [com.taraang.app.domain.model.CourseSource.DEMO_FAR](내비로 시작하지 않고 시연 모드로만). 단계 고르기 규칙은 [recommend]의 번들 대체와 같다.
+     * 번들이 없는 구현(미리보기·테스트 가짜)은 코스 없음.
+     */
+    suspend fun demoCourses(level: Int): AppResult<List<Course>> = AppResult.Err(AppError.NoCourse("시연 코스 없음"))
 }
 
 interface GoalRepository {
@@ -48,6 +70,13 @@ interface DriveRepository {
     suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double? = null, interrupted: Boolean = false): AppResult<DriveSession>
     suspend fun saveFeelings(feelings: List<SegmentFeeling>): AppResult<Unit>
     suspend fun summary(sessionId: String): AppResult<DriveSummary>
+    /**
+     * 같은 코스·같은 방식([mode], LIVE/REPLAY)의 직전 정상 종료 주행 1회에서 실수한 곳(내 길 지점 예고 입력, ARCHITECTURE.md 5·6장).
+     * 변환은 [PastMistake.from]. 지난 주행이 없으면 빈 목록.
+     */
+    suspend fun lastDriveMistakes(courseId: String, mode: SignalMode): AppResult<List<PastMistake>>
+    /** 지난 주행 목록 표시용: 세션 id → 종류별 기록 수. 읽기 전용, 한 번의 조회. 모르는 종류는 빠진다. */
+    suspend fun eventCounts(): AppResult<Map<String, Map<DriveEventType, Int>>>
     suspend fun levelProgress(): LevelProgress
     /** 앱 시작 시 끝나지 않은 세션을 "중단됨"으로 닫는다. */
     suspend fun closeInterruptedSessions(): Int
@@ -78,6 +107,8 @@ data class LiveDriveState(
     val farFromStartM: Double? = null,
     /** 실차 시작 때 내비가 경로 요청에 답하지 않았다(요청은 갔을 수 있다). */
     val naviUnconfirmed: Boolean = false,
+    /** 코스 선을 따라 진행한 거리(주행 지도의 지나온 구간 표시용). 코스 선이 없으면 null. 판정에는 쓰지 않는다. */
+    val progressAlongM: Double? = null,
 )
 
 /** 실차 시작 때 내비 단계에서 알게 된 것. 주행 화면 안내에 쓴다. */

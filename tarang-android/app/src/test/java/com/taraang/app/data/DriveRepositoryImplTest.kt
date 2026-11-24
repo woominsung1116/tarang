@@ -145,4 +145,17 @@ class DriveRepositoryImplTest {
         repeat(5) { db.sessions += db.session("r$it", 0, 10 * minutes, mode = "REPLAY", level = 2) }
         assertEquals(LevelProgress(1, 0, DriveRepositoryImpl.REQUIRED_TO_ADVANCE), db.repo().levelProgress())
     }
+
+    @Test
+    fun `eventCounts groups every session's records by type in one read and drops unknown types`() = runBlocking {
+        db.events += EventEntity(sessionId = "a", type = "HARD_BRAKE", timestampMs = 1, lat = null, lon = null, maneuverIndex = null, detail = "")
+        db.events += EventEntity(sessionId = "a", type = "HARD_BRAKE", timestampMs = 2, lat = null, lon = null, maneuverIndex = null, detail = "")
+        db.events += EventEntity(sessionId = "a", type = "TURN_SIGNAL_OK", timestampMs = 3, lat = null, lon = null, maneuverIndex = 0, detail = "")
+        db.events += EventEntity(sessionId = "b", type = "SOMETHING_NEW", timestampMs = 4, lat = null, lon = null, maneuverIndex = null, detail = "")
+        val counts = (db.repo().eventCounts() as AppResult.Ok).value
+        assertEquals(
+            mapOf("a" to mapOf(com.taraang.app.domain.model.DriveEventType.HARD_BRAKE to 2, com.taraang.app.domain.model.DriveEventType.TURN_SIGNAL_OK to 1)),
+            counts,
+        )
+    }
 }

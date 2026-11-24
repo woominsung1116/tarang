@@ -6,6 +6,7 @@ import com.taraang.app.domain.signal.NaviSnapshot
 import com.taraang.app.domain.signal.SignalKey
 import com.taraang.app.domain.signal.VehicleSnapshot
 import com.taraang.app.feedback.FeedbackCandidate
+import com.taraang.app.feedback.KnownSpotProgress
 import com.taraang.app.feedback.ManeuverProgress
 import com.taraang.app.feedback.SchoolZoneState
 import com.taraang.app.feedback.TrackedTurn
@@ -23,6 +24,10 @@ data class TickContext(
     /** 아직 안 지난 첫 "연습 기술" 지점([SkillPreviewRule.practiceSkills]). 연습 대상이 아닌 지점은 건너뛴다. */
     val nextPracticeManeuver: ManeuverProgress?,
     val offCourse: Boolean,
+    /** [com.taraang.app.feedback.TurnTracker.lastPassedId]. 깜빡이 재안내가 "같은 회전인가"를 본다. */
+    val lastPassedTurnId: Int = -1,
+    /** 아직 예고할 수 있는 다음 내 길 지점([com.taraang.app.feedback.KnownSpotTracker]). 지점이 없거나 아직 코스 밖이면 null. */
+    val nextKnownSpot: KnownSpotProgress? = null,
 )
 
 /** 기록할 주행 이벤트. 세션·위치·코스 지점은 엔진이 채운다. */

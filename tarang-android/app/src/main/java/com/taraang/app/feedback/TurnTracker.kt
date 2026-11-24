@@ -22,6 +22,10 @@ class TurnTracker(private val config: FeedbackConfig = FeedbackConfig()) {
     private var passedAt: LatLng? = null
     private var passedAtMs: Long? = null
 
+    /** 마지막으로 지난 회전의 [TrackedTurn.id]. 아직 없으면 -1. id는 늘기만 하므로 "이 id의 회전을 지났나"를 크기로 본다. */
+    var lastPassedId: Int = -1
+        private set
+
     /** 회전 지점 앞뒤 [FeedbackConfig.silentNearTurnM] 안이면 true. */
     var nearTurn: Boolean = false
         private set
@@ -38,6 +42,7 @@ class TurnTracker(private val config: FeedbackConfig = FeedbackConfig()) {
         if (prev != null && prev.kind.isManeuver && prev.id != next?.id && prev.distanceM <= config.turnSignalJudgeDistanceM) {
             passedAt = position
             passedAtMs = nowMs
+            lastPassedId = prev.id
         }
         current = next
         nearTurn = isApproaching(next) || isJustPassed(position, nowMs)

@@ -1,0 +1,228 @@
+{
+ "schemaVersion": 1,
+ "origin": {
+  "lat": 35.231,
+  "lon": 129.084
+ },
+ "generatedAt": "2026-11-24T00:00:00Z",
+ "dataNotes": [
+  "어린이보호구역은 학교·유치원 등 시설 주변 150m로 어림한 범위예요"
+ ],
+ "attributions": [
+  "신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)",
+  "보호구역·사고다발지역: 공공데이터포털(data.go.kr) 전국어린이보호구역·노인장애인보호구역·교통사고다발지역 표준데이터",
+  "차로 수·제한속도: 국토교통부 국가교통정보센터 표준노드링크(2026-10-14), 공공데이터포털(data.go.kr)",
+  "도로 데이터 © OpenStreetMap contributors (ODbL)"
+ ],
+ "courses": [
+  {
+   "id": "L4-G-35.231-129.084-35.221-129.087-2a8636f9",
+   "level": 4,
+   "title": "금정로·오시게로 경유 목표 경로",
+   "distanceM": 1492,
+   "destination": {
+    "lat": 35.221018,
+    "lon": 129.08701
+   },
+   "path": [
+    [
+     35.230986,
+     129.084092
+    ],
+    [
+     35.230443,
+     129.083966
+    ],
+    [
+     35.230372,
+     129.084023
+    ],
+    [
+     35.230237,
+     129.084811
+    ],
+    [
+     35.229026,
+     129.084488
+    ],
+    [
+     35.228339,
+     129.085991
+    ],
+    [
+     35.22634,
+     129.08575
+    ],
+    [
+     35.224572,
+     129.085592
+    ],
+    [
+     35.224535,
+     129.085762
+    ],
+    [
+     35.224285,
+     129.086506
+    ],
+    [
+     35.223906,
+     129.087706
+    ],
+    [
+     35.223851,
+     129.087855
+    ],
+    [
+     35.223729,
+     129.08807
+    ],
+    [
+     35.223593,
+     129.088576
+    ],
+    [
+     35.223446,
+     129.088537
+    ],
+    [
+     35.223148,
+     129.08843
+    ],
+    [
+     35.222541,
+     129.088138
+    ],
+    [
+     35.222182,
+     129.087918
+    ],
+    [
+     35.220943,
+     129.087211
+    ],
+    [
+     35.221018,
+     129.08701
+    ]
+   ],
+   "waypoints": [
+    [
+     35.228894,
+     129.084776
+    ],
+    [
+     35.224487,
+     129.085904
+    ]
+   ],
+   "maneuvers": [
+    {
+     "index": 0,
+     "skill": "RIGHT_TURN",
+     "street": "금강로",
+     "lat": 35.230237,
+     "lon": 129.084811,
+     "distanceFromStartM": 144.0,
+     "confidence": "UNKNOWN"
+    },
+    {
+     "index": 1,
+     "skill": "SCHOOL_ZONE",
+     "street": "금강로",
+     "lat": 35.229306,
+     "lon": 129.084563,
+     "distanceFromStartM": 250.0,
+     "confidence": "ESTIMATED"
+    },
+    {
+     "index": 2,
+     "skill": "LEFT_TURN_SIGNALIZED",
+     "street": "장전로",
+     "lat": 35.229026,
+     "lon": 129.084488,
+     "distanceFromStartM": 281.8,
+     "confidence": "VERIFIED"
+    },
+    {
+     "index": 3,
+     "skill": "RIGHT_TURN",
+     "street": "금정로",
+     "lat": 35.228339,
+     "lon": 129.085991,
+     "distanceFromStartM": 438.3,
+     "confidence": "VERIFIED"
+    },
+    {
+     "index": 4,
+     "skill": "LEFT_TURN_SIGNALIZED",
+     "street": "식물원로",
+     "lat": 35.224572,
+     "lon": 129.085592,
+     "distanceFromStartM": 858.7,
+     "confidence": "VERIFIED"
+    },
+    {
+     "index": 5,
+     "skill": "RIGHT_TURN",
+     "street": "오시게로",
+     "lat": 35.223593,
+     "lon": 129.088576,
+     "distanceFromStartM": 1151.7,
+     "confidence": "VERIFIED"
+    },
+    {
+     "index": 6,
+     "skill": "RIGHT_TURN",
+     "street": "",
+     "lat": 35.220943,
+     "lon": 129.087211,
+     "distanceFromStartM": 1472.1,
+     "confidence": "UNKNOWN"
+    }
+   ],
+   "skillCounts": {
+    "LEFT_TURN_SIGNALIZED": 2,
+    "RIGHT_TURN": 4,
+    "SCHOOL_ZONE": 1
+   },
+   "warnings": [
+    "어린이보호구역을 지나요 — 시속 30 이하로 천천히"
+   ],
+   "debug": {
+    "navMatch": 1.0,
+    "road": {
+     "maxSpeedKmh": 60,
+     "maxSpeedConfidence": "VERIFIED",
+     "matchedShare": 1.0,
+     "speedVerifiedShare": 0.893,
+     "speedEstimatedShare": 0.107,
+     "stretches": {
+      "FAST_ROAD": 1,
+      "WIDE_ROAD": 1,
+      "MULTI_LANE_ROAD": 1
+     }
+    }
+   }
+  }
+ ],
+ "demoGoal": {
+  "name": "회사 지하주차장 가기",
+  "destination": {
+   "lat": 35.221018,
+   "lon": 129.08701
+  },
+  "hardSpots": [
+   {
+    "label": "겁나는 좌회전",
+    "lat": 35.229026,
+    "lon": 129.084488
+   },
+   {
+    "label": "지하주차장 입구",
+    "lat": 35.221018,
+    "lon": 129.08701
+   }
+  ]
+ }
+}

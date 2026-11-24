@@ -8,6 +8,9 @@ import com.taraang.app.core.runCatchingApp
 import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.DataConfidence
+import com.taraang.app.domain.model.DemoGoal
+import com.taraang.app.domain.model.HardSpot
+import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.Maneuver
 import com.taraang.app.domain.model.Skill
 import kotlinx.serialization.Serializable
@@ -20,6 +23,8 @@ internal data class CourseResponseDto(
     val origin: LatLonDto,
     val generatedAt: String? = null,
     val dataNotes: List<String> = emptyList(),
+    /** 선택(4.1): 레이어 출처 표기, 맨 끝은 OSM. 없으면(옛 캐시·`demo_pnu.json`) 출처가 `dataNotes`에 섞여 있다. */
+    val attributions: List<String> = emptyList(),
     val courses: List<CourseDto> = emptyList(),
 )
 
@@ -37,7 +42,19 @@ internal data class CourseDto(
     val maneuvers: List<ManeuverDto> = emptyList(),
     val skillCounts: Map<String, Int> = emptyMap(),
     val warnings: List<String> = emptyList(),
+    /** 선택(4.1). 없으면 origin(순환 코스). */
+    val destination: LatLonDto? = null,
 )
+
+/** `assets/courses/demo_goal.json`의 시연 목표(4.1 형식 위에 덧붙인 `demoGoal`). */
+@Serializable
+internal data class DemoGoalFileDto(val demoGoal: DemoGoalDto? = null)
+
+@Serializable
+internal data class DemoGoalDto(val name: String, val destination: LatLonDto, val hardSpots: List<DemoSpotDto> = emptyList())
+
+@Serializable
+internal data class DemoSpotDto(val label: String, val lat: Double, val lon: Double)
 
 @Serializable
 internal data class ManeuverDto(
@@ -59,6 +76,7 @@ internal data class RouteSkillsDto(
     val maneuvers: List<ManeuverDto> = emptyList(),
     val warnings: List<String> = emptyList(),
     val dataNotes: List<String> = emptyList(),
+    val attributions: List<String> = emptyList(),
 )
 
 @Serializable
@@ -68,7 +86,13 @@ internal data class ErrorBodyDto(val error: ErrorDto)
 internal data class ErrorDto(val code: String, val message: String = "")
 
 /** [dropped]: 검증에 걸려 버린 코스 수(로그용). */
-data class ParsedCourses(val origin: LatLng, val courses: List<Course>, val dataNotes: List<String>, val dropped: Int = 0)
+data class ParsedCourses(
+    val origin: LatLng,
+    val courses: List<Course>,
+    val dataNotes: List<String>,
+    val dropped: Int = 0,
+    val attributions: List<String> = emptyList(),
+)
 
 /**
  * 코스 JSON → 도메인. 모르는 필드는 무시하고, 모르는 skill 값의 회전 지점은 버린다(서버가 먼저 확장돼도 앱이 죽지 않게).
@@ -76,7 +100,7 @@ data class ParsedCourses(val origin: LatLng, val courses: List<Course>, val data
  *
  * 서버·캐시 응답은 신뢰하지 않는다(7장 6번). 출발지가 한국 밖이면 응답 전체를 오류로, 코스 하나가 아래 한도를 넘으면
  * 그 코스만 버린다: 경로 2~[MAX_PATH_POINTS]점, 제목 1~[MAX_TITLE]자, 거리 1~[MAX_DISTANCE_M]m, 모든 좌표 한국 범위,
- * 경유지 ≤[MAX_WAYPOINTS], 지점 ≤[MAX_MANEUVERS]개(번호 0~999 중복 없음, 진행 거리 0~코스 거리+[DISTANCE_SLACK_M]),
+ * 경유지 ≤[MAX_WAYPOINTS], 목적지(선택) 한국 범위, 지점 ≤[MAX_MANEUVERS]개(4단계는 [MAX_ROUTE_MANEUVERS]개, 번호 0~999 중복 없음, 진행 거리 0~코스 거리+[DISTANCE_SLACK_M]),
  * 경고 ≤[MAX_WARNINGS]×[MAX_TEXT]자. 데이터 안내문은 너무 긴 것을 빼고 앞 [MAX_WARNINGS]개만 쓴다.
  */
 object CourseJson {
@@ -87,9 +111,12 @@ object CourseJson {
             val dto = json.decodeFromString(CourseResponseDto.serializer(), text)
             val origin = LatLng(dto.origin.lat, dto.origin.lon)
             require(isValidPoint(origin)) { "출발지가 한국 범위 밖" }
-            val courses = dto.courses.mapNotNull { it.toDomain(origin, source) }
-            val notes = dto.dataNotes.filter { it.length <= MAX_TEXT }.take(MAX_WARNINGS)
-            ParsedCourses(origin, courses, notes, dropped = dto.courses.size - courses.size)
+            val notes = texts(dto.dataNotes)
+            // 옛 형식은 출처가 dataNotes에 섞여 있지만 문구로 추측해 가르지 않는다(서버 문구가 바뀌면 조용히 깨진다). 그대로 둔다.
+            val attributions = texts(dto.attributions)
+            // 안내문·출처는 응답 전체의 것이라 코스마다 붙여 화면이 코스만으로 보여 줄 수 있게 한다.
+            val courses = dto.courses.mapNotNull { it.toDomain(origin, source)?.copy(dataNotes = notes, attributions = attributions) }
+            ParsedCourses(origin, courses, notes, dropped = dto.courses.size - courses.size, attributions = attributions)
         }
 
     /**
@@ -109,19 +136,42 @@ object CourseJson {
             dto.skillCounts.mapNotNull { (k, v) -> enumOrNull<Skill>(k)?.let { it to v } }.filter { it.second > 0 }.toMap()
         }
 
+    /**
+     * 시연 목표 파일의 `demoGoal` → 도메인. 이름 1~[MAX_DEMO_NAME]자, 도착·지점 한국 범위, 지점 ≤[MAX_DEMO_SPOTS]개, 지점 이름 1~[MAX_DEMO_LABEL]자.
+     * 하나라도 어기거나 `demoGoal`이 없으면 null(시연값 채우기는 앱 상수로 대체한다). 지점 id는 파일에 없어 순서로 만든다.
+     */
+    fun parseDemoGoal(text: String): DemoGoal? = runCatching {
+        val dto = json.decodeFromString(DemoGoalFileDto.serializer(), text).demoGoal ?: return null
+        val destination = LatLng(dto.destination.lat, dto.destination.lon)
+        if (dto.name.isBlank() || dto.name.length > MAX_DEMO_NAME || !isValidPoint(destination)) return null
+        if (dto.hardSpots.size > MAX_DEMO_SPOTS) return null
+        val spots = dto.hardSpots.mapIndexed { i, s ->
+            val p = LatLng(s.lat, s.lon)
+            if (s.label.isBlank() || s.label.length > MAX_DEMO_LABEL || !isValidPoint(p)) return null
+            HardSpot("demo-$i", p, s.label)
+        }
+        DemoGoal(dto.name, destination, spots)
+    }.getOrNull()
+
+    /** 응답 문장 목록(안내·출처): 너무 긴 것([MAX_TEXT]자 초과)은 빼고 앞 [MAX_WARNINGS]개만. 치명적이지 않다. */
+    private fun texts(list: List<String>): List<String> = list.filter { it.length <= MAX_TEXT }.take(MAX_WARNINGS)
+
     internal fun parseError(text: String): ErrorDto? =
         runCatching { json.decodeFromString(ErrorBodyDto.serializer(), text).error }.getOrNull()
 
     /** 한도를 넘거나 값이 이상하면 null(이 코스만 버린다). */
     private fun CourseDto.toDomain(origin: LatLng, source: CourseSource): Course? {
         if (id.isBlank() || id.length > MAX_ID || level !in 1..4) return null
+        // 4단계는 목표 경로(출퇴근 등)로 만든 편도 코스라 목표 경로 분해와 같은 지점 한도를 쓴다.
+        val maxManeuvers = if (level == LevelProgress.MAX_LEVEL) MAX_ROUTE_MANEUVERS else MAX_MANEUVERS
         if (title.isBlank() || title.length > MAX_TITLE || distanceM !in 1..MAX_DISTANCE_M) return null
-        if (path.size > MAX_PATH_POINTS || waypoints.size > MAX_WAYPOINTS || maneuvers.size > MAX_MANEUVERS) return null
+        if (path.size > MAX_PATH_POINTS || waypoints.size > MAX_WAYPOINTS || maneuvers.size > maxManeuvers) return null
         if (warnings.size > MAX_WARNINGS || warnings.any { it.length > MAX_TEXT }) return null
-        if (skillCounts.size > Skill.entries.size * 2 || skillCounts.values.any { it !in 0..MAX_MANEUVERS }) return null
+        if (skillCounts.size > Skill.entries.size * 2 || skillCounts.values.any { it !in 0..maxManeuvers }) return null
         val points = path.mapNotNull { it.toLatLng() }
         val stops = waypoints.mapNotNull { it.toLatLng() }
-        if (points.size < 2 || !points.all(::isValidPoint) || !stops.all(::isValidPoint)) return null
+        val end = destination?.let { LatLng(it.lat, it.lon) } ?: origin
+        if (points.size < 2 || !points.all(::isValidPoint) || !stops.all(::isValidPoint) || !isValidPoint(end)) return null
         val known = maneuvers.mapNotNull { it.toDomain() }
         if (!known.all { isSaneManeuver(it, distanceM) } || known.map { it.index }.toSet().size != known.size) return null
         return Course(
@@ -136,6 +186,7 @@ object CourseJson {
             skillCounts = skillCounts.mapNotNull { (k, v) -> enumOrNull<Skill>(k)?.let { it to v } }.toMap(),
             warnings = warnings,
             source = source,
+            destination = end,
         )
     }
 
@@ -177,6 +228,10 @@ object CourseJson {
     /** 목표 경로(출퇴근 등)는 연습 코스보다 길 수 있다. */
     private const val MAX_ROUTE_M = 200_000
     private const val MAX_ROUTE_MANEUVERS = 500
+    /** 시연 목표 한도. 목표 화면 입력 한도(`UiConfig.GOAL_NAME_MAX`·`SPOT_LABEL_MAX`·`HARD_SPOTS_MAX`)와 같은 값이라 시연값이 저장 검증에 걸리지 않는다. */
+    private const val MAX_DEMO_NAME = 40
+    private const val MAX_DEMO_LABEL = 30
+    private const val MAX_DEMO_SPOTS = 10
     /** 서버 거리 계산과 경로 길이의 반올림 차이 여유. */
     private const val DISTANCE_SLACK_M = 100.0
 

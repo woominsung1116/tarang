@@ -67,4 +67,6 @@ data class GoalEntity(
     val skillsJson: String,
     val hardSpotsJson: String,
     val createdAtMs: Long,
+    /** v3: 이 목표 경로로 만든 4단계 코스 스냅샷([CourseSnapshot] JSON). 분석 전·v2 행은 null. 목표 행과 함께 지워진다. */
+    val courseJson: String? = null,
 )

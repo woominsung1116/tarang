@@ -1,5 +1,6 @@
 package com.taraang.app.data
 
+import com.taraang.app.core.AppError
 import com.taraang.app.core.AppResult
 import com.taraang.app.core.Clock
 import com.taraang.app.core.LatLng
@@ -12,6 +13,7 @@ import com.taraang.app.data.db.SessionDao
 import com.taraang.app.data.db.SessionEntity
 import com.taraang.app.data.db.TransactionRunner
 import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.DemoGoal
 import com.taraang.app.domain.model.Skill
 import com.taraang.app.domain.repository.CourseRepository
 import kotlinx.coroutines.flow.Flow
@@ -68,6 +70,8 @@ class FakeDriveDb {
         }
         override suspend fun forSession(sessionId: String) = events.filter { it.sessionId == sessionId }.sortedBy { it.timestampMs }
         override suspend fun lastTimestamp(sessionId: String): Long? = events.filter { it.sessionId == sessionId }.maxOfOrNull { it.timestampMs }
+        override suspend fun countsBySessionAndType() =
+            events.groupBy { it.sessionId to it.type }.map { (k, v) -> com.taraang.app.data.db.EventCountRow(k.first, k.second, v.size) }
         override suspend fun deleteAll() = events.size.also { events.clear() }
     }
 
@@ -86,6 +90,8 @@ class FakeDriveDb {
     val courses = object : CourseRepository {
         override suspend fun recommend(origin: LatLng, level: Int, focus: Set<Skill>): AppResult<List<Course>> = AppResult.Ok(emptyList())
         override suspend fun analyzeRoute(origin: LatLng, destination: LatLng): AppResult<Map<Skill, Int>> = AppResult.Ok(emptyMap())
+        override suspend fun goalCourse(origin: LatLng, destination: LatLng): AppResult<Course> = AppResult.Err(AppError.NoCourse("fake"))
+        override suspend fun demoGoal(): DemoGoal? = null
         override suspend fun get(courseId: String): Course? = currentCourse?.takeIf { it.id == courseId }
         override fun demoOrigin() = LatLng(35.231, 129.084)
     }

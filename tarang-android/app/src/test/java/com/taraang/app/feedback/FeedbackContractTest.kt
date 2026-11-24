@@ -18,6 +18,7 @@ import com.taraang.app.domain.signal.TurnKind
 import com.taraang.app.domain.signal.TurnSignalState
 import com.taraang.app.domain.signal.VehicleSnapshot
 import com.taraang.app.domain.signal.WarningType
+import com.taraang.app.ui.UiConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,6 +26,12 @@ import org.junit.Test
 
 /** ARCHITECTURE.md 4.3·5장 계약 명확화(어린이보호구역, 신호 미확인 회전, 붙은 회전, 권한 거부)를 고정한다. */
 class FeedbackContractTest {
+
+    @Test
+    fun `spoken spot labels are cut at the same length the goal screen accepts`() {
+        assertEquals(UiConfig.SPOT_LABEL_MAX, FeedbackMessages.KNOWN_SPOT_LABEL_MAX)
+    }
+
 
     private val all = SignalAvailability(SignalKey.entries.associateWith { SignalStatus.AVAILABLE })
 

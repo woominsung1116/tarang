@@ -2,12 +2,16 @@ package com.taraang.app.feedback
 
 import com.taraang.app.core.LatLng
 import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.CourseMemory
 import com.taraang.app.domain.model.DataConfidence
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.FeedbackMessage
 import com.taraang.app.domain.model.FeedbackSettings
 import com.taraang.app.domain.model.FeedbackType
+import com.taraang.app.domain.model.HardSpot
+import com.taraang.app.domain.model.PastMistake
+import com.taraang.app.domain.model.PastMistakeKind
 import com.taraang.app.domain.model.Skill
 import com.taraang.app.domain.signal.Caution
 import com.taraang.app.domain.signal.CautionType
@@ -32,8 +36,10 @@ private class Harness(
     course: Course = testCourse(),
     settings: FeedbackSettings = FeedbackSettings(),
     var availability: SignalAvailability = allAvailable(),
+    memory: CourseMemory = CourseMemory.EMPTY,
 ) {
-    val engine = FeedbackEngine("s1", course, settings)
+    val engine = FeedbackEngine("s1", course, settings, memory = memory)
+    var speaking = false
     var now = 10_000L
     var position: LatLng = START
     var heading: Pair<Double, Double> = 1.0 to 0.0 // 북, 동 비율
@@ -54,7 +60,7 @@ private class Harness(
             traveledM += step
             position = position.north(step * heading.first).east(step * heading.second)
             each()
-            val r = engine.tick(vehicle, navi.copy(timestampMs = now, position = position), availability, now)
+            val r = engine.tick(vehicle, navi.copy(timestampMs = now, position = position), availability, now, speaking)
             r.message?.let(messages::add)
             events += r.events
             lastSpeed = r.speedKmh
@@ -229,7 +235,8 @@ class FeedbackEngineTest {
         h.kmh = 26.0
         h.run(6_000)
         assertEquals(1, h.recorded(DriveEventType.SCHOOL_ZONE_SPEEDING).size)
-        assertEquals(1, h.spoken(FeedbackType.SCHOOL_ZONE_SPEED).size)
+        // 판정에 쓴 제한속도를 그대로 말한다(늘 "30"이라고 하지 않는다).
+        assertTrue(h.spoken(FeedbackType.SCHOOL_ZONE_SPEED).single().text.contains("시속 20 이하"))
 
         val under = Harness()
         under.navi = under.navi.copy(cautions = listOf(Caution(CautionType.SCHOOL_ZONE, 0)), speedLimitKmh = 20)
@@ -245,6 +252,12 @@ class FeedbackEngineTest {
         h.kmh = 40.0
         h.run(6_000)
         assertTrue(h.recorded(DriveEventType.SCHOOL_ZONE_SPEEDING).isEmpty())
+
+        val over = Harness()
+        over.navi = over.navi.copy(cautions = listOf(Caution(CautionType.SCHOOL_ZONE, 0)), speedLimitKmh = 50)
+        over.kmh = 60.0
+        over.run(6_000)
+        assertTrue(over.spoken(FeedbackType.SCHOOL_ZONE_SPEED).single().text.contains("시속 50 이하"))
     }
 
     @Test
@@ -255,6 +268,7 @@ class FeedbackEngineTest {
             h.kmh = 36.0
             h.run(6_000)
             assertEquals("posted=$posted", 1, h.recorded(DriveEventType.SCHOOL_ZONE_SPEEDING).size)
+            assertTrue("posted=$posted", h.spoken(FeedbackType.SCHOOL_ZONE_SPEED).single().text.contains("시속 30 이하"))
         }
         // 제한속도 신호를 못 받으면 넘어온 값은 믿지 않는다.
         val unavailable = Harness(availability = Harness.allAvailable().without(SignalKey.SPEED_LIMIT))
@@ -379,6 +393,129 @@ class FeedbackEngineTest {
     }
 
     @Test
+    fun `nag still comes right after a skill preview at 40 kmh`() {
+        // 리뷰 H: 150m 예고 → 50m 신호 OFF. 20초 최소 간격에 막히면 23km/h보다 빠를 때 안내가 한 번도 안 나온다.
+        val turnAtM = 400.0
+        val course = testCourse(listOf(maneuver(0, Skill.LEFT_TURN_SIGNALIZED, turnAtM)))
+        val h = Harness(course = course)
+        h.kmh = 40.0
+        h.run(((turnAtM + 40) / (40 / 3.6) * 1000).toLong()) {
+            val remain = turnAtM - traveledM
+            navi = navi.copy(nextTurn = if (remain > -5) NextTurn(TurnKind.LEFT, remain.coerceAtLeast(0.0)) else NextTurn(TurnKind.STRAIGHT, 500.0))
+        }
+        val preview = h.spoken(FeedbackType.SKILL_PREVIEW).single()
+        val nag = h.spoken(FeedbackType.TURN_SIGNAL_MISSING).single()
+        assertTrue("gap ${nag.timestampMs - preview.timestampMs}ms", nag.timestampMs - preview.timestampMs < FeedbackConfig().minGapMs)
+        val nagAtM = turnAtM - (nag.timestampMs - 10_000) / 1000.0 * (40 / 3.6)
+        assertTrue("nag at ${nagAtM}m before", nagAtM in 20.0..50.0)
+        assertEquals(1, h.recorded(DriveEventType.TURN_SIGNAL_MISSED).size)
+    }
+
+    @Test
+    fun `two turns in a row each get their own nag`() {
+        // 리뷰 H: 같은 타입 60초 쿨다운·20초 간격이면 150m 뒤 두 번째 회전 안내가 빠진다.
+        val turns = listOf(200.0, 350.0)
+        val h = Harness()
+        h.kmh = 40.0
+        h.run(((turns.last() + 40) / (40 / 3.6) * 1000).toLong()) {
+            val next = turns.firstOrNull { it - traveledM > -5 }
+            navi = navi.copy(nextTurn = next?.let { NextTurn(TurnKind.RIGHT, (it - traveledM).coerceAtLeast(0.0)) } ?: NextTurn(TurnKind.STRAIGHT, 500.0))
+        }
+        assertEquals(2, h.spoken(FeedbackType.TURN_SIGNAL_MISSING).size)
+        assertEquals(2, h.recorded(DriveEventType.TURN_SIGNAL_MISSED).size)
+        // 회전마다 한 번뿐이다.
+        assertEquals(2, h.messages.size)
+    }
+
+    /** 40km/h로 북쪽으로 달리며 [turns] 지점마다 우회전(방향지시등 꺼짐), [zoneFromM]부터 보호구역(제한 30) 안. */
+    private fun turnsThroughSchoolZone(turns: List<Double>, zoneFromM: Double, ms: Long): Harness {
+        val h = Harness()
+        h.kmh = 40.0
+        h.run(ms) {
+            val next = turns.firstOrNull { it - traveledM > -5 }
+            navi = navi.copy(
+                nextTurn = next?.let { NextTurn(TurnKind.RIGHT, (it - traveledM).coerceAtLeast(0.0)) } ?: NextTurn(TurnKind.STRAIGHT, 500.0),
+                speedLimitKmh = 30,
+                cautions = if (traveledM >= zoneFromM) listOf(Caution(CautionType.SCHOOL_ZONE, 0)) else emptyList(),
+            )
+        }
+        return h
+    }
+
+    @Test
+    fun `school zone speeding is spoken even while turn signal nags keep coming`() {
+        // 리뷰 재현 ①: 150m마다 회전, 100m부터 보호구역. 예전 수정에서는 72초 동안 깜빡이 6번, 보호구역 과속 0번.
+        val h = turnsThroughSchoolZone((1..6).map { it * 150.0 }, zoneFromM = 100.0, ms = 72_000)
+        assertEquals(1, h.recorded(DriveEventType.SCHOOL_ZONE_SPEEDING).size)
+        assertEquals(1, h.spoken(FeedbackType.SCHOOL_ZONE_SPEED).size)
+        assertTrue(h.spoken(FeedbackType.TURN_SIGNAL_MISSING).isNotEmpty())
+    }
+
+    @Test
+    fun `turn signal nags cannot use up the per drive cap`() {
+        // 리뷰 재현 ②: 150m 간격 회전 12개 뒤 보호구역 과속.
+        val turns = (1..12).map { it * 150.0 }
+        val h = turnsThroughSchoolZone(turns, zoneFromM = turns.last() + 60, ms = ((turns.last() + 200) / (40 / 3.6) * 1000).toLong())
+        assertEquals(12, h.recorded(DriveEventType.TURN_SIGNAL_MISSED).size)
+        assertEquals(FeedbackConfig().maxTurnSignalNagsPerDrive, h.spoken(FeedbackType.TURN_SIGNAL_MISSING).size)
+        assertEquals(1, h.spoken(FeedbackType.SCHOOL_ZONE_SPEED).size)
+    }
+
+    @Test
+    fun `a flickering TBT inside 50m does not nag the same turn twice`() {
+        // 리뷰 M: 50m 안에서 TBT 종류가 흔들리거나 거리가 25m 넘게 튀면 회전 id가 새로 생긴다.
+        val flickers: List<(Double) -> NextTurn> = listOf(
+            { remain -> NextTurn(TurnKind.STRAIGHT, remain) },
+            { remain -> NextTurn(TurnKind.RIGHT, remain + 40) },
+        )
+        flickers.forEachIndexed { i, flicker ->
+            val h = Harness()
+            h.kmh = 40.0
+            var flickered = false
+            h.run(((200.0 + 40) / (40 / 3.6) * 1000).toLong()) {
+                val remain = 200.0 - traveledM
+                navi = navi.copy(
+                    nextTurn = when {
+                        remain <= -5 -> NextTurn(TurnKind.STRAIGHT, 500.0)
+                        !flickered && remain < 46 -> flicker(remain).also { flickered = true }
+                        else -> NextTurn(TurnKind.RIGHT, remain.coerceAtLeast(0.0))
+                    },
+                )
+            }
+            assertTrue("case $i", flickered)
+            assertEquals("case $i", 1, h.spoken(FeedbackType.TURN_SIGNAL_MISSING).size)
+        }
+    }
+
+    @Test
+    fun `back to back turns each get a timely nag across speeds and spacings`() {
+        // 리뷰 M(3차): 8초 재안내 금지가 정상 연속 회전의 두 번째 안내를 막았다(60km/h·90m 등).
+        // 간격 50m는 뺀다: 앞 회전을 지나 TBT가 +5m에서 바뀌고 20m 침묵이 끝나면 다음 회전까지 25m 이하라,
+        // 다음 회전 20m 침묵까지 안내할 자리가 5m 이하(틱 한두 번)뿐이고 40m 기록 판정도 이미 지난 뒤다.
+        val tickMs = 250L
+        for (kmh in listOf(40.0, 50.0, 60.0, 80.0)) {
+            for (spacing in listOf(70.0, 90.0, 110.0, 130.0, 150.0)) {
+                val turns = listOf(200.0, 200.0 + spacing)
+                val h = Harness()
+                h.kmh = kmh
+                val remainAtTick = mutableMapOf<Long, Double>()
+                h.run(((turns.last() + 40) / (kmh / 3.6) * 1000).toLong(), tickMs) {
+                    val next = turns.firstOrNull { it - traveledM > -5 }
+                    next?.let { remainAtTick[now] = it - traveledM }
+                    navi = navi.copy(nextTurn = next?.let { NextTurn(TurnKind.RIGHT, (it - traveledM).coerceAtLeast(0.0)) } ?: NextTurn(TurnKind.STRAIGHT, 500.0))
+                }
+                val nags = h.spoken(FeedbackType.TURN_SIGNAL_MISSING)
+                val label = "${kmh.toInt()}km/h ${spacing.toInt()}m"
+                assertEquals(label, 2, nags.size)
+                // 두 번째 안내는 말할 수 있게 된 첫 틱 근처에서 나온다(지나간 회전 +25m에서 침묵이 풀린다).
+                val secondRemain = remainAtTick.getValue(nags[1].timestampMs)
+                val step = kmh / 3.6 * tickMs / 1000.0
+                assertTrue("$label: second nag at ${secondRemain}m", secondRemain >= minOf(50.0, spacing - 25) - 2 * step)
+            }
+        }
+    }
+
+    @Test
     fun `turn signal rule is off without turn signal input`() {
         val h = Harness(availability = Harness.allAvailable().without(SignalKey.TURN_SIGNAL))
         h.kmh = 30.0
@@ -448,6 +585,108 @@ class FeedbackEngineTest {
         h.kmh = 36.0
         h.run(30_000)
         assertTrue(h.spoken(FeedbackType.SKILL_PREVIEW).single().text.contains("신호가 확인되지 않은 좌회전"))
+    }
+
+    @Test
+    fun `nothing but a new warning is chosen while the speaker is talking, and the nag follows when it is done`() {
+        val h = Harness()
+        h.kmh = 30.0
+        h.speaking = true
+        h.run(((120.0 - 35) / (30 / 3.6) * 1000).toLong()) { navi = navi.copy(nextTurn = NextTurn(TurnKind.RIGHT, (120 - traveledM).coerceAtLeast(0.0))) }
+        assertTrue(h.spoken(FeedbackType.TURN_SIGNAL_MISSING).isEmpty())
+        assertEquals(0, h.engine.spokenCount)
+        h.vehicle = h.vehicle.copy(activeWarnings = setOf(WarningType.ENGINE))
+        h.run(250) { navi = navi.copy(nextTurn = NextTurn(TurnKind.RIGHT, (120 - traveledM).coerceAtLeast(0.0))) }
+        h.vehicle = h.vehicle.copy(activeWarnings = emptySet())
+        h.speaking = false
+        h.run(1_000) { navi = navi.copy(nextTurn = NextTurn(TurnKind.RIGHT, (120 - traveledM).coerceAtLeast(0.0))) }
+        assertEquals(listOf(FeedbackType.NEW_WARNING, FeedbackType.TURN_SIGNAL_MISSING), h.messages.map { it.type })
+    }
+
+    // --- 내 길 지점 예고 ---
+
+    private fun spot(northM: Double, label: String = "지점") = HardSpot("h$northM", START.north(northM), label)
+
+    /** 36km/h(초당 10m)로 북쪽 직진. */
+    private fun driveStraight(memory: CourseMemory, course: Course = testCourse(), ms: Long = 70_000, settings: FeedbackSettings = FeedbackSettings()): Harness {
+        val h = Harness(course = course, settings = settings, memory = memory)
+        h.kmh = 36.0
+        h.run(ms)
+        return h
+    }
+
+    private fun Harness.travelAt(msg: FeedbackMessage) = (msg.timestampMs - 10_000) / 1000.0 * 10.0
+
+    @Test
+    fun `a marked spot is previewed once between 150 and 50m before`() {
+        val h = driveStraight(CourseMemory(listOf(spot(500.0, "시장 앞")), emptyList()))
+        val preview = h.spoken(FeedbackType.KNOWN_SPOT_PREVIEW).single()
+        assertEquals("곧 표시해 두신 시장 앞 지점이에요. 천천히 살피세요.", preview.text)
+        assertTrue("at ${h.travelAt(preview)}", 500 - h.travelAt(preview) in 50.0..150.0)
+    }
+
+    @Test
+    fun `a spot already inside 50m at the start is never previewed`() {
+        val h = driveStraight(CourseMemory(listOf(spot(40.0)), emptyList()), ms = 10_000)
+        assertTrue(h.spoken(FeedbackType.KNOWN_SPOT_PREVIEW).isEmpty())
+    }
+
+    @Test
+    fun `a spot whose window is taken by other messages is dropped, not said late`() {
+        // 예고 창 내내 말하는 중이면 창을 놓친 지점은 50m 안에서 늦게 말하지 않는다.
+        val h = Harness(memory = CourseMemory(listOf(spot(300.0)), emptyList()))
+        h.kmh = 36.0
+        h.speaking = true
+        h.run(26_000)
+        h.speaking = false
+        h.run(10_000)
+        assertTrue(h.spoken(FeedbackType.KNOWN_SPOT_PREVIEW).isEmpty())
+    }
+
+    @Test
+    fun `a past mistake on a practice turn gives one spot sentence instead of the skill preview`() {
+        val course = testCourse(listOf(maneuver(0, Skill.LEFT_TURN_SIGNALIZED, 600.0)))
+        val h = driveStraight(CourseMemory(emptyList(), listOf(PastMistake(PastMistakeKind.SIGNAL_MISSED, null, 0))), course)
+        assertEquals("곧 지난번 깜빡이를 놓친 신호 좌회전 구간이에요. 미리 켜 주세요.", h.spoken(FeedbackType.KNOWN_SPOT_PREVIEW).single().text)
+        assertTrue(h.spoken(FeedbackType.SKILL_PREVIEW).isEmpty())
+    }
+
+    @Test
+    fun `two spots 30 seconds apart are both previewed`() {
+        val h = driveStraight(CourseMemory(listOf(spot(400.0), spot(700.0)), emptyList()))
+        assertEquals(2, h.spoken(FeedbackType.KNOWN_SPOT_PREVIEW).size)
+    }
+
+    @Test
+    fun `the seventh spot is not previewed`() {
+        val spots = (1..7).map { spot(it * 300.0) }
+        val h = driveStraight(CourseMemory(spots, emptyList()), ms = 230_000)
+        assertEquals(FeedbackConfig().maxKnownSpotPreviewsPerDrive, h.spoken(FeedbackType.KNOWN_SPOT_PREVIEW).size)
+    }
+
+    @Test
+    fun `spot previews stay silent when turned off in settings`() {
+        val off = FeedbackSettings().let { it.copy(enabled = it.enabled + (FeedbackType.KNOWN_SPOT_PREVIEW to false)) }
+        val h = driveStraight(CourseMemory(listOf(spot(500.0)), emptyList()), settings = off)
+        assertTrue(h.messages.isEmpty())
+    }
+
+    @Test
+    fun `empty memory gives the same drive as before`() {
+        val course = testCourse(listOf(maneuver(0, Skill.RIGHT_TURN, 200.0), maneuver(1, Skill.LEFT_TURN_SIGNALIZED, 600.0)))
+        fun drive(withMemoryArg: Boolean): Pair<List<FeedbackMessage>, List<DriveEvent>> {
+            val h = if (withMemoryArg) Harness(course = course, memory = CourseMemory.EMPTY) else Harness(course = course)
+            h.kmh = 36.0
+            h.run(70_000) {
+                val remain = listOf(200.0, 600.0).firstOrNull { it - traveledM > -5 }?.let { it - traveledM }
+                navi = navi.copy(nextTurn = remain?.let { NextTurn(TurnKind.LEFT, it.coerceAtLeast(0.0)) }, speedLimitKmh = 30)
+            }
+            return h.messages to h.events
+        }
+        val (messages, events) = drive(true)
+        assertEquals(drive(false), messages to events)
+        assertTrue(messages.none { it.type == FeedbackType.KNOWN_SPOT_PREVIEW })
+        assertTrue(messages.any { it.type == FeedbackType.SKILL_PREVIEW })
     }
 
     // --- 급제동 ---

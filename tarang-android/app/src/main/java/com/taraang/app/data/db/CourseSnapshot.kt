@@ -10,7 +10,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * 세션에 저장하는 코스 스냅샷(sessions.courseJson). 도메인 모델은 직렬화 주석을 달지 않으므로 여기서 옮긴다.
+ * 세션·목표에 저장하는 코스 스냅샷(sessions.courseJson, goals.courseJson). 도메인 모델은 직렬화 주석을 달지 않으므로 여기서 옮긴다.
  * 스냅샷 형식이 바뀌어도 옛 행을 읽을 수 있게 모르는 필드는 무시하고, 깨진 값이면 null(코스 다시 찾기)로 둔다.
  */
 internal object CourseSnapshot {
@@ -43,6 +43,10 @@ internal object CourseSnapshot {
         val skillCounts: Map<String, Int>,
         val warnings: List<String>,
         val source: String,
+        /** 없으면(옛 스냅샷·순환 코스) origin. */
+        val destination: Point? = null,
+        val dataNotes: List<String> = emptyList(),
+        val attributions: List<String> = emptyList(),
     )
 
     fun encode(course: Course): String = json.encodeToString(
@@ -61,6 +65,10 @@ internal object CourseSnapshot {
             skillCounts = course.skillCounts.mapKeys { it.key.name },
             warnings = course.warnings,
             source = course.source.name,
+            // 순환 코스는 쓰지 않아 옛 스냅샷과 같은 모양을 유지한다.
+            destination = course.destination.takeIf { it != course.origin }?.toPoint(),
+            dataNotes = course.dataNotes,
+            attributions = course.attributions,
         ),
     )
 
@@ -81,6 +89,9 @@ internal object CourseSnapshot {
             skillCounts = c.skillCounts.mapNotNull { (k, v) -> enumOrNull<Skill>(k)?.let { it to v } }.toMap(),
             warnings = c.warnings,
             source = enumOrNull<CourseSource>(c.source) ?: CourseSource.CACHE,
+            destination = (c.destination ?: c.origin).toLatLng(),
+            dataNotes = c.dataNotes,
+            attributions = c.attributions,
         )
     }.getOrNull()
 

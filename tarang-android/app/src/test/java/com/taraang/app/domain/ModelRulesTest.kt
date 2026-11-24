@@ -30,7 +30,7 @@ class ModelRulesTest {
     fun `a drive that stopped before most of the course is partial`() {
         val course = testCourse(lengthM = 1_000.0)
         fun summary(drivenM: Double?, interrupted: Boolean = false, ended: Long? = 10) = DriveSummary(
-            DriveSession("s", course.id, SignalMode.LIVE, 0, ended, interrupted, drivenM), course, emptyList(), emptyList(), 0, 0, null,
+            DriveSession("s", course.id, SignalMode.LIVE, 0, ended, interrupted, drivenM, course.distanceM), course, emptyList(), emptyList(), 0, 0, null,
         )
         assertTrue(summary(200.0).partial)
         assertTrue(summary(0.0).partial)
@@ -38,6 +38,17 @@ class ModelRulesTest {
         assertFalse(summary(null).partial) // 진행 거리를 모르는 옛 기록
         assertFalse(summary(100.0, interrupted = true).partial) // 중단은 따로 표시한다
         assertFalse(summary(100.0, ended = null).partial)
+    }
+
+    @Test
+    fun `partial uses the course distance stored on the session, like the level progress query`() {
+        // 지금 코스(1km)가 아니라 주행 시작 때 세션에 적은 거리로 판정한다. 단계 진행 SQL도 그 열을 본다.
+        val now = testCourse(lengthM = 1_000.0)
+        fun session(stored: Int?) = DriveSession("s", now.id, SignalMode.LIVE, 0, 10, false, drivenM = 300.0, courseDistanceM = stored)
+        assertFalse(session(400).isPartial())
+        assertTrue(session(1_000).isPartial())
+        assertFalse(session(null).isPartial()) // v1 행: 거리를 모르면 판정하지 않는다
+        assertFalse(DriveSummary(session(400), now, emptyList(), emptyList(), 0, 0, null).partial)
     }
 
     @Test

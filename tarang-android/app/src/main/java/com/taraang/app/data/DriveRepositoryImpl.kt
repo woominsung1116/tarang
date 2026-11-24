@@ -20,6 +20,7 @@ import com.taraang.app.domain.model.DriveSession
 import com.taraang.app.domain.model.DriveSummary
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.SegmentFeeling
+import com.taraang.app.domain.model.PastMistake
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.repository.CourseRepository
 import com.taraang.app.domain.repository.DriveRepository
@@ -102,6 +103,29 @@ class DriveRepositoryImpl(
             is AppResult.Ok -> result.value?.let { AppResult.Ok(it) } ?: AppResult.Err(AppError.Storage("세션 없음: $sessionId"))
             is AppResult.Err -> result
         }
+    }
+
+    /**
+     * "지난번과 비교"와 같은 주행 1회(같은 코스·같은 방식, 정상 종료, 직전)의 실수 지점. 진행 중인 세션은 끝나지 않아 빠지므로
+     * 새 세션을 연 뒤에 불러도 같은 결과다. 모르는 enum 행과 [PastMistake.from]이 버리는 항목은 빠진다.
+     */
+    override suspend fun lastDriveMistakes(courseId: String, mode: SignalMode): AppResult<List<PastMistake>> = storage {
+        tx.run {
+            val last = sessionDao.previousCompleted(courseId, mode.name, before = Long.MAX_VALUE)
+            if (last == null) {
+                emptyList()
+            } else {
+                eventDao.forSession(last.id).mapNotNull { it.toDomainOrNull()?.let(PastMistake::from) } +
+                    feelingDao.forSession(last.id).mapNotNull { it.toDomainOrNull()?.let(PastMistake::from) }
+            }
+        }
+    }
+
+    override suspend fun eventCounts(): AppResult<Map<String, Map<DriveEventType, Int>>> = storage {
+        eventDao.countsBySessionAndType()
+            .mapNotNull { row -> enumValues<DriveEventType>().firstOrNull { it.name == row.type }?.let { Triple(row.sessionId, it, row.n) } }
+            .groupBy({ it.first }, { it.second to it.third })
+            .mapValues { (_, counts) -> counts.toMap() }
     }
 
     override suspend fun levelProgress(): LevelProgress {

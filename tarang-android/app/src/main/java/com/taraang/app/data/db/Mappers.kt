@@ -1,6 +1,8 @@
 package com.taraang.app.data.db
 
 import com.taraang.app.core.LatLng
+import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSession
@@ -26,6 +28,7 @@ internal fun SessionEntity.toDomain() = DriveSession(
     endedAtMs = endedAtMs,
     interrupted = interrupted,
     drivenM = drivenM,
+    courseDistanceM = courseDistanceM,
 )
 
 internal fun DriveEvent.toEntity() = EventEntity(
@@ -66,7 +69,15 @@ internal fun GoalRoute.toEntity() = GoalEntity(
     skillsJson = json.encodeToString(skillsSerializer, skills.mapKeys { it.key.name }),
     hardSpotsJson = json.encodeToString(hardSpotsSerializer, hardSpots.map { HardSpotJson(it.id, it.position.lat, it.position.lon, it.label) }),
     createdAtMs = createdAtMs,
+    courseJson = course?.let { CourseSnapshot.encode(it.asGoalCourse()) },
 )
+
+/**
+ * 목표에 저장된 4단계 코스(사용자가 저장한 "내 길")의 출처. 서버를 못 받아 대신 보여 주는 코스(CACHE·BUNDLED·DEMO_FAR)가 아니므로
+ * 화면이 "저장된 코스"·서버 미연결 안내를 붙이지 않게 [CourseSource.SERVER]로 둔다. 시연 번들에서 만든 코스도 저장하면 같다.
+ * 저장·읽기·코스 저장소 조회가 모두 이 함수 하나를 거친다(이미 BUNDLED로 저장된 옛 행도 읽을 때 맞춘다).
+ */
+internal fun Course.asGoalCourse(): Course = copy(source = CourseSource.SERVER)
 
 internal fun GoalEntity.toDomain(): GoalRoute {
     val skills = runCatching { json.decodeFromString(skillsSerializer, skillsJson) }.getOrDefault(emptyMap())
@@ -74,5 +85,7 @@ internal fun GoalEntity.toDomain(): GoalRoute {
         .toMap()
     val spots = runCatching { json.decodeFromString(hardSpotsSerializer, hardSpotsJson) }.getOrDefault(emptyList())
         .map { HardSpot(it.id, LatLng(it.lat, it.lon), it.label) }
-    return GoalRoute(id, name, LatLng(originLat, originLon), LatLng(destinationLat, destinationLon), skills, spots, createdAtMs)
+    // 깨진 코스 스냅샷은 null("코스 필요")로 읽어 다시 분석하게 한다.
+    val course = courseJson?.let(CourseSnapshot::decode)?.asGoalCourse()
+    return GoalRoute(id, name, LatLng(originLat, originLon), LatLng(destinationLat, destinationLon), skills, spots, createdAtMs, course)
 }

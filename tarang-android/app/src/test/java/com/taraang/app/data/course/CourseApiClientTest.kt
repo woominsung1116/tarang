@@ -232,6 +232,9 @@ class CourseApiClientTest {
         var attempts = 0
         val counting = CourseApiClient.defaultHttpClient().newBuilder()
             .addInterceptor { chain -> attempts++; chain.proceed(chain.request()) }
+            // localhost를 IPv4 하나로만 푼다. 둘이면 끊긴 IPv4 경로 다음에 OkHttp가 ::1을 시도해 연결 거부(재시도 안 함)가 되어
+            // 이 시험이 끊김 재시도가 아니라 IPv6 미수신을 재게 된다. 실제 서버 주소(10.0.2.2 등)는 경로가 하나다.
+            .dns(object : okhttp3.Dns { override fun lookup(hostname: String) = listOf(java.net.InetAddress.getByName("127.0.0.1")) })
             .build()
         val err = (client(counting).fetchCourses(origin, 1) as AppResult.Err).error
         assertTrue(err.toString(), err is AppError.Network)
@@ -255,6 +258,13 @@ class CourseApiClientTest {
 }
 
 class ServerUrlPolicyTest {
+
+    @Test
+    fun `the build default server passes the policy unchanged in debug and release`() {
+        val default = com.taraang.app.BuildConfig.COURSE_SERVER_URL
+        assertEquals(default, ServerUrlPolicy.validate(default, allowCleartext = true))
+        assertEquals(default, ServerUrlPolicy.validate(default, allowCleartext = false))
+    }
 
     @Test
     fun `debug allows https anywhere and http only to emulator host or localhost`() {

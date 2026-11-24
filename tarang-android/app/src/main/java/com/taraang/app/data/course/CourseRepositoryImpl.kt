@@ -3,12 +3,17 @@ package com.taraang.app.data.course
 import com.taraang.app.core.AppError
 import com.taraang.app.core.AppResult
 import com.taraang.app.core.Clock
+import com.taraang.app.core.Geo
 import com.taraang.app.core.LatLng
 import com.taraang.app.core.Logger
 import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
+import com.taraang.app.domain.model.DemoGoal
+import com.taraang.app.domain.model.LevelProgress
+import com.taraang.app.domain.model.NEARBY_COURSE_M
 import com.taraang.app.domain.model.Skill
 import com.taraang.app.domain.repository.CourseRepository
+import com.taraang.app.data.db.asGoalCourse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -24,8 +29,18 @@ fun interface CourseRemote {
     suspend fun routeSkills(origin: LatLng, destination: LatLng): AppResult<Map<Skill, Int>> =
         AppResult.Err(AppError.Server(0, SERVER_DISABLED, "경로 분석 미지원"))
 
+    /**
+     * 목표 경로 → 4단계 편도 코스(`/v1/goal-course`, ARCHITECTURE.md 4.2). 기본은 미지원.
+     * 람다로 만드는 테스트 가짜(fun interface)를 지키려고 [routeSkills]처럼 기본 구현을 둔다. 실패(Err)라 빈 결과로 숨지 않는다.
+     */
+    suspend fun goalCourse(origin: LatLng, destination: LatLng): AppResult<CourseFetch> =
+        AppResult.Err(AppError.Server(0, SERVER_DISABLED, "목표 코스 미지원"))
+
     /** false면 서버를 부르지 않고 바로 캐시·번들로 간다(서버 주소 미설정). 오류가 아니다. */
     suspend fun isEnabled(): Boolean = true
+
+    /** 서버 실패 기억의 열쇠(서버 주소). 바뀌면 기억한 실패를 쓰지 않는다. 주소 개념이 없는 가짜는 빈 문자열. */
+    suspend fun endpointKey(): String = ""
 
     companion object {
         /** 서버 주소가 없어(release 기본) 서버 기능을 쓸 수 없음. userMessage가 이 코드를 구분해 안내한다. */
@@ -48,7 +63,7 @@ fun interface BundledCourseSource {
 }
 
 /**
- * 서버 → 마지막 성공 캐시 → 번들 순으로 대체한다(ARCHITECTURE.md 3장). 예외를 밖으로 던지지 않는다.
+ * 서버 → 마지막 성공 캐시 → 번들 순으로 대체한다(ARCHITECTURE.md 3장). 4단계 목표 코스는 [goalCourse](4.2). 예외를 밖으로 던지지 않는다.
  * 모두 실패하면 서버 오류를 그대로 돌려준다(화면은 userMessage로 안내).
  *
  * 캐시 유효기간은 [CACHE_FRESH_MS](24시간). 지난 캐시도 번들보다는 내 위치에 가까우므로 대체로 쓰되
@@ -62,9 +77,19 @@ class CourseRepositoryImpl(
     private val clock: Clock = Clock.System,
     /** 캐시·번들 읽기와 JSON 해석을 메인 밖에서 하도록 한다. */
     private val workDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** 시연 목표 번들(`courses/demo_goal.json`: 4단계 코스 1개 + `demoGoal`). 없으면 시연 목표 없이 동작한다. */
+    private val demoGoalBundle: BundledCourseSource = BundledCourseSource { null },
+    /** 목표에 저장된 4단계 코스(Room goals.courseJson). [get]이 캐시보다 먼저 찾는다. */
+    private val goalCourses: suspend () -> List<Course> = { emptyList() },
 ) : CourseRepository {
 
     private val mutex = Mutex()
+
+    /** 마지막 서버 실패(주소, 시각, 기억 시간, 오류). [forMs] 동안 [recommend]는 서버를 건너뛰고 바로 대체한다. */
+    private class ServerFailure(val key: String, val atMs: Long, val forMs: Long, val error: AppError)
+
+    @Volatile
+    private var serverFailure: ServerFailure? = null
 
     /** 최근 추천 결과. 화면이 id로 다시 찾을 수 있게 하되 무한히 쌓이지 않게 오래된 것부터 버린다. */
     private val known = object : LinkedHashMap<String, Course>() {
@@ -72,6 +97,11 @@ class CourseRepositoryImpl(
     }
     @Volatile
     private var bundledParsed: ParsedCourses? = null
+    @Volatile
+    private var demoGoalParsed: DemoGoalBundle? = null
+
+    /** 시연 목표 번들 해석 결과. 코스나 목표 중 하나가 계약에 맞지 않으면 그쪽만 null. */
+    private class DemoGoalBundle(val course: Course?, val goal: DemoGoal?)
 
     /** 앱 시작 시 번들을 미리 읽어 [demoOrigin]이 번들 출발지를 돌려주게 한다. */
     suspend fun warmUp() {
@@ -90,14 +120,70 @@ class CourseRepositoryImpl(
             .also { if (it is AppResult.Err) logger.w(TAG, "경로 분석 실패: ${it.error.debugMessage}") }
     }
 
+    /**
+     * 번들 시연 목표 코스와 출발·도착이 각각 [DEMO_MATCH_M] 안이면 번들을 먼저 쓴다(시연 중 서버가 켜져 있어도 id가 바뀌지 않아
+     * 재생 로그와 짝이 맞는다) → 서버 → Err. 목표 경로 계산값이라 캐시 대체는 없다(저장은 목표가 한다).
+     */
+    override suspend fun goalCourse(origin: LatLng, destination: LatLng): AppResult<Course> = withContext(workDispatcher) {
+        demoGoalBundle()?.course
+            ?.takeIf { Geo.distanceM(it.origin, origin) <= DEMO_MATCH_M && Geo.distanceM(it.destination, destination) <= DEMO_MATCH_M }
+            ?.let { return@withContext AppResult.Ok(remember(it)) }
+        if (!remote.isEnabled()) return@withContext AppResult.Err(AppError.Server(0, CourseRemote.SERVER_DISABLED, "코스 서버 미사용"))
+        // 목표 분석은 사용자가 누른 동작이라 실패 기억과 무관하게 바로 시도한다. 결과는 기억에 반영한다.
+        val key = endpointKey()
+        when (val server = safely { remote.goalCourse(origin, destination) }) {
+            is AppResult.Ok -> {
+                serverFailure = null
+                server.value.parsed.courses.singleOrNull()?.let { AppResult.Ok(remember(it)) }
+                    ?: AppResult.Err(AppError.Server(200, "BAD_RESPONSE", "목표 코스 응답에 코스 1개가 아님"))
+            }
+            is AppResult.Err -> {
+                noteServerFailure(key, server.error)
+                logger.w(TAG, "목표 코스 실패: ${server.error.debugMessage}")
+                server
+            }
+        }
+    }
+
+    override fun forgetServerFailure() {
+        serverFailure = null
+    }
+
+    private suspend fun endpointKey(): String = safely { AppResult.Ok(remote.endpointKey()) }.let { (it as? AppResult.Ok)?.value }.orEmpty()
+
+    /**
+     * 기억하는 실패와 시간: 서버에 닿지 못함(연결 거부·이름 확인 실패·시간 초과·네트워크)은 [SERVER_FAILURE_MEMORY_MS],
+     * 서버가 살아 있지만 지금 받지 못함(5xx: 붐빌 때 주는 503 포함, 429 접속 한도)은 [SERVER_BUSY_MEMORY_MS]만.
+     * 404 NO_COURSE·400은 서버가 정상으로 답한 것이라 기억하지 않는다. 앱은 서버 오류 code가 아니라 HTTP 상태로만 구분한다.
+     */
+    private fun noteServerFailure(key: String, error: AppError) {
+        val forMs = when {
+            error is AppError.Network || error is AppError.Timeout -> SERVER_FAILURE_MEMORY_MS
+            error is AppError.Server && (error.httpStatus >= 500 || error.httpStatus == HTTP_TOO_MANY_REQUESTS) -> SERVER_BUSY_MEMORY_MS
+            else -> return
+        }
+        serverFailure = ServerFailure(key, clock.nowMs(), forMs, error)
+    }
+
+    override suspend fun demoGoal(): DemoGoal? = withContext(workDispatcher) { demoGoalBundle()?.goal }
+
     private suspend fun recommendInternal(origin: LatLng, level: Int, focus: Set<Skill>): AppResult<List<Course>> {
         if (!remote.isEnabled()) {
-            loadCached(level)?.let { return remember(it) }
-            loadBundled(level)?.let { return remember(it) }
+            loadCached(level, near = origin)?.let { return remember(it) }
+            loadBundled(level, origin)?.let { return remember(it) }
             return AppResult.Err(AppError.NoCourse("코스 서버 미사용, 저장·번들 코스 없음"))
+        }
+        val key = endpointKey()
+        val remembered = serverFailure?.takeIf { it.key == key && clock.nowMs() - it.atMs in 0 until it.forMs }
+        if (remembered != null) {
+            logger.d(TAG, "최근 서버 실패를 기억해 바로 대체(L$level)")
+            loadCached(level, near = origin)?.let { return remember(it) }
+            loadBundled(level, origin)?.let { return remember(it) }
+            return AppResult.Err(remembered.error)
         }
         val serverError = when (val server = safely { remote.fetch(origin, level, focus) }) {
             is AppResult.Ok -> {
+                serverFailure = null
                 val parsed = server.value.parsed
                 if (parsed.dropped > 0) logger.w(TAG, "서버 응답에서 검증 실패 코스 ${parsed.dropped}개 버림")
                 // 요청한 단계가 아닌 코스는 쓰지 않는다(서버를 믿지 않는다).
@@ -109,31 +195,47 @@ class CourseRepositoryImpl(
                 }
                 AppError.NoCourse("서버 응답에 L$level 코스 없음")
             }
-            is AppResult.Err -> server.error
+            is AppResult.Err -> server.error.also { noteServerFailure(key, it) }
         }
         logger.w(TAG, "서버 코스 실패, 대체 사용: ${serverError.debugMessage}")
 
-        loadCached(level)?.let { return remember(it) }
-        loadBundled(level)?.let { return remember(it) }
+        loadCached(level, near = origin)?.let { return remember(it) }
+        loadBundled(level, origin)?.let { return remember(it) }
         return AppResult.Err(serverError)
     }
 
     override suspend fun get(courseId: String): Course? = withContext(workDispatcher) { find(courseId) }
 
+    /**
+     * 목표에 저장된 코스가 먼저다: 저장할 때 제목(목표 이름)·도착 좌표를 덮어쓰므로, [goalCourse]가 [known]에 넣은 저장 전 판(번들 제목)이나
+     * 시연 번들보다 그 판이 맞다. 시연 목표 코스는 번들과 저장본의 id가 같다. 목표 코스는 Room에 있어 캐시(7일)가 지나도 남는다.
+     */
     private suspend fun find(courseId: String): Course? {
+        safely { AppResult.Ok(goalCourses()) }.let { (it as? AppResult.Ok)?.value }?.firstOrNull { it.id == courseId }
+            ?.let { return it.asGoalCourse() }
         mutex.withLock { known[courseId] }?.let { return it }
         (1..4).forEach { level -> loadCached(level)?.firstOrNull { it.id == courseId }?.let { return it } }
-        return bundled()?.courses?.firstOrNull { it.id == courseId }
+        bundled()?.courses?.firstOrNull { it.id == courseId }?.let { return it }
+        return demoGoalBundle()?.course?.takeIf { it.id == courseId }
     }
 
     override fun demoOrigin(): LatLng = bundledParsed?.origin ?: DEFAULT_DEMO_ORIGIN
+
+    private suspend fun remember(course: Course): Course {
+        mutex.withLock { known[course.id] = course }
+        return course
+    }
 
     private suspend fun remember(courses: List<Course>): AppResult<List<Course>> {
         mutex.withLock { courses.forEach { known[it.id] = it } }
         return AppResult.Ok(courses)
     }
 
-    private suspend fun loadCached(level: Int): List<Course>? {
+    /**
+     * [near]가 있으면 그 출발지에서 [NEARBY_COURSE_M] 안에서 받은 캐시만 쓴다(다른 지역에서 받은 코스를 "가까운 코스"로 내놓지 않는다).
+     * 캐시 파일 형식은 그대로다: 본문(4.1)의 `origin`이 받을 때의 출발지라 그것으로 잰다. [get]의 id 찾기는 거리를 보지 않는다.
+     */
+    private suspend fun loadCached(level: Int, near: LatLng? = null): List<Course>? {
         val entry = safely { AppResult.Ok(cache.read(level)) }.let { (it as? AppResult.Ok)?.value } ?: return null
         val ageMs = clock.nowMs() - entry.savedAtMs
         if (ageMs > CACHE_MAX_AGE_MS) {
@@ -142,7 +244,13 @@ class CourseRepositoryImpl(
         }
         if (ageMs !in 0..CACHE_FRESH_MS) logger.d(TAG, "유효기간 지난 캐시를 대체로 사용(L$level)")
         return when (val parsed = CourseJson.parse(entry.body, CourseSource.CACHE)) {
-            is AppResult.Ok -> parsed.value.courses.filter { it.level == level }.takeIf { it.isNotEmpty() }
+            is AppResult.Ok -> {
+                if (near != null && Geo.distanceM(parsed.value.origin, near) > NEARBY_COURSE_M) {
+                    logger.d(TAG, "다른 지역 캐시라 무시(L$level, 캐시 ${parsed.value.origin.redact()}, 요청 ${near.redact()})")
+                    return null
+                }
+                parsed.value.courses.filter { it.level == level }.takeIf { it.isNotEmpty() }
+            }
             is AppResult.Err -> {
                 logger.w(TAG, "코스 캐시 손상, 무시: ${parsed.error.debugMessage}")
                 null
@@ -150,10 +258,48 @@ class CourseRepositoryImpl(
         }
     }
 
-    /** 요청 단계가 번들에 없으면 시연이 막히지 않도록 번들 전체를 준다(각 Course.level로 구분 가능). */
-    private suspend fun loadBundled(level: Int): List<Course>? {
-        val all = bundled()?.courses?.takeIf { it.isNotEmpty() } ?: return null
-        return all.filter { it.level == level }.ifEmpty { all }
+    /**
+     * 요청 단계가 번들에 없으면 시연이 막히지 않도록 번들 전체를 준다(각 Course.level로 구분 가능).
+     * 4단계(내 길)는 예외: 1~3단계 코스를 섞지 않는다. 4단계 탭은 목표 코스로 그린다(ARCHITECTURE.md 6장).
+     * 번들 출발지가 [origin]에서 [NEARBY_COURSE_M]보다 멀면 시연이 막히지 않게 그래도 주되 출처를 [CourseSource.DEMO_FAR]로 바꿔
+     * "근처 코스"와 구분한다. 시연 출발지([demoOrigin])로 고르면 번들 그대로(BUNDLED)다.
+     */
+    private suspend fun loadBundled(level: Int, origin: LatLng): List<Course>? {
+        val parsed = bundled() ?: return null
+        val chosen = bundledAt(parsed, level) ?: return null
+        if (Geo.distanceM(parsed.origin, origin) <= NEARBY_COURSE_M) return chosen
+        logger.d(TAG, "요청 위치 근처 코스가 없어 먼 시연 번들 사용(L$level, 요청 ${origin.redact()})")
+        return chosen.map { it.copy(source = CourseSource.DEMO_FAR) }
+    }
+
+    /** 그 단계 번들 코스. 없으면 1~3단계는 번들 전체, 4단계는 null([loadBundled] 규칙). */
+    private fun bundledAt(parsed: ParsedCourses, level: Int): List<Course>? {
+        val all = parsed.courses.takeIf { it.isNotEmpty() } ?: return null
+        val atLevel = all.filter { it.level == level }
+        return when {
+            atLevel.isNotEmpty() -> atLevel
+            level == LevelProgress.MAX_LEVEL -> null
+            else -> all
+        }
+    }
+
+    override suspend fun demoCourses(level: Int): AppResult<List<Course>> = withContext(workDispatcher) {
+        val chosen = bundled()?.let { bundledAt(it, level) }
+            ?: return@withContext AppResult.Err(AppError.NoCourse("L$level 시연 코스 없음"))
+        remember(chosen.map { it.copy(source = CourseSource.DEMO_FAR) })
+    }
+
+    private suspend fun demoGoalBundle(): DemoGoalBundle? {
+        demoGoalParsed?.let { return it }
+        val text = safely { AppResult.Ok(demoGoalBundle.read()) }.let { (it as? AppResult.Ok)?.value } ?: return null
+        val course = when (val parsed = CourseJson.parse(text, CourseSource.BUNDLED)) {
+            is AppResult.Ok -> parsed.value.courses.singleOrNull()
+                ?.takeIf { it.level == LevelProgress.MAX_LEVEL && it.id.startsWith(CourseApiClient.GOAL_COURSE_ID_PREFIX) }
+            is AppResult.Err -> null
+        }
+        val goal = CourseJson.parseDemoGoal(text)
+        if (course == null || goal == null) logger.e(TAG, "시연 목표 번들 일부 무시(코스 ${course != null}, 목표 ${goal != null})")
+        return DemoGoalBundle(course, goal).also { demoGoalParsed = it }
     }
 
     private suspend fun bundled(): ParsedCourses? {
@@ -183,6 +329,16 @@ class CourseRepositoryImpl(
         const val CACHE_FRESH_MS = 24 * 60 * 60 * 1000L
         const val CACHE_MAX_AGE_MS = 7 * CACHE_FRESH_MS
         private const val MAX_REMEMBERED = 50
+        /** 시연 목표와 같은 경로로 보는 출발·도착 거리. 서버로 보내는 좌표 반올림(약 100m)보다 넉넉하게. */
+        const val DEMO_MATCH_M = 200.0
+        /**
+         * 서버 도달 실패를 기억하는 시간. 단계 탭을 바꿀 때마다 꺼진 서버를 다시 두드리거나, 응답 없이 멈춘 서버(8초 × 3회)를
+         * 탭마다 기다리지 않게 한다. 다시 시도·주소 변경·성공 때는 바로 지운다.
+         */
+        const val SERVER_FAILURE_MEMORY_MS = 60_000L
+        /** 붐빔(5xx·429)은 "잠시 후 다시"라 짧게: 단계 탭을 연달아 눌러도 서버에 몰리지 않을 만큼만. */
+        const val SERVER_BUSY_MEMORY_MS = 10_000L
+        private const val HTTP_TOO_MANY_REQUESTS = 429
         /** 번들을 아직 못 읽었을 때 쓰는 부산대 정문 근처. */
         val DEFAULT_DEMO_ORIGIN = LatLng(35.2310, 129.0840)
     }

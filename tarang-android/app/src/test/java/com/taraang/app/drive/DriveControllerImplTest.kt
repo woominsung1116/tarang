@@ -5,16 +5,24 @@ import com.taraang.app.core.AppError
 import com.taraang.app.core.AppResult
 import com.taraang.app.core.Clock
 import com.taraang.app.core.Logger
+import com.taraang.app.data.course.CourseJson
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSession
+import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.DriveSummary
 import com.taraang.app.domain.model.FeedbackMessage
 import com.taraang.app.domain.model.FeedbackSettings
+import com.taraang.app.domain.model.FeedbackType
+import com.taraang.app.domain.model.GoalRoute
+import com.taraang.app.domain.model.HardSpot
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.SegmentFeeling
+import com.taraang.app.domain.model.PastMistake
+import com.taraang.app.domain.model.PastMistakeKind
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.repository.DriveRepository
+import com.taraang.app.domain.repository.GoalRepository
 import com.taraang.app.domain.repository.LiveStart
 import com.taraang.app.domain.repository.SettingsRepository
 import com.taraang.app.domain.signal.NaviSnapshot
@@ -23,15 +31,20 @@ import com.taraang.app.domain.signal.SignalSource
 import com.taraang.app.domain.signal.SignalKey
 import com.taraang.app.domain.signal.SignalStatus
 import com.taraang.app.domain.signal.VehicleSnapshot
+import com.taraang.app.feedback.START
+import com.taraang.app.feedback.north
 import com.taraang.app.feedback.testCourse
+import com.taraang.app.vehicle.AssetReplayAssets
 import com.taraang.app.vehicle.MemoryReplayAssets
 import com.taraang.app.vehicle.ReplayAssets
 import com.taraang.app.vehicle.ReplaySignalSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -69,6 +82,13 @@ private class FakeDriveRepository : DriveRepository {
 
     override suspend fun saveFeelings(feelings: List<SegmentFeeling>) = AppResult.Ok(Unit)
     override suspend fun summary(sessionId: String): AppResult<DriveSummary> = AppResult.Err(AppError.Storage("n/a"))
+    override suspend fun eventCounts(): AppResult<Map<String, Map<DriveEventType, Int>>> = AppResult.Ok(emptyMap())
+    var mistakes: AppResult<List<PastMistake>> = AppResult.Ok(emptyList())
+    val mistakeReads = mutableListOf<Pair<String, SignalMode>>()
+    override suspend fun lastDriveMistakes(courseId: String, mode: SignalMode): AppResult<List<PastMistake>> {
+        mistakeReads += courseId to mode
+        return mistakes
+    }
     override suspend fun levelProgress() = LevelProgress(1, 0, 3)
     override suspend fun closeInterruptedSessions() = 0
     override suspend fun deleteAllHistory(): AppResult<Unit> = AppResult.Ok(Unit)
@@ -81,13 +101,30 @@ private class FakeSettings(settings: FeedbackSettings = FeedbackSettings()) : Se
     }
 }
 
+/** 목표 하나(어려운 지점 [spots]). [fail]이면 읽을 때 예외. 몇 번 읽었는지 센다. */
+private class FakeGoals(private val spots: List<HardSpot> = emptyList(), private val fail: Boolean = false) : GoalRepository {
+    var reads = 0
+    override val goals: Flow<List<GoalRoute>> = flow {
+        reads++
+        if (fail) throw IllegalStateException("db")
+        emit(listOf(GoalRoute("g1", "집", START, START.north(3_000.0), emptyMap(), spots, 0)))
+    }
+    override suspend fun save(goal: GoalRoute): AppResult<Unit> = AppResult.Ok(Unit)
+    override suspend fun delete(goalId: String): AppResult<Unit> = AppResult.Ok(Unit)
+}
+
 private class RecordingSpeaker : FeedbackSpeaker {
+    var speakingNow = false
+    override val isSpeaking: Boolean get() = speakingNow
     val spoken = mutableListOf<Pair<FeedbackMessage, Boolean>>()
     override fun speak(message: FeedbackMessage, voiceEnabled: Boolean) {
         spoken += message to voiceEnabled
     }
 
-    override fun release() = Unit
+    var releases = 0
+    var prepares = 0
+    override fun prepare() { prepares++ }
+    override fun release() { releases++ }
 }
 
 /** start가 실패하는 LIVE 소스 대역. stop 호출 여부를 본다. */
@@ -130,6 +167,7 @@ class DriveControllerImplTest {
         scope: CoroutineScope = backgroundScope,
         settingsRepository: SettingsRepository = FakeSettings(settings),
         keepAlive: DriveKeepAlive = DriveKeepAlive.None,
+        goals: GoalRepository = FakeGoals(),
     ): DriveControllerImpl {
         val clock = Clock { testScheduler.currentTime }
         val assets = MemoryReplayAssets(mapOf("demo.json" to replayLog()))
@@ -143,7 +181,99 @@ class DriveControllerImplTest {
             logger = Logger.Noop,
             scope = scope,
             keepAlive = keepAlive,
+            goalRepository = goals,
         )
+    }
+
+    // --- 내 길 지점 예고 입력(4단계) ---
+
+    private val levelFour = testCourse().copy(level = LevelProgress.MAX_LEVEL)
+
+    private fun spokenTypes() = speaker.spoken.map { it.first.type }
+
+    @Test
+    fun `a level 4 drive reads the goal's hard spots and speaks them`() = runTest {
+        val goals = FakeGoals(listOf(HardSpot("h1", START.north(250.0), "시장 앞")))
+        val c = controller(goals = goals)
+        assertTrue(c.start(levelFour, SignalMode.REPLAY, "demo.json") is AppResult.Ok)
+        advanceTimeBy(40_000)
+        runCurrent()
+        assertEquals(1, goals.reads)
+        assertEquals(listOf("L1-test" to SignalMode.REPLAY), repo.mistakeReads)
+        assertTrue(speaker.spoken.map { it.first.text }.toString(), speaker.spoken.any { it.first.text == "곧 표시해 두신 시장 앞 지점이에요. 천천히 살피세요." })
+    }
+
+    @Test
+    fun `a level 4 drive speaks the last drive's mistakes even when the goal cannot be read`() = runTest {
+        repo.mistakes = AppResult.Ok(listOf(PastMistake(PastMistakeKind.HARD_BRAKE, START.north(250.0), null)))
+        val c = controller(goals = FakeGoals(fail = true))
+        assertTrue(c.start(levelFour, SignalMode.REPLAY, "demo.json") is AppResult.Ok)
+        advanceTimeBy(40_000)
+        runCurrent()
+        assertTrue(speaker.spoken.any { it.first.text == "곧 지난번 급하게 멈춘 곳이에요. 미리 천천히 줄여 주세요." })
+    }
+
+    @Test
+    fun `a level 4 drive still starts when both memory reads fail`() = runTest {
+        repo.mistakes = AppResult.Err(AppError.Storage("io"))
+        val c = controller(goals = FakeGoals(fail = true))
+        assertTrue(c.start(levelFour, SignalMode.REPLAY, "demo.json") is AppResult.Ok)
+        advanceTimeBy(40_000)
+        runCurrent()
+        assertEquals(1, repo.finished.size)
+        assertTrue(FeedbackType.KNOWN_SPOT_PREVIEW !in spokenTypes())
+        assertTrue(FeedbackType.TURN_SIGNAL_MISSING in spokenTypes())
+    }
+
+    @Test
+    fun `levels 1 to 3 do not read the goal or past mistakes`() = runTest {
+        val goals = FakeGoals(listOf(HardSpot("h1", START.north(250.0), "시장 앞")))
+        repo.mistakes = AppResult.Ok(listOf(PastMistake(PastMistakeKind.HARD_BRAKE, START.north(250.0), null)))
+        val c = controller(goals = goals)
+        c.start(testCourse(), SignalMode.REPLAY, "demo.json")
+        advanceTimeBy(40_000)
+        runCurrent()
+        assertEquals(0, goals.reads)
+        assertTrue(repo.mistakeReads.isEmpty())
+        assertTrue(FeedbackType.KNOWN_SPOT_PREVIEW !in spokenTypes())
+    }
+
+    @Test
+    fun `while the speaker is talking only new warnings are handed to it`() = runTest {
+        speaker.speakingNow = true
+        val c = controller()
+        c.start(testCourse(), SignalMode.REPLAY, "demo.json")
+        advanceTimeBy(40_000)
+        runCurrent()
+        assertEquals(listOf(FeedbackType.NEW_WARNING), spokenTypes())
+    }
+
+    @Test
+    fun `progress along the course is exposed for the map and grows as the replay drives`() = runTest {
+        val c = controller()
+        assertEquals(null, c.state.value.progressAlongM)
+        c.start(testCourse(), SignalMode.REPLAY, "demo.json")
+        advanceTimeBy(5_000)
+        runCurrent()
+        val early = c.state.value.progressAlongM
+        advanceTimeBy(15_000)
+        runCurrent()
+        val later = c.state.value.progressAlongM
+        assertTrue("early=$early later=$later", early != null && later != null && later >= early)
+    }
+
+    @Test
+    fun `before joining the course no progress is exposed, so the map does not paint the start as driven`() = runTest {
+        val c = controller()
+        // 코스 선을 주행 로그에서 멀리 옮겨 한 번도 코스에 오르지 못하게 한다(엔진은 이때 0을 준다).
+        val base = testCourse()
+        val away = base.copy(path = base.path.map { com.taraang.app.core.LatLng(it.lat + 0.05, it.lon) })
+        c.start(away, SignalMode.REPLAY, "demo.json")
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertFalse(c.state.value.joinedCourse)
+        assertEquals(null, c.state.value.progressAlongM)
+        c.stop()
     }
 
     private class CountingKeepAlive : DriveKeepAlive {
@@ -238,6 +368,58 @@ class DriveControllerImplTest {
         assertTrue(texts.toString(), texts.any { it.contains("엔진 경고") })
         assertEquals(repo.events.size, c.state.value.eventCount)
         assertNotNull(c.state.value.estimatedSpeedKmh)
+    }
+
+    @Test
+    fun `a drive that ends by itself finishes at once but lets the last sentence finish before releasing the voice`() = runTest {
+        // 리뷰 M3: 재생 로그 끝·내비 도착으로 끝날 때 마지막 문장이 잘렸다.
+        val c = controller()
+        c.start(testCourse(), SignalMode.REPLAY, "demo.json")
+        speaker.speakingNow = true
+        while (!c.state.value.finished) advanceTimeBy(250)
+        runCurrent()
+        assertEquals(0, speaker.releases) // 복기 전환(finished)은 바로, 해제는 뒤로
+        advanceTimeBy(1_000)
+        assertEquals(0, speaker.releases)
+        speaker.speakingNow = false
+        advanceTimeBy(DriveControllerImpl.SPEAKER_DRAIN_POLL_MS + 1)
+        assertEquals(1, speaker.releases)
+    }
+
+    @Test
+    fun `the voice is released after the drain limit even if it never stops speaking`() = runTest {
+        val c = controller()
+        c.start(testCourse(), SignalMode.REPLAY, "demo.json")
+        speaker.speakingNow = true
+        while (!c.state.value.finished) advanceTimeBy(250)
+        runCurrent()
+        advanceTimeBy(DriveControllerImpl.SPEAKER_DRAIN_MAX_MS + DriveControllerImpl.SPEAKER_DRAIN_POLL_MS)
+        assertEquals(1, speaker.releases)
+    }
+
+    @Test
+    fun `a stop pressed by the user releases the voice at once`() = runTest {
+        val c = controller()
+        c.start(testCourse(), SignalMode.REPLAY, "demo.json")
+        advanceTimeBy(2_000)
+        speaker.speakingNow = true
+        c.stop()
+        assertEquals(1, speaker.releases)
+    }
+
+    @Test
+    fun `a new drive started while draining keeps the voice`() = runTest {
+        val c = controller()
+        c.start(testCourse(), SignalMode.REPLAY, "demo.json")
+        speaker.speakingNow = true
+        while (!c.state.value.finished) advanceTimeBy(250)
+        runCurrent()
+        assertTrue(c.start(testCourse(), SignalMode.REPLAY, "demo.json") is AppResult.Ok)
+        speaker.speakingNow = false
+        advanceTimeBy(DriveControllerImpl.SPEAKER_DRAIN_MAX_MS)
+        assertEquals(0, speaker.releases)
+        c.stop()
+        assertEquals(1, speaker.releases)
     }
 
     @Test
@@ -363,6 +545,48 @@ class DriveControllerImplTest {
         assertEquals(listOf("other.json"), c.replayAssets("L1-other"))
         assertEquals(emptyList<String>(), c.replayAssets("L1-none"))
         assertEquals(files.size, reads.size)
+    }
+
+    @Test
+    fun `concurrent first calls build the replay index once`() = runTest {
+        // 앱 시작 warm-up과 홈 화면이 동시에 부를 수 있다. 로그 해석은 한 번만.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val assets = object : ReplayAssets {
+            override fun list() = listOf("here.json")
+            override suspend fun read(name: String): String? {
+                reads.incrementAndGet()
+                gate.await()
+                return replayLog()
+            }
+        }
+        val c = DriveControllerImpl(
+            repo, FakeSettings(), { _, _ -> FailingSource() }, assets, speaker, Clock { testScheduler.currentTime }, Logger.Noop, backgroundScope,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val first = async { c.demoCourseIds() }
+        val second = async { c.demoCourseIds() }
+        runCurrent()
+        gate.complete(Unit)
+        assertEquals(setOf("L1-test"), first.await())
+        assertEquals(setOf("L1-test"), second.await())
+        assertEquals(1, reads.get())
+    }
+
+    @Test
+    fun `the bundled level 4 course is paired with both goal demo replays`() = runTest {
+        // 실제 번들 파일로 재생 색인을 만든다(AssetReplayAssets와 같은 목록 규칙: *.expected.json은 재생 대상이 아니다).
+        val dir = java.io.File("src/main/assets/replay")
+        val names = AssetReplayAssets.replayFileNames(dir.list())
+        val assets = MemoryReplayAssets(names.associateWith { java.io.File(dir, it).readText() })
+        val goalCourse = (CourseJson.parse(java.io.File("src/main/assets/courses/demo_goal.json").readText(), CourseSource.BUNDLED) as AppResult.Ok)
+            .value.courses.single()
+        assertEquals(LevelProgress.MAX_LEVEL, goalCourse.level)
+        val c = DriveControllerImpl(
+            repo, FakeSettings(), { _, _ -> FailingSource() }, assets, speaker, Clock { testScheduler.currentTime }, Logger.Noop, backgroundScope,
+        )
+        assertTrue(goalCourse.id in c.demoCourseIds())
+        assertEquals(listOf("demo_l4_goal_run1.json", "demo_l4_goal_run2.json"), c.replayAssets(goalCourse.id))
     }
 
     @Test

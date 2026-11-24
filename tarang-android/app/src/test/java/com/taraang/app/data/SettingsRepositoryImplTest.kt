@@ -85,4 +85,39 @@ class SettingsRepositoryImplTest {
         repo.update { it.copy(courseServerUrl = "https://courses.example.kr/") }
         assertEquals("https://courses.example.kr", repo.settings.first().courseServerUrl)
     }
+
+    // --- 서버 주소 저장 규칙(H3) ---
+
+    private val https = "https://tarang.example.kr"
+    private fun current() = SettingsRepositoryImpl(store, Logger.Noop, defaultServerUrl = https, allowCleartext = true)
+    private suspend fun storedServer() = store.data.first()[stringPreferencesKey("course_server_url")]
+
+    @Test
+    fun `an old debug install that stored the old default moves to the new default`() = runBlocking {
+        store.edit { it[stringPreferencesKey("course_server_url")] = "http://10.0.2.2:8000" }
+        assertEquals(https, current().settings.first().courseServerUrl)
+        assertEquals(null, storedServer())
+    }
+
+    @Test
+    fun `changing a toggle does not pin the server address`() = runBlocking {
+        val repo = current()
+        repo.update { it.copy(voiceEnabled = false) }
+        assertEquals(null, storedServer())
+        assertEquals(https, repo.settings.first().courseServerUrl)
+    }
+
+    @Test
+    fun `a custom address is stored, choosing the default again clears it, and a re-entered dev address stays`() = runBlocking {
+        val repo = current()
+        repo.update { it.copy(courseServerUrl = "https://other.example.kr") }
+        assertEquals("https://other.example.kr", storedServer())
+        repo.update { it.copy(voiceEnabled = false) }
+        assertEquals("https://other.example.kr", repo.settings.first().courseServerUrl)
+        repo.update { it.copy(courseServerUrl = "$https/") }
+        assertEquals(null, storedServer())
+        // 이전은 한 번만: 개발자가 다시 넣은 노트북 서버 주소는 지우지 않는다.
+        repo.update { it.copy(courseServerUrl = "http://10.0.2.2:8000") }
+        assertEquals("http://10.0.2.2:8000", current().settings.first().courseServerUrl)
+    }
 }

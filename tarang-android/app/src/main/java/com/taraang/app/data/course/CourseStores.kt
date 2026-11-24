@@ -58,5 +58,7 @@ class AssetBundledCourses(private val assets: AssetManager, private val path: St
 
     companion object {
         const val DEFAULT_PATH = "courses/demo_pnu.json"
+        /** 시연 목표(4단계 코스 1개 + `demoGoal`). 1~3단계 번들과 따로 둬 생성 스크립트가 리허설한 번들을 건드리지 않게 한다. */
+        const val DEMO_GOAL_PATH = "courses/demo_goal.json"
     }
 }

@@ -132,8 +132,10 @@ class CourseRepositoryImplTest {
     }
 
     @Test
-    fun `bundled without requested level returns all bundled courses`() = runBlocking {
-        assertEquals(2, (repo(serverDown).recommend(origin, 4) as AppResult.Ok).value.size)
+    fun `bundled without requested level returns all bundled courses, except level 4`() = runBlocking {
+        assertEquals(2, (repo(serverDown).recommend(origin, 3) as AppResult.Ok).value.size)
+        // 4단계(내 길)는 1~3단계 코스를 섞지 않는다(ARCHITECTURE.md 6장).
+        assertTrue(repo(serverDown).recommend(origin, 4) is AppResult.Err)
     }
 
     @Test
@@ -193,5 +195,22 @@ class CourseRepositoryImplTest {
         assertEquals(CourseRepositoryImpl.DEFAULT_DEMO_ORIGIN, r.demoOrigin())
         r.warmUp()
         assertEquals(LatLng(35.5, 129.5), r.demoOrigin())
+    }
+
+    @Test
+    fun `demo courses come from the bundle only, marked as demo, and can be opened afterwards`() = runBlocking {
+        var calls = 0
+        val remote = CourseRemote { _, _, _ ->
+            calls++
+            AppResult.Err(AppError.Network("should not be called"))
+        }
+        val r = repo(remote)
+        val demo = (r.demoCourses(2) as AppResult.Ok).value
+        assertTrue(demo.isNotEmpty())
+        assertTrue(demo.all { it.source == CourseSource.DEMO_FAR && it.level == 2 })
+        assertEquals(0, calls)
+        assertEquals(CourseSource.DEMO_FAR, r.get(demo.first().id)?.source)
+        assertTrue((r.demoCourses(4) as AppResult.Err).error is AppError.NoCourse)
+        assertTrue((repo(remote, bundled = null).demoCourses(1) as AppResult.Err).error is AppError.NoCourse)
     }
 }

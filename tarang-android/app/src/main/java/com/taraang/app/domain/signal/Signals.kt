@@ -92,7 +92,24 @@ interface SignalSource {
 /** 경로 요청 결과. [currentPosition]: 요청 직전 내비가 준 현재 위치(못 받으면 null). 출발점과 너무 멀면 알린다. */
 data class NaviStart(val currentPosition: LatLng?)
 
-/** 코스를 차량 내비로 넘긴다(NaviHelper requestRouteWithWaypoints). */
+/** 코스를 차량 내비로 넘긴다(NaviHelper requestRouteWithWaypoints). [destination]은 `Course.destination`(순환 코스는 출발지). */
 interface NavigationLauncher {
-    suspend fun startCourse(origin: LatLng, waypoints: List<LatLng>, title: String): AppResult<NaviStart>
+    suspend fun startCourse(destination: LatLng, waypoints: List<LatLng>, title: String): AppResult<NaviStart>
+}
+
+/**
+ * 지금 차 위치를 한 번 묻는다(홈의 코스 추천 출발지 등). 모르면 null: 연결 실패·시간 초과·권한 없음·의미 없는 좌표(한국 밖, (0,0)).
+ * 예외를 던지지 않고, 구현이 정한 시간 안에 돌아온다. 앱 구현은 위치 SDK(vehicle/FusedCurrentLocationSource) → 내비 SDK
+ * 현재 위치(vehicle/PleosCurrentLocationSource) 순서로 묻는다(vehicle/FirstLocationSource).
+ */
+fun interface CurrentLocationSource {
+    suspend fun current(): LatLng?
+
+    /** 기억한 "모름"을 지운다(위치 권한을 막 허용했을 때). 실패를 기억하지 않는 공급원은 할 일이 없다. */
+    fun forgetMiss() = Unit
+
+    companion object {
+        /** 위치를 쓰지 않는 빌드·테스트·미리보기. 출발지는 목표 → 시연 출발지로 정해진다. */
+        val Unknown = CurrentLocationSource { null }
+    }
 }

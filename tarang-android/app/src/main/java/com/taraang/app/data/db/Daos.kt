@@ -77,6 +77,10 @@ interface EventDao {
     @Query("SELECT MAX(timestampMs) FROM events WHERE sessionId = :sessionId")
     suspend fun lastTimestamp(sessionId: String): Long?
 
+    /** 지난 주행 목록용: 세션·종류별 이벤트 수를 한 번에(세션마다 따로 묻지 않는다). */
+    @Query("SELECT sessionId, type, COUNT(*) AS n FROM events GROUP BY sessionId, type")
+    suspend fun countsBySessionAndType(): List<EventCountRow>
+
     @Query("DELETE FROM events")
     suspend fun deleteAll(): Int
 }
@@ -103,4 +107,11 @@ interface GoalDao {
 
     @Query("DELETE FROM goals WHERE id = :id")
     suspend fun delete(id: String): Int
+
+    /** 저장된 4단계 목표 코스 스냅샷. 코스 저장소가 id로 코스를 찾을 때 쓴다(캐시는 7일이면 버려지므로). */
+    @Query("SELECT courseJson FROM goals WHERE courseJson IS NOT NULL")
+    suspend fun courseJsons(): List<String>
 }
+
+/** [EventDao.countsBySessionAndType]의 한 줄. */
+data class EventCountRow(val sessionId: String, val type: String, val n: Int)

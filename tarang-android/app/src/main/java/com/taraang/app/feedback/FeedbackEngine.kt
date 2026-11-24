@@ -1,6 +1,7 @@
 package com.taraang.app.feedback
 
 import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.CourseMemory
 import com.taraang.app.domain.model.FAR_FROM_START_M
 import com.taraang.app.domain.model.farFromStartM
 import com.taraang.app.domain.model.DriveEvent
@@ -15,6 +16,7 @@ import com.taraang.app.domain.signal.VehicleSnapshot
 import com.taraang.app.domain.signal.WarningType
 import com.taraang.app.feedback.rules.FeedbackRule
 import com.taraang.app.feedback.rules.HardBrakeRule
+import com.taraang.app.feedback.rules.KnownSpotPreviewRule
 import com.taraang.app.feedback.rules.NewWarningRule
 import com.taraang.app.feedback.rules.RuleEvent
 import com.taraang.app.feedback.rules.SchoolZoneAheadRule
@@ -46,6 +48,8 @@ class FeedbackEngine(
     private val course: Course,
     private val settings: FeedbackSettings,
     private val config: FeedbackConfig = FeedbackConfig(),
+    /** 내 길 지점 예고 입력(ARCHITECTURE.md 5장). 기본 [CourseMemory.EMPTY]면 지점이 없어 기존 호출·시연 결과는 그대로다. */
+    memory: CourseMemory = CourseMemory.EMPTY,
 ) {
     private val speedEstimator = SpeedEstimator(config)
     private val turnTracker = TurnTracker(config)
@@ -53,7 +57,10 @@ class FeedbackEngine(
     private val pathProgress = PathProgress(coursePath, config)
     private val maneuverTracker = ManeuverTracker(course.maneuvers, config, coursePath)
     private val practiceSkills = SkillPreviewRule.practiceSkills(course.maneuvers)
-    private val isPractice: (Maneuver) -> Boolean = { it.skill in practiceSkills }
+    private val knownSpots = KnownSpots.build(course, coursePath, memory, config)
+    private val knownSpotTracker = KnownSpotTracker(knownSpots.spots, config)
+    // 내 길 지점이 가져간 회전은 연습 기술 예고에서 뺀다(같은 교차로에서 두 문장이 나오지 않게).
+    private val isPractice: (Maneuver) -> Boolean = { it.skill in practiceSkills && it.index !in knownSpots.claimedManeuverIndices }
     private val offCourseDetector = OffCourseDetector(coursePath, config)
     private val arbiter = FeedbackArbiter(config)
 
@@ -63,6 +70,8 @@ class FeedbackEngine(
         SchoolZoneSpeedRule(config),
         SpeedLimitRule(config),
         TurnSignalRule(config),
+        // 같은 우선순위 5에서는 앞선 후보가 이기므로 SkillPreviewRule 바로 앞에 둔다.
+        KnownSpotPreviewRule(config),
         SkillPreviewRule(config),
         HardBrakeRule(config),
     )
@@ -73,7 +82,8 @@ class FeedbackEngine(
     private val candidates = ArrayList<FeedbackCandidate>(rules.size)
     private val candidateRules = ArrayList<FeedbackRule>(rules.size)
 
-    fun tick(vehicle: VehicleSnapshot, navi: NaviSnapshot, availability: SignalAvailability, nowMs: Long): TickResult {
+    /** [speaking]: 스피커가 지금 말하는 중인가. 그동안은 새 경고만 고른다(나머지는 다음 틱에 다시 판단). 리플레이 판정·테스트는 false. */
+    fun tick(vehicle: VehicleSnapshot, navi: NaviSnapshot, availability: SignalAvailability, nowMs: Long, speaking: Boolean = false): TickResult {
         val position = navi.position.takeIf { availability.isAvailable(SignalKey.POSITION) }
         val hasFix = position != null && navi.timestampMs > 0
         if (hasFix) speedEstimator.update(position, navi.timestampMs)
@@ -82,6 +92,7 @@ class FeedbackEngine(
         val nextTurn = navi.nextTurn.takeIf { availability.isAvailable(SignalKey.NEXT_TURN) }
         val turn = turnTracker.update(nextTurn, position, nowMs)
         val cautions = if (availability.isAvailable(SignalKey.CAUTIONS)) navi.cautions else emptyList()
+        val progressM = pathProgress.update(position)
 
         // 틱은 초당 4번 돈다. 버퍼를 재사용해 할당을 줄인다.
         val events = eventBuffer.apply { clear() }
@@ -96,8 +107,10 @@ class FeedbackEngine(
             responsiveSpeedKmh = responsiveSpeed,
             turn = turn,
             schoolZone = SchoolZone.evaluate(cautions, config),
-            nextPracticeManeuver = maneuverTracker.update(position, pathProgress.update(position), isPractice),
+            nextPracticeManeuver = maneuverTracker.update(position, progressM, isPractice),
+            nextKnownSpot = knownSpotTracker.update(progressM),
             offCourse = offCourseDetector.offCourse,
+            lastPassedTurnId = turnTracker.lastPassedId,
         )
 
         candidates.clear()
@@ -114,7 +127,7 @@ class FeedbackEngine(
             candidateRules += rule
         }
         trackNewWarnings(vehicle, availability)
-        val chosen = arbiter.select(candidates, nowMs, turnTracker.nearTurn)
+        val chosen = arbiter.select(candidates, nowMs, turnTracker.nearTurn, speaking)
         if (chosen != null) candidateRules[candidates.indexOf(chosen)].onSpoken(ctx)
 
         val drafted = if (events.isEmpty()) {

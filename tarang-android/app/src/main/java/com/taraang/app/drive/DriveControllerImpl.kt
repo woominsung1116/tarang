@@ -6,12 +6,17 @@ import com.taraang.app.core.AppResult
 import com.taraang.app.core.Clock
 import com.taraang.app.core.Logger
 import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.CourseMemory
 import com.taraang.app.domain.model.DriveSession
 import com.taraang.app.domain.model.FeedbackSettings
+import com.taraang.app.domain.model.GoalRoute
+import com.taraang.app.domain.model.PastMistake
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.model.farFromStartM
+import com.taraang.app.domain.model.usesCourseMemory
 import com.taraang.app.domain.repository.DriveController
 import com.taraang.app.domain.repository.DriveRepository
+import com.taraang.app.domain.repository.GoalRepository
 import com.taraang.app.domain.repository.LiveDriveState
 import com.taraang.app.domain.repository.LiveStart
 import com.taraang.app.domain.repository.SettingsRepository
@@ -30,11 +35,13 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -42,6 +49,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 주행 1회 오케스트레이션: 신호 소스 시작 → 세션 생성 → [tickMs]마다 엔진 → 이벤트 즉시 저장 → 음성 출력.
@@ -70,6 +78,8 @@ class DriveControllerImpl(
     private val config: FeedbackConfig = FeedbackConfig(),
     /** 리플레이 로그 목록·파싱(assets I/O)을 돌릴 곳. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** 4단계 코스의 내 길 지점(목표의 어려운 지점). 기본값은 목표 없음. */
+    private val goalRepository: GoalRepository = NoGoals,
 ) : DriveController {
 
     private class ActiveDrive(val session: DriveSession, val source: SignalSource, val engine: FeedbackEngine, val job: Job)
@@ -87,7 +97,15 @@ class DriveControllerImpl(
     /** 유지 장치를 켰는지. 내비 전에 미리 켠 것([prepareLiveStart])과 RUNNING에서 켠 것을 한 번으로 친다. */
     private val keepAliveHeld = AtomicBoolean(false)
 
-    override fun prepareLiveStart() = holdKeepAlive()
+    /** 자동 종료 뒤 음성 해제를 미루는 동안 새 주행이 붙으면 그 해제를 취소하는 표. */
+    private val speakerDrain = AtomicLong()
+
+    override fun prepareLiveStart() {
+        holdKeepAlive()
+        speakerDrain.incrementAndGet()
+        // 내비가 앞에 오기 전에 음성 엔진을 붙여 둔다(첫 문장 지연을 줄이려고).
+        speaker.prepare()
+    }
 
     override fun cancelPreparedStart() {
         if (_phase.value !in IN_DRIVE) releaseKeepAlive()
@@ -156,6 +174,8 @@ class DriveControllerImpl(
 
     /** STARTING 상태에서만 부른다. 실패하면 만든 자원을 모두 정리하고 Err를 돌려준다. */
     private suspend fun launchDrive(course: Course, mode: SignalMode, replayAsset: String?, liveStart: LiveStart): AppResult<DriveSession> {
+        speakerDrain.incrementAndGet()
+        speaker.prepare()
         val asset = if (mode == SignalMode.REPLAY) {
             // 다른 코스에서 녹화한 로그는 회전 판정·코스 이탈 기록을 틀리게 만든다. 이 코스 로그만 받는다.
             val matching = replayAssets(course.id)
@@ -192,6 +212,8 @@ class DriveControllerImpl(
             return started
         }
 
+        // 새 세션을 만들기 전에 읽어 "직전 주행"이 이번 주행이 되지 않게 한다. 4단계 코스만(1~3단계·시연은 그대로).
+        val memory = if (course.usesCourseMemory()) loadMemory(course, mode) else CourseMemory.EMPTY
         val session = when (val created = driveRepository.startSession(course.id, mode)) {
             is AppResult.Ok -> created.value
             is AppResult.Err -> {
@@ -199,7 +221,7 @@ class DriveControllerImpl(
                 return created
             }
         }
-        val engine = FeedbackEngine(session.id, course, settings, config)
+        val engine = FeedbackEngine(session.id, course, settings, config, memory)
         _state.value = LiveDriveState(
             session = session,
             availability = source.availability.value,
@@ -213,14 +235,47 @@ class DriveControllerImpl(
         return AppResult.Ok(session)
     }
 
+    /**
+     * 내 길 지점 예고 입력(ARCHITECTURE.md 5장): 목표(1개)의 어려운 지점 + 같은 코스·같은 방식의 직전 주행 실수.
+     * 어느 쪽이 실패해도 그쪽만 빈 값으로 두고 로그를 한 번 남긴 뒤 주행을 시작한다.
+     */
+    private suspend fun loadMemory(course: Course, mode: SignalMode): CourseMemory {
+        val hardSpots = try {
+            goalRepository.goals.first().firstOrNull()?.hardSpots.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.w(TAG, "목표 지점 읽기 실패, 지점 없이 주행", e)
+            emptyList()
+        }
+        val mistakes = try {
+            when (val r = driveRepository.lastDriveMistakes(course.id, mode)) {
+                is AppResult.Ok -> r.value
+                is AppResult.Err -> emptyList<PastMistake>().also { logger.w(TAG, "지난 실수 읽기 실패, 지점 없이 주행: ${r.error.debugMessage}") }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.w(TAG, "지난 실수 읽기 실패, 지점 없이 주행", e)
+            emptyList()
+        }
+        return CourseMemory(hardSpots, mistakes)
+    }
+
     /** 호출자가 취소돼도 STOPPING에 멈추지 않게 정리 전체를 NonCancellable로 한다. */
-    private suspend fun finishActive(failed: Boolean): AppResult<DriveSession?> = withContext(NonCancellable) {
+    /**
+     * [drainSpeech]: 주행이 스스로 끝났다(재생 로그 끝·내비 도착/취소·루프 오류). 마지막 문장이 잘리지 않게 음성 해제만
+     * [SPEAKER_DRAIN_MAX_MS]까지 미룬다. 상태 전이(복기 화면 전환)는 기다리지 않는다. 사용자가 누른 종료는 바로 놓는다.
+     */
+    private suspend fun finishActive(failed: Boolean, drainSpeech: Boolean = false): AppResult<DriveSession?> = withContext(NonCancellable) {
         val drive = active ?: return@withContext AppResult.Ok(null)
         moveTo(DrivePhase.STOPPING)
         active = null
         // 루프 코루틴 안에서 부르면 join이 끝나지 않는다. 루프는 끝날 때 별도 코루틴으로 이 함수를 부른다.
         drive.job.cancelAndJoin()
         drive.source.stop()
+        // 주행이 끝나면 음성 엔진을 놓는다. 다음 주행의 prepare/speak가 다시 붙인다.
+        if (drainSpeech) releaseSpeakerWhenQuiet() else speaker.release()
         // 루프가 끝난(join) 뒤라 엔진을 읽어도 안전하다.
         // 실패로 끝난 주행은 중단으로 저장한다(단계 진행·"지난 주행" 비교에서 빠진다).
         val finished = driveRepository.finishSession(drive.session.id, drive.engine.drivenAlongCourseM, interrupted = failed)
@@ -253,7 +308,7 @@ class DriveControllerImpl(
                     break
                 }
                 val availability = source.availability.value
-                val result = engine.tick(vehicle, navi, availability, tickClock.nowMs())
+                val result = engine.tick(vehicle, navi, availability, tickClock.nowMs(), speaking = speaker.isSpeaking)
                 // 엔진 시각은 단조 시계라 저장·표시용으로는 벽시계로 바꾼다.
                 val wallNow = clock.nowMs()
                 val message = result.message?.copy(timestampMs = wallNow)
@@ -275,6 +330,9 @@ class DriveControllerImpl(
                         joinedCourse = result.joinedCourse,
                         // 첫 위치가 오기 전에는 내비가 준 위치로 잰 값을 유지한다.
                         farFromStartM = if (navi.position == null && !result.joinedCourse) it.farFromStartM else result.farFromStartM,
+                        // 엔진이 이미 재고 있는 값을 화면(주행 지도)에 내보내기만 한다. 코스에 오르기 전에는 null
+                        // (엔진은 그때 0을 주는데, 지도가 출발점을 "지나온 곳"으로 칠하지 않게).
+                        progressAlongM = if (result.joinedCourse) engine.drivenAlongCourseM else null,
                     )
                 }
                 if (replayDone) break
@@ -291,7 +349,21 @@ class DriveControllerImpl(
             if (writeFailures > 1) logger.e(TAG, "이벤트 저장 실패 총 ${writeFailures}건")
         }
         logger.d(TAG, "주행 루프 종료: ${session.id.take(8)}")
-        scope.launch { mutex.withLock { if (active?.session?.id == session.id) finishActive(failed) } }
+        scope.launch { mutex.withLock { if (active?.session?.id == session.id) finishActive(failed, drainSpeech = true) } }
+    }
+
+    /** 말하던 문장이 끝나거나 상한이 지나면 음성을 놓는다. 그 사이 새 주행이 시작됐으면 놓지 않는다. */
+    private fun releaseSpeakerWhenQuiet() {
+        val token = speakerDrain.incrementAndGet()
+        scope.launch {
+            var waited = 0L
+            while (speaker.isSpeaking && waited < SPEAKER_DRAIN_MAX_MS) {
+                delay(SPEAKER_DRAIN_POLL_MS)
+                waited += SPEAKER_DRAIN_POLL_MS
+            }
+            // 새 주행의 준비·시작이 표를 바꿨으면 그 주행이 쓰는 음성이므로 놓지 않는다.
+            if (speakerDrain.get() == token) speaker.release()
+        }
     }
 
     private fun moveTo(next: DrivePhase): Boolean {
@@ -311,7 +383,18 @@ class DriveControllerImpl(
 
     companion object {
         const val DEFAULT_TICK_MS = 250L
+
+        /** 자동 종료 뒤 마지막 문장을 기다리는 상한. 가장 긴 안내(경고 48자)가 약 5.7초다. */
+        const val SPEAKER_DRAIN_MAX_MS = 6_000L
+        const val SPEAKER_DRAIN_POLL_MS = 200L
         private val IN_DRIVE = setOf(DrivePhase.STARTING, DrivePhase.RUNNING, DrivePhase.STOPPING)
         private const val TAG = "DriveController"
+
+        /** 목표 저장소를 넘기지 않은 구성(테스트 등): 목표가 없다. */
+        private object NoGoals : GoalRepository {
+            override val goals: Flow<List<GoalRoute>> = flowOf(emptyList())
+            override suspend fun save(goal: GoalRoute): AppResult<Unit> = AppResult.Err(AppError.InvalidInput("목표 저장소 없음"))
+            override suspend fun delete(goalId: String): AppResult<Unit> = AppResult.Err(AppError.InvalidInput("목표 저장소 없음"))
+        }
     }
 }

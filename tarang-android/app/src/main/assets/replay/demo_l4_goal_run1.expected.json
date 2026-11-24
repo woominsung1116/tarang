@@ -1,0 +1,20 @@
+{
+ "schemaVersion": 1,
+ "replay": "demo_l4_goal_run1.json",
+ "courseId": "L4-G-35.231-129.084-35.221-129.087-2a8636f9",
+ "spoken": [
+  "KNOWN_SPOT_PREVIEW",
+  "SKILL_PREVIEW",
+  "TURN_SIGNAL_MISSING",
+  "KNOWN_SPOT_PREVIEW"
+ ],
+ "events": {
+  "TURN_SIGNAL_OK": 5,
+  "TURN_SIGNAL_MISSED": 1,
+  "SPEEDING": 0,
+  "SCHOOL_ZONE_SPEEDING": 0,
+  "HARD_BRAKE": 0,
+  "NEW_WARNING": 0,
+  "OFF_COURSE": 0
+ }
+}
