@@ -1,5 +1,9 @@
 package com.taraang.app.ui.course
 
+import kotlinx.coroutines.flow.first
+import com.taraang.app.domain.model.hardSpotsOnPath
+import com.taraang.app.domain.model.LevelProgress
+import com.taraang.app.domain.model.HardSpot
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.taraang.app.core.AppError
@@ -8,6 +12,7 @@ import com.taraang.app.core.getOrNull
 import com.taraang.app.core.userMessage
 import com.taraang.app.di.AppContainer
 import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.repository.LiveStart
 import com.taraang.app.ui.guard
@@ -39,7 +44,19 @@ data class CourseDetailUiState(
     val replayChoices: List<String> = emptyList(),
     /** 아직 잠긴 단계의 코스. 둘러보기와 시연만 되고 실차 주행(내비 시작)은 막는다. */
     val locked: Boolean = false,
-)
+    /** 이 코스에 맞는 시연 기록이 있는지(표시용). 아직 모르거나 읽기에 실패하면 null이고, 그때는 시연 버튼을 그대로 보여 준다. */
+    val hasDemoReplay: Boolean? = null,
+    /** 4단계(내 길) 코스면 사용자가 찍은 어려운 지점(코스 선 가까운 것만). 지도에 번호 없는 흑연 점으로 그린다. */
+    val hardSpots: List<HardSpot> = emptyList(),
+    /** 출발 전 점검 한 문장의 내용. 지난 실수 기록을 읽기 전·코스에 기술이 없으면 null. */
+    val preDriveTip: PreDriveTip? = null,
+) {
+    /** 지금 위치 근처 코스를 못 받아 대신 보여 주는 먼 곳(부산대)의 시연 코스. 내비로 시작해도 의미가 없어 시연만 연다. */
+    val demoFar: Boolean get() = course?.source == CourseSource.DEMO_FAR
+
+    /** "내비로 코스 시작"을 보일지. 잠긴 단계와 먼 시연 코스에서는 숨기고 시연 모드를 주 버튼으로 둔다. */
+    val naviAvailable: Boolean get() = !locked && !demoFar
+}
 
 sealed interface CourseDetailEvent {
     data object DriveStarted : CourseDetailEvent
@@ -70,7 +87,23 @@ class CourseDetailViewModel(
             // 진행을 못 읽으면 잠그지 않는다(기록 오류로 주행을 막지 않게).
             val progress = container.logger.guard(TAG, "levelProgress") { container.driveRepository.levelProgress() }.getOrNull()
             val locked = course != null && progress != null && !progress.isUnlocked(course.level)
+            // 코스를 먼저 보여 주고, 시연 기록 목록(로그를 다 읽어야 앎)과 내 길 지점은 뒤에 채운다.
             _state.update { it.copy(loading = false, course = course, locked = locked) }
+            if (course == null) return@launch
+            if (course.level == LevelProgress.MAX_LEVEL) {
+                val spots = container.logger.guard(TAG, "goals read") { container.goalRepository.goals.first() }.getOrNull()
+                    ?.firstOrNull()?.hardSpots.orEmpty()
+                _state.update { it.copy(hardSpots = course.hardSpotsOnPath(spots)) }
+            }
+            val hasDemo = container.logger.guard(TAG, "demoCourseIds") { withContext(io) { container.driveController.demoCourseIds() } }
+                .getOrNull()?.let { course.id in it }
+            _state.update { it.copy(hasDemoReplay = hasDemo) }
+            // 지난 실수: 실차 기록을 먼저, 없으면 시연 기록(시연 1회차 → 2회차도 이어지게). 읽기에 실패하면 기술 문장으로.
+            val mistakes = listOf(SignalMode.LIVE, SignalMode.REPLAY).firstNotNullOfOrNull { mode ->
+                container.logger.guard(TAG, "lastDriveMistakes") { container.driveRepository.lastDriveMistakes(course.id, mode) }
+                    .getOrNull()?.getOrNull()?.takeIf { it.isNotEmpty() }
+            }.orEmpty()
+            _state.update { it.copy(preDriveTip = PreDriveTip.of(mistakes, course)) }
         }
     }
 
@@ -81,7 +114,7 @@ class CourseDetailViewModel(
      * 내비가 답하지 않은 것(요청은 갔을 수 있음)은 실패가 아니라 안내만 하고 주행을 시작한다.
      */
     fun startWithNavigation() {
-        if (_state.value.locked) return
+        if (!_state.value.naviAvailable) return
         val course = claimStart(StartAction.NAVI) ?: return
         val controller = container.driveController
         // 내비가 앞에 오면 앱은 배경이라 포그라운드 서비스를 켤 수 없다. 넘기기 전에 켠다.
@@ -89,7 +122,7 @@ class CourseDetailViewModel(
         viewModelScope.launch {
             try {
                 // 내비 응답 없음·출발점 거리 안내는 주행 화면이 보여 준다(내비가 앞에 있는 동안 토스트는 안 보인다).
-                val liveStart = when (val navi = container.navigationLauncher.startCourse(course.origin, course.waypoints, course.title)) {
+                val liveStart = when (val navi = container.navigationLauncher.startCourse(course.destination, course.waypoints, course.title)) {
                     is AppResult.Ok -> LiveStart(positionHint = navi.value.currentPosition)
                     is AppResult.Err -> {
                         val error = navi.error

@@ -10,9 +10,15 @@ import com.taraang.app.core.LatLng
 import com.taraang.app.core.getOrNull
 import com.taraang.app.core.userMessage
 import com.taraang.app.di.AppContainer
+import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.GoalRoute
+import com.taraang.app.domain.model.KNOWN_SPOT_ON_PATH_M
+import com.taraang.app.domain.model.Maneuver
+import com.taraang.app.domain.model.OriginSource
+import com.taraang.app.domain.model.snapToPath
 import com.taraang.app.domain.model.HardSpot
 import com.taraang.app.domain.model.Skill
+import com.taraang.app.ui.Format
 import com.taraang.app.ui.ReadFailure
 import com.taraang.app.ui.UiConfig
 import com.taraang.app.ui.guard
@@ -68,6 +74,16 @@ data class GoalEditUiState(
     val analysis: RouteAnalysis = RouteAnalysis.NotRun,
     /** 분석 뒤 출발·도착을 고쳤으면 true. 기술 목록은 남기되 다시 분석하라고 안내한다. */
     val analysisStale: Boolean = false,
+    /** 분석으로 만든 4단계 코스(메모리에만, 초안에 넣지 않는다). 경로를 고치면 비운다. 저장할 때 목표에 붙인다. */
+    val course: Course? = null,
+    /** 코스 선에서 먼 곳을 눌러 지점을 넣지 못했다(안내 한 줄). */
+    val spotTooFar: Boolean = false,
+    /** 처음 연 뒤 입력을 바꿨는지. 뒤로 갈 때 확인 창을 띄울지 정한다. */
+    val dirty: Boolean = false,
+    /** "현재 위치로 채우기"가 위치를 묻는 중(첫 조회는 몇 초 걸릴 수 있다). */
+    val locating: Boolean = false,
+    /** 현재 위치를 알 수 없어 출발을 채우지 못했다(안내 한 줄). */
+    val locationUnavailable: Boolean = false,
 ) {
     val canAddSpot: Boolean get() = form.hardSpots.size < UiConfig.HARD_SPOTS_MAX
 
@@ -102,6 +118,8 @@ class GoalEditViewModel(
             val goal = read.getOrNull()
             val draft = restoreDraft()
             val form = draft ?: goal?.toForm() ?: GoalForm()
+            // 초안이 저장된 목표와 같은 경로일 때만 저장된 코스를 그대로 쓴다.
+            val course = goal?.course?.takeIf { goal.toForm().routeKey() == form.routeKey() }
             _state.update {
                 it.copy(
                     loading = false,
@@ -112,6 +130,8 @@ class GoalEditViewModel(
                     analysis = if (form.skills.isEmpty()) RouteAnalysis.NotRun else RouteAnalysis.Done,
                     // 읽기에 실패해도 새로 입력은 할 수 있다. 안내만 띄운다.
                     errorMessage = if (read is AppResult.Err) ReadFailure.userMessage() else null,
+                    course = course,
+                    dirty = draft != null && draft != goal?.toForm(),
                 )
             }
         }
@@ -128,6 +148,10 @@ class GoalEditViewModel(
                 errors = if (s.errors.isEmpty()) s.errors else validate(form),
                 analysis = if (routeChanged && s.analysis == RouteAnalysis.Running) RouteAnalysis.NotRun else s.analysis,
                 analysisStale = s.analysisStale || (routeChanged && s.form.skills.isNotEmpty()),
+                // 경로를 고치면 그 코스는 다른 길의 것이다.
+                course = if (routeChanged) null else s.course,
+                spotTooFar = false,
+                dirty = s.dirty || form != s.form,
             )
         }
         saveDraft(_state.value.form)
@@ -147,26 +171,82 @@ class GoalEditViewModel(
         f.copy(hardSpots = f.hardSpots.map { if (it.key == key) transform(it) else it })
     }
 
-    /** PT 시연 시나리오(IDEA 8장): 부산대 앞 출발 → 회사 지하주차장. 좌표를 채우고 바로 분석한다. */
-    fun fillDemo() {
-        val origin = container.courseRepository.demoOrigin()
-        edit {
-            GoalForm(
-                name = "회사 지하주차장 가기",
-                originLat = origin.lat.toString(),
-                originLon = origin.lon.toString(),
-                destLat = DEMO_DEST.lat.toString(),
-                destLon = DEMO_DEST.lon.toString(),
-                hardSpots = listOf(HardSpotForm(label = "지하주차장 입구", lat = DEMO_DEST.lat.toString(), lon = DEMO_DEST.lon.toString())),
-            )
+    /**
+     * 코스 위 한 곳을 어려운 지점으로 더한다(지도 탭). 코스 선에서 [KNOWN_SPOT_ON_PATH_M]보다 멀면 넣지 않고 안내한다.
+     * 이름 기본값은 40m 안 회전 지점의 "동작 도로명", 없으면 [fallbackLabel].
+     */
+    fun addSpotAt(p: LatLng, fallbackLabel: String) {
+        val course = _state.value.course ?: return
+        if (!_state.value.canAddSpot) return
+        val snapped = course.snapToPath(p)
+        if (snapped == null) {
+            _state.update { it.copy(spotTooFar = true) }
+            return
         }
-        _state.update { it.copy(analysis = RouteAnalysis.NotRun, analysisStale = false) }
-        analyzeRoute()
+        val near = course.maneuvers.minByOrNull { Geo.distanceM(it.position, snapped) }
+            ?.takeIf { Geo.distanceM(it.position, snapped) <= KNOWN_SPOT_ON_PATH_M }
+        addSpot(snapped, near?.let(::maneuverSpotLabel) ?: fallbackLabel)
     }
 
     /**
-     * 출발→도착 경로를 기술 단위로 나눠 form.skills를 채운다. 좌표가 잘못됐으면 그 칸 오류만 보여주고 부르지 않는다.
-     * 실패하면 이전 기술 목록은 그대로 두고 손으로 고칠 수 있게 연다.
+     * 출발 칸을 차량 현재 위치로 채운다. 출발지 규칙([com.taraang.app.domain.model.OriginResolver])에 목표 없이 물어
+     * 현재 위치(CURRENT)가 나올 때만 쓴다. 시연·목표 출발지로 대신 채우지 않는다.
+     */
+    fun fillOriginFromCurrent() {
+        if (_state.value.locating) return
+        _state.update { it.copy(locating = true, locationUnavailable = false) }
+        viewModelScope.launch {
+            val origin = container.logger.guard(TAG, "currentLocation") { container.originResolver.resolve(null) }.getOrNull()
+            if (origin?.source == OriginSource.CURRENT) {
+                edit { it.copy(originLat = origin.position.lat.toString(), originLon = origin.position.lon.toString()) }
+                _state.update { it.copy(locating = false) }
+            } else {
+                _state.update { it.copy(locating = false, locationUnavailable = true) }
+            }
+        }
+    }
+
+    /** 회전 지점 행을 눌러 그 지점을 어려운 지점으로 더한다(지도 탭의 접근성 대안). */
+    fun addSpotFromManeuver(index: Int) {
+        val m = _state.value.course?.maneuvers?.firstOrNull { it.index == index } ?: return
+        if (!_state.value.canAddSpot) return
+        addSpot(m.position, maneuverSpotLabel(m))
+    }
+
+    private fun addSpot(p: LatLng, label: String) = edit { f ->
+        if (f.hardSpots.size >= UiConfig.HARD_SPOTS_MAX) f
+        else f.copy(hardSpots = f.hardSpots + HardSpotForm(label = label.take(UiConfig.SPOT_LABEL_MAX), lat = p.lat.toString(), lon = p.lon.toString()))
+    }
+
+    /**
+     * PT 시연 시나리오(IDEA 8장): 부산대 앞 출발 → 회사 지하주차장. 번들 시연 목표(`demoGoal()`)에서 이름·도착·어려운 지점을
+     * 읽어 채우고 바로 분석한다. 번들이 없으면 화면 상수로 대신한다.
+     */
+    fun fillDemo() {
+        val origin = container.courseRepository.demoOrigin()
+        viewModelScope.launch {
+            val demo = container.logger.guard(TAG, "demoGoal") { container.courseRepository.demoGoal() }.getOrNull()
+            val dest = demo?.destination ?: DEMO_DEST
+            val spots = demo?.hardSpots?.map { HardSpotForm(label = it.label, lat = it.position.lat.toString(), lon = it.position.lon.toString()) }
+                ?: listOf(HardSpotForm(label = DEMO_SPOT_LABEL, lat = DEMO_DEST.lat.toString(), lon = DEMO_DEST.lon.toString()))
+            edit {
+                GoalForm(
+                    name = demo?.name ?: DEMO_NAME,
+                    originLat = origin.lat.toString(),
+                    originLon = origin.lon.toString(),
+                    destLat = dest.lat.toString(),
+                    destLon = dest.lon.toString(),
+                    hardSpots = spots,
+                )
+            }
+            _state.update { it.copy(analysis = RouteAnalysis.NotRun, analysisStale = false) }
+            analyzeRoute()
+        }
+    }
+
+    /**
+     * 출발→도착 경로로 4단계 코스를 만들고(`goalCourse`), 그 코스의 기술 수로 form.skills를 채운다.
+     * 좌표가 잘못됐으면 그 칸 오류만 보여주고 부르지 않는다. 실패하면 이전 기술 목록은 그대로 두고 손으로 고칠 수 있게 연다.
      */
     fun analyzeRoute() {
         val s = _state.value
@@ -182,16 +262,17 @@ class GoalEditViewModel(
         val destination = LatLng(parseCoordinate(s.form.destLat)!!, parseCoordinate(s.form.destLon)!!)
         _state.update { it.copy(analysis = RouteAnalysis.Running) }
         analysisJob = viewModelScope.launch {
-            val result = container.logger.guard(TAG, "analyzeRoute") { container.courseRepository.analyzeRoute(origin, destination) }
+            val result = container.logger.guard(TAG, "goalCourse") { container.courseRepository.goalCourse(origin, destination) }
             val outcome = when (result) {
                 is AppResult.Err -> result
                 is AppResult.Ok -> result.value
             }
             when (outcome) {
                 is AppResult.Ok -> {
-                    val skills = outcome.value.filterValues { it > 0 }
-                    _state.update { it.copy(analysis = RouteAnalysis.Done, analysisStale = false) }
+                    val course = outcome.value
+                    val skills = course.skillCounts.filterValues { it > 0 }
                     edit { it.copy(skills = skills) }
+                    _state.update { it.copy(analysis = RouteAnalysis.Done, analysisStale = false, course = course) }
                 }
                 is AppResult.Err -> {
                     container.logger.w(TAG, "analyzeRoute failed: ${outcome.error.debugMessage}")
@@ -211,7 +292,9 @@ class GoalEditViewModel(
             _state.update { it.copy(errors = errors) }
             return
         }
-        val goal = toGoal(s.form, s.existingId ?: UUID.randomUUID().toString(), s.createdAtMs ?: clock.nowMs())
+        val base = toGoal(s.form, s.existingId ?: UUID.randomUUID().toString(), s.createdAtMs ?: clock.nowMs())
+        // 코스 제목은 목표 이름, 목적지는 반올림하지 않은 정확한 도착 좌표(기기 안에만 있음).
+        val goal = base.copy(course = s.course?.copy(title = base.name, destination = base.destination))
         _state.update { it.copy(saving = true, errors = emptyMap(), errorMessage = null) }
         viewModelScope.launch { finish(container.goalRepository.save(goal), "save") }
     }
@@ -256,6 +339,14 @@ class GoalEditViewModel(
         private const val TAG = "GoalEditVM"
         private const val DRAFT_KEY = "goalDraft"
         private val DEMO_DEST = LatLng(35.2205, 129.0868)
+        private const val DEMO_NAME = "회사 지하주차장 가기"
+        private const val DEMO_SPOT_LABEL = "지하주차장 입구"
+
+        /** 회전 지점을 어려운 지점 이름으로: "좌회전 부산대학로64번길"(도로명이 없으면 동작만). */
+        internal fun maneuverSpotLabel(m: Maneuver): String {
+            val label = Format.maneuverLabel(m, "")
+            return listOf(label.action, label.street).filter { it.isNotBlank() }.joinToString(" ")
+        }
         private val json = Json { ignoreUnknownKeys = true }
 
         fun validate(f: GoalForm): Map<String, GoalFieldError> {

@@ -20,4 +20,10 @@ class TypographyTest {
         val tight = styles.filter { (_, s) -> s.lineHeight.value < s.fontSize.value }.keys
         assertTrue("줄 높이가 글자보다 작음: $tight", tight.isEmpty())
     }
+
+    @Test
+    fun `display styles are at least 24sp too`() {
+        val small = TaraangDisplay.all.filter { (_, s) -> s.fontSize.value < 24f || s.lineHeight.value < s.fontSize.value }.keys
+        assertTrue("24sp 미만이거나 줄 높이가 작음: $small", small.isEmpty())
+    }
 }

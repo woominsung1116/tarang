@@ -18,8 +18,12 @@ object UiConfig {
     /** 다음 회전 거리 표시 단위. 틱마다 다시 그리지 않도록 반올림한다. */
     const val TURN_DISTANCE_STEP_M = 10
 
-    /** 지도 타일이 이 시간 안에 한 장도 안 오면 단순 그림으로 바꾼다. */
-    const val TILE_GRACE_MS = 6_000L
+    /**
+     * 주행 화면 큰 화살표가 다음 회전을 가리키기 시작하는 거리. 이보다 멀면 큰 화살표는 직진, 작은 줄로 "그다음 우회전".
+     * 보호구역 예고(300m)와 같고, 음성 예고(기술·내 길 지점 50~150m)·방향지시등 안내(50m)보다 길어서
+     * 음성이 회전을 말할 때는 화살표가 이미 그 회전을 가리킨다.
+     */
+    const val TURN_ARROW_NEAR_M = 300.0
 
     /** 복기 화면 궤적 재생 길이. */
     const val REPLAY_MS = 10_000
@@ -29,6 +33,9 @@ object UiConfig {
     const val HARD_SPOTS_MAX = 10
     const val SKILL_COUNT_MAX = 9
     const val SERVER_URL_MAX = 200
+
+    /** 차량 현재 위치 권한(Pleos 위치 SDK). vehicle/FusedCurrentLocation.FUSED_LOCATION_PERMISSION과 같아야 한다(ui는 vehicle을 참조하지 않는다). */
+    const val LOCATION_PERMISSION = "pleos.car.permission.FUSED_LOCATION"
 
     /** 평문 HTTP를 허용하는 호스트(debug 빌드만, 주소 편집도 debug만). src/debug network_security_config, ServerUrlPolicy와 같아야 한다. */
     val PLAINTEXT_HOSTS = setOf("10.0.2.2", "localhost")

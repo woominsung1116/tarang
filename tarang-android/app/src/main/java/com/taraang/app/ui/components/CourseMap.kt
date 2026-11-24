@@ -1,15 +1,5 @@
 package com.taraang.app.ui.components
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.drawable.BitmapDrawable
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.os.Handler
-import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,56 +8,69 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.taraang.app.R
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.taraang.app.R
 import com.taraang.app.core.LatLng
 import com.taraang.app.ui.Format
-import com.taraang.app.ui.UiConfig
+import com.taraang.app.ui.map.MapHandle
+import com.taraang.app.ui.map.MapHost
+import com.taraang.app.ui.map.MapIcons
+import com.taraang.app.ui.map.MapStyle
+import com.taraang.app.ui.map.awaitLaidOut
+import com.taraang.app.ui.map.logMapFailure
+import kotlin.coroutines.cancellation.CancellationException
+import com.taraang.app.ui.map.rememberMapSource
+import com.taraang.app.ui.theme.Graphite
 import com.taraang.app.ui.theme.Graphite2
+import com.taraang.app.ui.theme.LightGray
 import com.taraang.app.ui.theme.Orange
+import com.taraang.app.ui.theme.OrangeText
 import com.taraang.app.ui.theme.White
-import kotlinx.coroutines.delay
-import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.MapTileProviderBase
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
-import org.osmdroid.util.BoundingBox
-import org.osmdroid.util.GeoPoint
-import org.osmdroid.views.CustomZoomButtonsController
-import org.osmdroid.views.MapView
-import org.osmdroid.views.overlay.Marker
-import org.osmdroid.views.overlay.Polyline
-import java.io.File
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.android.geometry.LatLng as MapLatLng
 
 /**
- * 코스 지도. OSM 타일 위에 주황 경로와 번호 표시를 그린다.
- * 오프라인이거나 타일을 못 받으면 [RouteCanvas]로 대신 그린다(시연장 네트워크가 없어도 화면이 비지 않게).
+ * 코스 지도(정적: 북쪽 위, 기울기 0, 코스 전체가 들어오게 맞춤). 앱에 내장한 벡터 지도 위에 주황 경로와 번호 표지를 그린다.
+ * 지도를 띄울 수 없으면(초기화·스타일 실패, 미리보기) [RouteCanvas]로 대신 그린다(시연 중 검은 화면이 없게).
  */
 @Composable
-fun CourseMap(path: List<LatLng>, pins: List<RoutePin>, contentDescription: String, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
+fun CourseMap(
+    path: List<LatLng>,
+    pins: List<RoutePin>,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    /** 있으면 지도를 누른 곳의 좌표를 넘긴다(어려운 지점 찍기). 지도 엔진이 바뀌어도 이 시그니처만 지킨다. */
+    onTap: ((LatLng) -> Unit)? = null,
+    /** 지도 안 오른쪽 아래 "© OpenStreetMap" 표기. 바로 아래에 [CourseCredit]처럼 OSM을 포함한 출처 줄을 두는 화면은 끈다(같은 표기 두 번 금지). */
+    showAttribution: Boolean = true,
+) {
     val preview = LocalInspectionMode.current
-    var useFallback by remember { mutableStateOf(preview || !isOnline(context)) }
+    var useFallback by remember { mutableStateOf(preview) }
     val path = remember(path) { path.filter(Format::isDrawable) }
     val pins = remember(pins) { pins.filter { Format.isDrawable(it.position) } }
 
@@ -77,11 +80,11 @@ fun CourseMap(path: List<LatLng>, pins: List<RoutePin>, contentDescription: Stri
             .semantics { this.contentDescription = contentDescription },
     ) {
         if (useFallback || path.size < 2) {
-            RouteCanvas(path, Modifier.fillMaxSize(), pins = pins)
+            RouteCanvas(path, Modifier.fillMaxSize(), pins = pins, onTap = onTap)
         } else {
-            OsmRouteMap(path, pins, Modifier.fillMaxSize(), onTilesUnavailable = { useFallback = true })
+            VectorRouteMap(path, pins, Modifier.fillMaxSize(), onTap, onFailed = { useFallback = true })
         }
-        Text(
+        if (showAttribution) Text(
             stringResource(R.string.osm_attribution),
             style = MaterialTheme.typography.labelSmall,
             color = Graphite2,
@@ -95,131 +98,139 @@ fun CourseMap(path: List<LatLng>, pins: List<RoutePin>, contentDescription: Stri
 }
 
 @Composable
-private fun OsmRouteMap(
+private fun VectorRouteMap(
     path: List<LatLng>,
     pins: List<RoutePin>,
     modifier: Modifier,
-    onTilesUnavailable: () -> Unit,
+    onTap: ((LatLng) -> Unit)?,
+    onFailed: () -> Unit,
 ) {
+    val tap by rememberUpdatedState(onTap)
+    val source = rememberMapSource(path)
+    // MapHost가 스타일이 바뀌거나 사라질 때 null로 비운다. 옛 스타일에 손대지 않는다.
+    var handle by remember { mutableStateOf<MapHandle?>(null) }
     val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var tilesLoaded by remember { mutableIntStateOf(0) }
+    // 맞춘 경로를 기억해 핀만 바뀔 때(지점 찍기)는 사용자가 맞춘 확대를 풀지 않는다.
+    val fitted = remember { arrayOfNulls<List<LatLng>>(1) }
 
-    val mapView = remember {
-        configureOsmdroid(context)
-        MapView(context).apply {
-            setTileSource(TileSourceFactory.MAPNIK)
-            setMultiTouchControls(true)
-            zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-            isTilesScaledToDpi = true
-            setMinZoomLevel(5.0)
-            tileProvider.tileRequestCompleteHandlers.add(
-                Handler(Looper.getMainLooper()) { msg ->
-                    if (msg.what == MapTileProviderBase.MAPTILE_SUCCESS_ID) tilesLoaded++
-                    false
+    Box(modifier.background(LightGray)) {
+        val url = source.url
+        if (url != null) {
+            MapHost(
+                sourceUrl = url,
+                modifier = Modifier.fillMaxSize(),
+                configure = { map ->
+                    map.uiSettings.isRotateGesturesEnabled = false
+                    map.uiSettings.isTiltGesturesEnabled = false
+                    map.addOnMapClickListener { p ->
+                        val t = tap ?: return@addOnMapClickListener false
+                        t(LatLng(p.latitude, p.longitude))
+                        true
+                    }
                 },
+                onFailed = { if (!source.stepDown()) onFailed() },
+                onReady = { handle = it },
             )
         }
     }
 
-    val tilesUnavailable by rememberUpdatedState(onTilesUnavailable)
-    LaunchedEffect(mapView) {
-        delay(UiConfig.TILE_GRACE_MS)
-        if (tilesLoaded == 0) tilesUnavailable()
-    }
-
-    // 경로가 바뀔 때만 다시 그린다. 화면 재구성마다 그리면 사용자가 맞춘 확대가 풀린다.
-    LaunchedEffect(mapView, path, pins) { bindRoute(mapView, path, pins) }
-
-    DisposableEffect(lifecycle, mapView) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                else -> Unit
+    LaunchedEffect(handle, path, pins) {
+        val h = handle ?: return@LaunchedEffect
+        // MapLibre 예외(스타일 상태·이미지·레이어)는 앱을 끄지 않고 RouteCanvas로 내린다.
+        try {
+            awaitLaidOut(h.view)
+            if (!h.style.isFullyLoaded) return@LaunchedEffect
+            drawCourse(h, path)
+            if (fitted[0] != path) {
+                fitCourse(h, path)
+                fitted[0] = path
             }
-        }
-        lifecycle.addObserver(observer)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onResume()
-        onDispose {
-            lifecycle.removeObserver(observer)
-            mapView.onPause()
-            mapView.onDetach()
+            drawPins(h, pins)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logMapFailure(context, "course layers", e)
+            onFailed()
         }
     }
-
-    AndroidView(factory = { mapView }, modifier = modifier)
 }
 
-private fun bindRoute(view: MapView, path: List<LatLng>, pins: List<RoutePin>) {
-    val points = path.map { GeoPoint(it.lat, it.lon) }
-    val density = view.context.resources.displayMetrics.density
-    view.overlays.clear()
-    view.overlays.add(
-        Polyline(view).apply {
-            setPoints(points)
-            outlinePaint.color = Orange.toArgb()
-            outlinePaint.strokeWidth = 10f * density
-            outlinePaint.strokeCap = Paint.Cap.ROUND
-            outlinePaint.strokeJoin = Paint.Join.ROUND
-            outlinePaint.isAntiAlias = true
-        },
+private const val COURSE = "course"
+private const val START = "course_start"
+private const val DOTS = "pin_dots"
+private const val MARKS = "pin_marks"
+
+private fun drawCourse(h: MapHandle, path: List<LatLng>) {
+    val style = h.style
+    val first = style.getSource(COURSE) == null
+    MapStyle.setSource(style, COURSE, MapStyle.line(path))
+    MapStyle.setSource(style, START, FeatureCollection.fromFeature(MapStyle.point(path.first())))
+    if (!first) return
+    MapStyle.addBelowLabels(
+        style,
+        LineLayer("course_casing", COURSE).withProperties(
+            PropertyFactory.lineColor(White.toArgb()),
+            PropertyFactory.lineWidth(16f),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+        ),
     )
-    pins.forEach { pin ->
-        view.overlays.add(
-            Marker(view).apply {
-                position = GeoPoint(pin.position.lat, pin.position.lon)
-                icon = pinDrawable(view.context, pin, density)
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                title = pin.label
-                setOnMarkerClickListener { _, _ -> true }
-            },
+    MapStyle.addBelowLabels(
+        style,
+        LineLayer("course_line", COURSE).withProperties(
+            PropertyFactory.lineColor(Orange.toArgb()),
+            PropertyFactory.lineWidth(10f),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+        ),
+    )
+    style.addLayer(CircleLayer("start_outer", START).withProperties(PropertyFactory.circleColor(Graphite.toArgb()), PropertyFactory.circleRadius(14f)))
+    style.addLayer(CircleLayer("start_inner", START).withProperties(PropertyFactory.circleColor(White.toArgb()), PropertyFactory.circleRadius(6f)))
+}
+
+/**
+ * 코스 선에만 맞춘다. 핀까지 넣으면 경로를 다시 분석한 뒤 남은 먼 지점(예: 다른 도시의 옛 지점)
+ * 하나 때문에 지도가 전국으로 물러난다. 번호 핀은 코스 위에 있고, 먼 핀은 화면 밖에 둔다.
+ */
+private fun fitCourse(h: MapHandle, path: List<LatLng>) {
+    val pad = (72 * h.view.resources.displayMetrics.density).toInt()
+    val bounds = LatLngBounds.Builder()
+        .includes(path.map { MapLatLng(it.lat, it.lon) })
+        .build()
+    h.map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, pad, pad, pad, pad))
+}
+
+/** RouteCanvas와 같은 핀 모양·겹침 회피(markerPosition). 번호 핀 하나를 그림 하나로 그려 올린다. 마커 정보 창은 없다. */
+private fun drawPins(h: MapHandle, pins: List<RoutePin>) {
+    val style = h.style
+    val density = h.view.resources.displayMetrics.density
+    val dots = pins.filter { it.label == null }.map { pin -> MapStyle.point(pin.position) { addStringProperty("color", MapStyle.hex(pin.color)) } }
+    MapStyle.setSource(style, DOTS, FeatureCollection.fromFeatures(dots))
+
+    val radius = 24 * density
+    val bounds = Size(h.view.width.toFloat(), h.view.height.toFloat())
+    val placed = mutableListOf<Offset>()
+    val marks = pins.filter { it.label != null }.mapIndexed { i, pin ->
+        val screen = h.map.projection.toScreenLocation(MapLatLng(pin.position.lat, pin.position.lon))
+        val point = Offset(screen.x, screen.y)
+        val center = markerPosition(point, placed, radius, bounds)
+        placed += center
+        val name = "pin_mark_$i"
+        val textColor = if (pin.color == Orange) OrangeText else pin.color
+        style.addImage(name, MapIcons.numberedPin(density, pin.label!!, pin.color, textColor, center.x - point.x, center.y - point.y))
+        MapStyle.point(pin.position) { addStringProperty("icon", name) }
+    }
+    MapStyle.setSource(style, MARKS, FeatureCollection.fromFeatures(marks))
+
+    if (style.getLayer("pin_dot_color") == null) {
+        style.addLayer(CircleLayer("pin_dot_halo", DOTS).withProperties(PropertyFactory.circleColor(White.toArgb()), PropertyFactory.circleRadius(13f)))
+        style.addLayer(CircleLayer("pin_dot_color", DOTS).withProperties(PropertyFactory.circleColor(Expression.get("color")), PropertyFactory.circleRadius(10f)))
+        style.addLayer(
+            SymbolLayer("pin_marks", MARKS).withProperties(
+                PropertyFactory.iconImage(Expression.get("icon")),
+                PropertyFactory.iconAllowOverlap(true),
+                PropertyFactory.iconIgnorePlacement(true),
+            ),
         )
     }
-    val fit = {
-        if (points.size >= 2) {
-            view.zoomToBoundingBox(BoundingBox.fromGeoPoints(points).increaseByScale(1.3f), false, (32 * density).toInt())
-        }
-        view.invalidate()
-    }
-    if (view.width > 0 && view.height > 0) fit() else view.addOnFirstLayoutListener { _, _, _, _, _ -> fit() }
-}
-
-/** 번호 원(흰 테두리) 비트맵. */
-private fun pinDrawable(context: Context, pin: RoutePin, density: Float): BitmapDrawable {
-    val radius = (if (pin.label != null) 20 else 10) * density
-    val border = 3 * density
-    val sizePx = ((radius + border) * 2).toInt()
-    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    val c = sizePx / 2f
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    paint.color = android.graphics.Color.WHITE
-    canvas.drawCircle(c, c, radius + border, paint)
-    paint.color = pin.color.toArgb()
-    canvas.drawCircle(c, c, radius, paint)
-    if (pin.label != null) {
-        paint.color = android.graphics.Color.WHITE
-        paint.textSize = 18 * density
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textAlign = Paint.Align.CENTER
-        val y = c - (paint.descent() + paint.ascent()) / 2
-        canvas.drawText(pin.label, c, y, paint)
-    }
-    return BitmapDrawable(context.resources, bitmap)
-}
-
-private fun configureOsmdroid(context: Context) {
-    val config = Configuration.getInstance()
-    config.userAgentValue = context.packageName
-    // 외부 저장소 권한 없이 앱 캐시에 타일을 둔다.
-    val base = File(context.cacheDir, "osmdroid")
-    config.osmdroidBasePath = base
-    config.osmdroidTileCache = File(base, "tiles")
-}
-
-private fun isOnline(context: Context): Boolean {
-    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
-    val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }

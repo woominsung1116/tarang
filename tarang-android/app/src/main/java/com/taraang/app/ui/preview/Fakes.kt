@@ -1,6 +1,8 @@
 package com.taraang.app.ui.preview
 
 import com.taraang.app.core.AppError
+import com.taraang.app.domain.signal.CurrentLocationSource
+import com.taraang.app.domain.model.OriginResolver
 import com.taraang.app.core.AppResult
 import com.taraang.app.core.LatLng
 import com.taraang.app.core.Logger
@@ -8,6 +10,7 @@ import com.taraang.app.di.AppContainer
 import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.DataConfidence
+import com.taraang.app.domain.model.DemoGoal
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSession
@@ -20,6 +23,7 @@ import com.taraang.app.domain.model.GoalRoute
 import com.taraang.app.domain.model.HardSpot
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.Maneuver
+import com.taraang.app.domain.model.PastMistake
 import com.taraang.app.domain.model.SegmentFeeling
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.model.Skill
@@ -30,9 +34,9 @@ import com.taraang.app.domain.repository.GoalRepository
 import com.taraang.app.domain.repository.LiveDriveState
 import com.taraang.app.domain.repository.LiveStart
 import com.taraang.app.domain.repository.SettingsRepository
+import com.taraang.app.domain.signal.NaviSnapshot
 import com.taraang.app.domain.signal.NaviStart
 import com.taraang.app.domain.signal.NavigationLauncher
-import com.taraang.app.domain.signal.NaviSnapshot
 import com.taraang.app.domain.signal.NextTurn
 import com.taraang.app.domain.signal.SignalAvailability
 import com.taraang.app.domain.signal.SignalKey
@@ -88,14 +92,26 @@ object PreviewData {
         createdAtMs = NOW,
     )
 
-    val session = DriveSession("s-2", course.id, SignalMode.REPLAY, NOW, NOW + 14 * 60_000, interrupted = false)
+    /** 목표 경로로 만든 4단계 편도 코스(미리보기·테스트용). */
+    val goalCourse = course.copy(
+        id = "L4-G-35.231-129.084-35.221-129.087-preview",
+        level = 4,
+        title = goal.name,
+        destination = goal.destination,
+        path = listOf(path[0], path[1], path[2], path[3], path[4], LatLng(35.2240, 129.0874), goal.destination),
+        maneuvers = course.maneuvers.take(3),
+        skillCounts = mapOf(Skill.RIGHT_TURN to 1, Skill.LEFT_TURN_SIGNALIZED to 1, Skill.SCHOOL_ZONE to 1),
+        warnings = emptyList(),
+    )
+
+    val session = DriveSession("s-2", course.id, SignalMode.REPLAY, NOW, NOW + 14 * 60_000, interrupted = false, courseDistanceM = course.distanceM)
     private val previousSession = session.copy(id = "s-1", startedAtMs = NOW - 7 * 86_400_000L, endedAtMs = NOW - 7 * 86_400_000L + 15 * 60_000)
 
     val events = listOf(
         DriveEvent(session.id, DriveEventType.TURN_SIGNAL_OK, NOW + 120_000, path[2], 0, ""),
         DriveEvent(session.id, DriveEventType.TURN_SIGNAL_MISSED, NOW + 300_000, path[4], 1, ""),
         DriveEvent(session.id, DriveEventType.TURN_SIGNAL_OK, NOW + 600_000, path[8], 3, ""),
-        DriveEvent(session.id, DriveEventType.NEW_WARNING, NOW + 700_000, path[8], null, "타이어 공기압"),
+        DriveEvent(session.id, DriveEventType.NEW_WARNING, NOW + 700_000, path[8], null, "엔진"),
     )
 
     val summary = DriveSummary(
@@ -136,6 +152,9 @@ class FakeCourseRepository(private val result: AppResult<List<Course>> = AppResu
     override suspend fun recommend(origin: LatLng, level: Int, focus: Set<Skill>): AppResult<List<Course>> = result
     override suspend fun analyzeRoute(origin: LatLng, destination: LatLng): AppResult<Map<Skill, Int>> =
         AppResult.Ok(PreviewData.goal.skills)
+    override suspend fun goalCourse(origin: LatLng, destination: LatLng): AppResult<Course> =
+        AppResult.Err(AppError.NoCourse("preview"))
+    override suspend fun demoGoal(): DemoGoal? = null
     override suspend fun get(courseId: String): Course? = (result as? AppResult.Ok)?.value?.firstOrNull { it.id == courseId }
     override fun demoOrigin(): LatLng = PreviewData.origin
 }
@@ -160,6 +179,9 @@ class FakeDriveRepository : DriveRepository {
     override suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double?, interrupted: Boolean) = AppResult.Ok(PreviewData.session)
     override suspend fun saveFeelings(feelings: List<SegmentFeeling>): AppResult<Unit> = AppResult.Ok(Unit)
     override suspend fun summary(sessionId: String): AppResult<DriveSummary> = AppResult.Ok(PreviewData.summary)
+    override suspend fun eventCounts(): AppResult<Map<String, Map<DriveEventType, Int>>> =
+        AppResult.Ok(mapOf(PreviewData.session.id to PreviewData.events.groupingBy { it.type }.eachCount()))
+    override suspend fun lastDriveMistakes(courseId: String, mode: SignalMode): AppResult<List<PastMistake>> = AppResult.Ok(emptyList())
     override suspend fun levelProgress(): LevelProgress = PreviewData.progress
     override suspend fun closeInterruptedSessions(): Int = 0
     override suspend fun deleteAllHistory(): AppResult<Unit> = AppResult.Ok(Unit)
@@ -183,7 +205,7 @@ class FakeDriveController : DriveController {
 }
 
 class FakeNavigationLauncher : NavigationLauncher {
-    override suspend fun startCourse(origin: LatLng, waypoints: List<LatLng>, title: String): AppResult<NaviStart> =
+    override suspend fun startCourse(destination: LatLng, waypoints: List<LatLng>, title: String): AppResult<NaviStart> =
         AppResult.Err(AppError.Navigation("PREVIEW", "no navi in preview"))
 }
 
@@ -195,4 +217,6 @@ class FakeAppContainer : AppContainer {
     override val settingsRepository: SettingsRepository = FakeSettingsRepository()
     override val driveController: DriveController = FakeDriveController()
     override val navigationLauncher: NavigationLauncher = FakeNavigationLauncher()
+    /** 미리보기는 현재 위치를 모른다: 목표 출발지 → 시연 출발지. */
+    override val originResolver: OriginResolver = OriginResolver(CurrentLocationSource.Unknown) { courseRepository.demoOrigin() }
 }

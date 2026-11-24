@@ -39,7 +39,7 @@ data class SettingsUiState(
     val savingUrl: Boolean = false,
     /** 서버 주소를 고칠 수 있는지. 디버그 빌드만 true(보안 검토 M3). */
     val urlEditable: Boolean = false,
-    /** 이 빌드의 기본 주소(BuildConfig.COURSE_SERVER_URL). release는 빈 값 = 서버 안 씀. */
+    /** 이 빌드의 기본 주소(BuildConfig.COURSE_SERVER_URL, 공개 HTTPS 서버). 빈 값이면 서버 없이 번들 코스. */
     val defaultServerUrl: String = FeedbackSettings.DEFAULT_SERVER_URL,
     val deletingHistory: Boolean = false,
     val historyDeleted: Boolean = false,
@@ -121,7 +121,14 @@ class SettingsViewModel(
         _state.update { it.copy(urlDraft = draft, urlStatus = UrlStatus.IDLE) }
     }
 
-    fun resetUrl() = editUrl(_state.value.defaultServerUrl)
+    /**
+     * "기본값": 입력칸을 기본 주소로 바꾸고 바로 저장한다. 칸만 바꾸면 화면은 기본 주소인데 앱은 이전 주소를 계속 써서
+     * (저장을 누르지 않은 채 나가면) 되돌렸다고 착각하기 쉽다.
+     */
+    fun resetUrl() {
+        editUrl(_state.value.defaultServerUrl)
+        saveUrl()
+    }
 
     fun saveUrl() {
         val s = _state.value

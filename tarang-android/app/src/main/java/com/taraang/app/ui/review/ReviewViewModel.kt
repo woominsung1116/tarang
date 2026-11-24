@@ -8,7 +8,10 @@ import com.taraang.app.core.userMessage
 import com.taraang.app.di.AppContainer
 import com.taraang.app.domain.model.DriveSummary
 import com.taraang.app.domain.model.Feeling
+import com.taraang.app.domain.model.HardSpot
 import com.taraang.app.domain.model.LevelProgress
+import com.taraang.app.domain.model.hardSpotsOnPath
+import kotlinx.coroutines.flow.first
 import com.taraang.app.domain.model.SegmentFeeling
 import com.taraang.app.ui.guard
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +29,8 @@ data class ReviewUiState(
     val saveError: String? = null,
     /** 읽기 실패면 null. 다음 코스 제안은 코스 단계로 대신한다. */
     val progress: LevelProgress? = null,
+    /** 4단계(내 길) 코스면 사용자가 찍은 지점(코스 선 가까운 것만). 궤적 그림에 흑연 점으로. */
+    val hardSpots: List<HardSpot> = emptyList(),
 )
 
 class ReviewViewModel(
@@ -57,6 +62,12 @@ class ReviewViewModel(
             }
             val progress = container.logger.guard(TAG, "levelProgress") { container.driveRepository.levelProgress() }.getOrNull()
             _state.update { it.copy(progress = progress) }
+            val course = _state.value.summary?.course
+            if (course != null && course.level == LevelProgress.MAX_LEVEL) {
+                val spots = container.logger.guard(TAG, "goals read") { container.goalRepository.goals.first() }.getOrNull()
+                    ?.firstOrNull()?.hardSpots.orEmpty()
+                _state.update { it.copy(hardSpots = course.hardSpotsOnPath(spots)) }
+            }
         }
     }
 

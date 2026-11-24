@@ -1,10 +1,14 @@
 package com.taraang.app.ui
 
 import com.taraang.app.core.AppResult
+import com.taraang.app.domain.signal.CurrentLocationSource
+import com.taraang.app.domain.model.OriginResolver
 import com.taraang.app.core.LatLng
 import com.taraang.app.core.Logger
 import com.taraang.app.di.AppContainer
 import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.CourseSource
+import com.taraang.app.domain.model.DemoGoal
 import com.taraang.app.domain.model.DriveSession
 import com.taraang.app.domain.model.DriveSummary
 import com.taraang.app.domain.model.FeedbackSettings
@@ -56,13 +60,18 @@ class TestContainer(
     override val settingsRepository: SettingsRepository = FakeSettingsRepository(),
     override val driveController: DriveController = FakeDriveController(),
     override val navigationLauncher: NavigationLauncher = FakeNavigationLauncher(),
+    /** 차량 현재 위치. 기본은 모름(목표 출발지 → 시연 출발지, 지금까지의 화면과 같다). */
+    val location: CurrentLocationSource = CurrentLocationSource.Unknown,
+    override val voiceOutput: kotlinx.coroutines.flow.StateFlow<com.taraang.app.domain.model.VoiceOutput> =
+        kotlinx.coroutines.flow.MutableStateFlow(com.taraang.app.domain.model.VoiceOutput.CHECKING),
 ) : AppContainer {
     override val logger: Logger = Logger.Noop
+    override val originResolver: OriginResolver = OriginResolver(location) { courseRepository.demoOrigin() }
 }
 
 /** NavigationLauncher는 fun interface가 아니라(계약) 람다로 만드는 도우미를 둔다. */
 fun navi(block: suspend (LatLng, List<LatLng>, String) -> AppResult<NaviStart>) = object : NavigationLauncher {
-    override suspend fun startCourse(origin: LatLng, waypoints: List<LatLng>, title: String) = block(origin, waypoints, title)
+    override suspend fun startCourse(destination: LatLng, waypoints: List<LatLng>, title: String) = block(destination, waypoints, title)
 }
 
 /** 내비가 경로를 받았고 현재 위치는 [here](모르면 null). */
@@ -73,6 +82,10 @@ class RecordingCourseRepository(
     var analysis: suspend () -> AppResult<Map<Skill, Int>> = { AppResult.Ok(PreviewData.goal.skills) },
 ) : CourseRepository by FakeCourseRepository() {
     val calls = mutableListOf<Pair<LatLng, Int>>()
+    var forgotServerFailure = 0
+    override fun forgetServerFailure() {
+        forgotServerFailure++
+    }
     val focuses = mutableListOf<Set<Skill>>()
     val analyzed = mutableListOf<Pair<LatLng, LatLng>>()
     override suspend fun recommend(origin: LatLng, level: Int, focus: Set<Skill>): AppResult<List<Course>> {
@@ -83,6 +96,23 @@ class RecordingCourseRepository(
     override suspend fun analyzeRoute(origin: LatLng, destination: LatLng): AppResult<Map<Skill, Int>> {
         analyzed += origin to destination
         return analysis()
+    }
+    /** 목표 경로 → 4단계 코스: [PreviewData.goalCourse]에 [analysis]의 기술 수를 실어 돌려준다(분석 기록은 [analyzed]). */
+    override suspend fun goalCourse(origin: LatLng, destination: LatLng): AppResult<Course> {
+        analyzed += origin to destination
+        return when (val r = analysis()) {
+            is AppResult.Ok -> AppResult.Ok(PreviewData.goalCourse.copy(skillCounts = r.value))
+            is AppResult.Err -> r
+        }
+    }
+    var demo: DemoGoal? = null
+    override suspend fun demoGoal(): DemoGoal? = demo
+    /** 홈 "부산대 시연 코스 보기"가 받은 단계들과 돌려줄 결과. */
+    val demoCalls = mutableListOf<Int>()
+    var demoResult: AppResult<List<Course>> = AppResult.Ok(listOf(PreviewData.course.copy(id = "demo-1", source = CourseSource.DEMO_FAR)))
+    override suspend fun demoCourses(level: Int): AppResult<List<Course>> {
+        demoCalls += level
+        return demoResult
     }
 }
 

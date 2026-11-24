@@ -79,6 +79,19 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `the default button restores and saves the default url at once`() {
+        val repo = PolicySettingsRepository()
+        val vm = SettingsViewModel(TestContainer(settingsRepository = repo), SavedStateHandle(), urlEditable = true)
+        vm.editUrl("https://no-server.invalid")
+        vm.saveUrl()
+        assertEquals("https://no-server.invalid", repo.state.value.courseServerUrl)
+        vm.resetUrl()
+        assertEquals(FeedbackSettings.DEFAULT_SERVER_URL, repo.state.value.courseServerUrl)
+        assertEquals(FeedbackSettings.DEFAULT_SERVER_URL, vm.state.value.urlDraft)
+        assertEquals(UrlStatus.SAVED, vm.state.value.urlStatus)
+    }
+
+    @Test
     fun `saving a valid url stores the normalized value and clears the draft`() {
         val repo = PolicySettingsRepository()
         val handle = SavedStateHandle()

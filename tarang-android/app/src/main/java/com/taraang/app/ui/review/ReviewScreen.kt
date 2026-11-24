@@ -3,13 +3,14 @@ package com.taraang.app.ui.review
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -38,45 +39,59 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.toRoute
 import com.taraang.app.R
-import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSummary
 import com.taraang.app.domain.model.Feeling
+import com.taraang.app.domain.model.HardSpot
 import com.taraang.app.domain.model.LevelProgress
-import com.taraang.app.domain.model.Maneuver
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.ui.Format
+import com.taraang.app.ui.ManeuverLabel
+import com.taraang.app.ui.UiConfig
 import com.taraang.app.ui.components.Badge
-import com.taraang.app.ui.components.ChoiceChip
+import com.taraang.app.ui.components.ButtonSize
 import com.taraang.app.ui.components.ErrorState
+import com.taraang.app.ui.components.GraphiteBlock
 import com.taraang.app.ui.components.Hairline
+import com.taraang.app.ui.components.LineRow
+import com.taraang.app.ui.components.MapLegend
+import com.taraang.app.ui.components.MetaFlowRow
+import com.taraang.app.ui.components.NarrowGutter
 import com.taraang.app.ui.components.NoteBox
 import com.taraang.app.ui.components.PrimaryButton
 import com.taraang.app.ui.components.RouteCanvas
 import com.taraang.app.ui.components.RoutePin
+import com.taraang.app.ui.components.ScreenGutter
 import com.taraang.app.ui.components.ScreenScaffold
 import com.taraang.app.ui.components.SecondaryButton
-import com.taraang.app.ui.components.SectionHeader
+import com.taraang.app.ui.components.SegmentedChoice
 import com.taraang.app.ui.components.SkeletonBlock
-import com.taraang.app.ui.components.TaraangCard
-import androidx.navigation.toRoute
-import com.taraang.app.ui.UiConfig
+import com.taraang.app.ui.components.VerticalRule
 import com.taraang.app.ui.containerViewModel
 import com.taraang.app.ui.navigation.ReviewRoute
 import com.taraang.app.ui.preview.PreviewData
+import com.taraang.app.ui.theme.Divider
 import com.taraang.app.ui.theme.Graphite
 import com.taraang.app.ui.theme.Graphite2
+import com.taraang.app.ui.theme.MutedIcon
+import com.taraang.app.ui.theme.OnGraphite2
 import com.taraang.app.ui.theme.Orange
+import com.taraang.app.ui.theme.OrangeText
+import com.taraang.app.ui.theme.TaraangDisplay
 import com.taraang.app.ui.theme.TaraangTheme
 import com.taraang.app.ui.theme.WarningRed
+import com.taraang.app.ui.theme.White
+import com.taraang.app.ui.theme.koreanPhrase
+import com.taraang.app.ui.theme.tabular
 import kotlinx.coroutines.launch
-
-/** 비교 블록에 0회여도 항상 보여주는 항목. 0회도 의미 있는 기록이다. */
-private val ALWAYS_COMPARED = listOf(DriveEventType.SPEEDING, DriveEventType.SCHOOL_ZONE_SPEEDING, DriveEventType.HARD_BRAKE)
 
 @Composable
 fun ReviewDestination(onBack: () -> Unit, onPracticeLevel: (Int) -> Unit) {
@@ -96,16 +111,24 @@ fun ReviewScreen(
     ScreenScaffold(title = stringResource(R.string.review_title), onBack = onBack) {
         val summary = state.summary
         when {
-            state.loading -> Column(Modifier.padding(horizontal = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            state.loading -> Column(Modifier.padding(horizontal = ScreenGutter), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 SkeletonBlock(120.dp)
                 SkeletonBlock(320.dp)
             }
-            summary == null -> ErrorState(state.loadError ?: stringResource(R.string.review_load_failed), onRetry)
+            summary == null -> ErrorState(
+                state.loadError ?: stringResource(R.string.review_load_failed),
+                onRetry,
+                Modifier.padding(horizontal = ScreenGutter),
+            )
             else -> ReviewBody(summary, state, onFeeling, onPracticeLevel)
         }
     }
 }
 
+/**
+ * 복기(A안). 위에서 아래로: 코스·날짜(조용히) → 결론 한 줄(크게) → 지표 칸(첫 칸 흑연 블록, 같은 숫자는 여기 한 번만) →
+ * 넓은 화면은 왼쪽 궤적 카드 / 오른쪽 구간 표. "다음 연습" 주황 버튼은 스크롤과 무관하게 화면 아래 고정.
+ */
 @Composable
 private fun ReviewBody(
     summary: DriveSummary,
@@ -113,92 +136,234 @@ private fun ReviewBody(
     onFeeling: (Int, Feeling) -> Unit,
     onPracticeLevel: (Int) -> Unit,
 ) {
+    val metrics = remember(summary) { ReviewSummary.metrics(summary) }
+    val headline = remember(summary, metrics) { ReviewSummary.headline(summary, metrics) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth >= UiConfig.WideLayoutMinWidth) {
-            Row(Modifier.fillMaxSize().padding(start = 32.dp, end = 32.dp, bottom = 24.dp)) {
-                Column(
-                    Modifier.weight(0.45f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                ) {
-                    SessionHeader(summary)
-                    ReplayMap(summary, Modifier.fillMaxWidth().height(380.dp))
-                    CompareBlock(summary)
-                }
-                Spacer(Modifier.width(32.dp))
-                Column(
-                    Modifier.weight(0.55f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                ) {
-                    Segments(summary, state, onFeeling)
-                    EventGroups(summary.events)
-                    NextCourse(summary, state.progress, onPracticeLevel)
-                }
-            }
-        } else {
+        val wide = maxWidth >= UiConfig.WideLayoutMinWidth
+        val gutter = if (wide) ScreenGutter else NarrowGutter
+        Column(Modifier.fillMaxSize()) {
             Column(
-                Modifier.fillMaxSize().padding(horizontal = 24.dp).verticalScroll(rememberScrollState()),
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = gutter, end = gutter, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 SessionHeader(summary)
-                ReplayMap(summary, Modifier.fillMaxWidth().height(320.dp))
-                CompareBlock(summary)
-                Segments(summary, state, onFeeling)
-                EventGroups(summary.events)
-                NextCourse(summary, state.progress, onPracticeLevel)
+                val compares = ReviewSummary.compares(headline)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 견주지 않을 때는 결론 줄에 이번 결과를 쓰고, 견주지 않는 이유는 그 아래 작게 한 번만.
+                    Text(
+                        if (compares) headlineText(headline) else thisDriveText(ReviewSummary.thisDrive(summary)),
+                        style = TaraangDisplay.Hero.koreanPhrase,
+                        color = Graphite,
+                    )
+                    if (!compares) Text(headlineText(headline), style = MaterialTheme.typography.bodyMedium.koreanPhrase, color = Graphite2)
+                }
+                // 칸 수 = 지표 수와 폭 / 220dp 중 작은 것(좁으면 다음 줄로).
+                val columns = (this@BoxWithConstraints.maxWidth / MetricCellMinWidth).toInt().coerceIn(1, metrics.size.coerceAtLeast(1))
+                MetricsRow(metrics, columns = columns, showTrend = compares)
+                if (wide) {
+                    Row {
+                        RouteCard(summary, state.hardSpots, Modifier.weight(0.27f))
+                        Spacer(Modifier.width(24.dp))
+                        Segments(summary, state, onFeeling, Modifier.weight(0.73f))
+                    }
+                } else {
+                    RouteCard(summary, state.hardSpots, Modifier.fillMaxWidth())
+                    Segments(summary, state, onFeeling, Modifier.fillMaxWidth())
+                }
+            }
+            NextCourse(summary, state.progress, onPracticeLevel, Modifier.padding(start = gutter, end = gutter, top = 16.dp, bottom = 24.dp))
+        }
+    }
+}
+
+/** 코스 이름·날짜·시간·주행 시간과 상태 배지. 결론보다 조용하게. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SessionHeader(summary: DriveSummary) {
+    MetaFlowRow(horizontalSpacing = 16.dp) {
+        Text(
+            summary.course?.title?.let(Format::courseDisplayName) ?: stringResource(R.string.review_unknown_course),
+            style = TaraangDisplay.RowSub.koreanPhrase,
+            fontWeight = FontWeight.Bold,
+            color = Graphite,
+            modifier = Modifier.align(Alignment.CenterVertically),
+        )
+        val duration = Format.durationMin(summary.session.startedAtMs, summary.session.endedAtMs)
+        Text(
+            listOfNotNull(Format.dateTime(summary.session.startedAtMs), duration).joinToString(" · "),
+            style = TaraangDisplay.RowSub.tabular,
+            color = Graphite2,
+            modifier = Modifier.align(Alignment.CenterVertically),
+        )
+        if (summary.session.mode == SignalMode.REPLAY) Badge(stringResource(R.string.session_mode_replay), Modifier.align(Alignment.CenterVertically))
+        if (summary.session.interrupted) Badge(stringResource(R.string.session_interrupted), Modifier.align(Alignment.CenterVertically))
+        if (summary.partial) Badge(stringResource(R.string.review_partial), Modifier.align(Alignment.CenterVertically))
+    }
+}
+
+/** 지표 칸 하나의 최소 폭. */
+private val MetricCellMinWidth = 220.dp
+
+@Composable
+private fun thisDriveText(d: ReviewSummary.ThisDrive): String = when {
+    d.turnTotal > 0 && d.toReview > 0 -> stringResource(R.string.review_this_turns_and_review, d.turnTotal, d.turnOk, d.toReview)
+    d.turnTotal > 0 -> stringResource(R.string.review_this_turns, d.turnTotal, d.turnOk)
+    d.toReview > 0 -> stringResource(R.string.review_this_review, d.toReview)
+    else -> stringResource(R.string.review_this_clean)
+}
+
+@Composable
+private fun headlineText(headline: ReviewSummary.Headline): String = when (headline) {
+    ReviewSummary.Headline.FirstDrive -> stringResource(R.string.review_compare_first)
+    is ReviewSummary.Headline.PartialComparison ->
+        stringResource(if (headline.thisDrivePartial) R.string.review_headline_partial_now else R.string.review_headline_partial_before)
+    ReviewSummary.Headline.Same -> stringResource(R.string.review_headline_same)
+    ReviewSummary.Headline.NoPracticeChange -> stringResource(R.string.review_headline_no_practice_change)
+    is ReviewSummary.Headline.Better -> stringResource(R.string.review_headline_better, headline.improved)
+    is ReviewSummary.Headline.Worse -> stringResource(R.string.review_headline_worse, headline.worse)
+    is ReviewSummary.Headline.Mixed -> stringResource(R.string.review_headline_mixed, headline.improved, headline.worse)
+}
+
+/**
+ * 지표 칸(A안): 첫 칸은 흑연 블록(흰 글자), 나머지는 가는 세로 선으로 나눈 칸. 칸마다 이름 / 큰 값 / 지난번 대비 한마디.
+ * 좋아짐·나빠짐은 문장이 말하고 색은 보조. 차량 경고 값은 1회 이상일 때 빨강(차량 경고 전용 색).
+ */
+@Composable
+private fun MetricsRow(metrics: List<ReviewSummary.Metric>, columns: Int, showTrend: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        metrics.chunked(columns.coerceAtLeast(1)).forEachIndexed { rowIndex, row ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                row.forEachIndexed { i, metric ->
+                    val first = rowIndex == 0 && i == 0
+                    if (i > 0) VerticalRule(Modifier.fillMaxHeight().padding(vertical = 8.dp))
+                    if (first) {
+                        GraphiteBlock(
+                            Modifier.weight(1f).fillMaxHeight(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
+                        ) { MetricCell(metric, onGraphite = true, showTrend) }
+                    } else {
+                        Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 20.dp)) { MetricCell(metric, onGraphite = false, showTrend) }
+                    }
+                }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
 
 @Composable
-private fun SessionHeader(summary: DriveSummary) {
-    Column {
-        Text(
-            summary.course?.title ?: stringResource(R.string.review_unknown_course),
-            style = MaterialTheme.typography.headlineMedium,
-            color = Graphite,
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val duration = Format.durationMin(summary.session.startedAtMs, summary.session.endedAtMs)
-            Text(
-                listOfNotNull(Format.dateTime(summary.session.startedAtMs), duration).joinToString(" · "),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Graphite2,
-            )
-            if (summary.session.mode == SignalMode.REPLAY) Badge(stringResource(R.string.session_mode_replay))
-            if (summary.session.interrupted) Badge(stringResource(R.string.session_interrupted))
-            if (summary.partial) Badge(stringResource(R.string.review_partial))
+private fun ColumnScope.MetricCell(metric: ReviewSummary.Metric, onGraphite: Boolean, showTrend: Boolean) {
+    val label = metric.eventType?.label ?: stringResource(R.string.review_turn_signal)
+    val warningShown = metric.eventType == DriveEventType.NEW_WARNING && (metric.now as? ReviewSummary.Value.Count)?.n?.let { it > 0 } == true
+    val moved = metric.trend == ReviewSummary.Trend.BETTER || metric.trend == ReviewSummary.Trend.WORSE
+    val center = Modifier.align(Alignment.CenterHorizontally)
+    Text(
+        label,
+        style = TaraangDisplay.RowSub.koreanPhrase,
+        fontWeight = FontWeight.SemiBold,
+        color = if (onGraphite) White else Graphite,
+        textAlign = TextAlign.Center,
+        modifier = center,
+    )
+    val now = metric.now
+    val noTurns = now is ReviewSummary.Value.Ratio && now.total == 0
+    Text(
+        valueText(now),
+        style = if (noTurns) TaraangDisplay.RowTitle else TaraangDisplay.Metric.tabular,
+        color = when {
+            onGraphite -> White
+            warningShown -> WarningRed
+            else -> Graphite
+        },
+        textAlign = TextAlign.Center,
+        modifier = center.padding(vertical = 4.dp),
+    )
+    // 견주지 않는 주행이면 "지난번" 줄을 칸마다 반복하지 않는다(이유는 결론 아래 한 번).
+    if (showTrend) Text(
+        trendText(metric),
+        style = MaterialTheme.typography.bodyMedium.tabular.koreanPhrase,
+        fontWeight = if (moved) FontWeight.Bold else FontWeight.Normal,
+        color = when {
+            onGraphite -> if (moved) White else OnGraphite2
+            metric.trend == ReviewSummary.Trend.WORSE -> OrangeText
+            moved -> Graphite
+            else -> Graphite2
+        },
+        textAlign = TextAlign.Center,
+        modifier = center,
+    )
+}
+
+@Composable
+private fun valueText(value: ReviewSummary.Value): String = when (value) {
+    is ReviewSummary.Value.Ratio -> if (value.total == 0) stringResource(R.string.review_no_turns) else "${value.ok}/${value.total}"
+    is ReviewSummary.Value.Count -> stringResource(R.string.count_times, value.n)
+}
+
+@Composable
+private fun trendText(metric: ReviewSummary.Metric): String {
+    val before = metric.before
+    return when (metric.trend) {
+        ReviewSummary.Trend.FIRST -> stringResource(R.string.review_trend_first)
+        ReviewSummary.Trend.SAME -> stringResource(R.string.review_trend_same)
+        ReviewSummary.Trend.NEUTRAL -> stringResource(R.string.review_compare_before, before?.let { valueText(it) }.orEmpty())
+        ReviewSummary.Trend.BETTER, ReviewSummary.Trend.WORSE -> {
+            val better = metric.trend == ReviewSummary.Trend.BETTER
+            when {
+                // 비율은 "켠 비율"로 말한다(1/1 → 2/3은 켠 횟수는 늘었지만 비율은 낮아졌다).
+                before is ReviewSummary.Value.Ratio ->
+                    stringResource(if (better) R.string.review_trend_ratio_up else R.string.review_trend_ratio_down, valueText(before))
+                before is ReviewSummary.Value.Count && metric.now is ReviewSummary.Value.Count -> {
+                    val diff = kotlin.math.abs(metric.now.n - before.n)
+                    stringResource(if (better) R.string.review_trend_count_down else R.string.review_trend_count_up, diff)
+                }
+                else -> ""
+            }
         }
     }
 }
 
-/** 지도 위 궤적 재생: 경로를 따라 점이 움직이고 지나간 자리의 기록 핀이 나타난다. */
+/**
+ * 궤적 카드(A안 복기 왼쪽): 지도풍 바탕 위 주황 경로 + 흰 바탕 구간 번호 표지(가까운 표지는 서로 비켜 그린다) +
+ * 카드 아래 "궤적 재생" 외곽선 버튼과 범례. 차량 경고 범례는 그 기록이 있을 때만.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReplayMap(summary: DriveSummary, modifier: Modifier) {
+private fun RouteCard(summary: DriveSummary, hardSpots: List<HardSpot>, modifier: Modifier) {
     val path = summary.course?.path.orEmpty()
     if (path.size < 2) return
-    // 차량 경고 핀은 빨강에 "!"를 붙여 색만으로 구분하지 않는다.
-    val pins = remember(summary) {
-        summary.events.mapNotNull { e ->
-            e.position?.let { RoutePin(it, eventColor(e.type), if (e.type == DriveEventType.NEW_WARNING) "!" else null) }
-        }
+    val hasWarning = summary.events.any { it.type == DriveEventType.NEW_WARNING }
+    val hasTurnOk = summary.events.any { it.type == DriveEventType.TURN_SIGNAL_OK && it.position != null }
+    // 그리는 순서: 내가 찍은 지점(흑연 점) → 기록 점 → 구간 번호(흰 원 + 흑연 테두리) → 차량 경고("!"를 붙여 색만으로 구분하지 않는다).
+    val pins = remember(summary, hardSpots) {
+        val events = summary.events.mapNotNull { e -> e.position?.let { e.type to it } }
+        hardSpots.map { RoutePin(it.position, Graphite) } +
+            events.filter { it.first != DriveEventType.NEW_WARNING }.map { (type, p) -> RoutePin(p, eventColor(type)) } +
+            summary.course?.maneuvers.orEmpty().map { RoutePin(it.position, Graphite, "${it.index + 1}") } +
+            events.filter { it.first == DriveEventType.NEW_WARNING }.map { (_, p) -> RoutePin(p, WarningRed, "!") }
     }
     val progress = remember { Animatable(0f) }
     var playing by remember { mutableStateOf(false) }
     var played by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val description = stringResource(R.string.review_map_a11y, summary.events.size)
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, Divider, RoundedCornerShape(16.dp)),
+    ) {
         RouteCanvas(
             path,
-            modifier,
+            Modifier.fillMaxWidth().height(480.dp),
             pins = pins,
             progress = if (played || playing) progress.value else null,
             contentDescription = description,
         )
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SecondaryButton(
                 stringResource(if (played) R.string.review_replay_again else R.string.review_replay),
                 onClick = {
@@ -212,185 +377,159 @@ private fun ReplayMap(summary: DriveSummary, modifier: Modifier) {
                 },
                 icon = if (played) Icons.Filled.Replay else Icons.Filled.PlayArrow,
                 enabled = !playing,
+                size = ButtonSize.Large,
+                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.width(20.dp))
-            Legend(Orange, stringResource(R.string.review_legend_event))
-            Spacer(Modifier.width(16.dp))
-            Legend(WarningRed, stringResource(R.string.review_legend_warning))
+            // 범례 색은 한 뜻만: 흑연 고리 = 구간 번호, 회색 점 = 방향지시등 켬, 주황 점 = 다시 볼 기록, 흑연 점 = 내가 찍은 지점.
+            MetaFlowRow(horizontalSpacing = 16.dp) {
+                MapLegend(Graphite, stringResource(R.string.review_legend_segment), ring = true)
+                if (hasTurnOk) MapLegend(MutedIcon, stringResource(R.string.review_legend_turn_ok))
+                MapLegend(Orange, stringResource(R.string.review_legend_event))
+                if (hardSpots.isNotEmpty()) MapLegend(Graphite, stringResource(R.string.map_legend_my_spot))
+                if (hasWarning) MapLegend(WarningRed, stringResource(R.string.review_legend_warning))
+            }
         }
-    }
-}
-
-@Composable
-private fun Legend(color: Color, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Spacer(
-            Modifier
-                .size(16.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(color),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.bodySmall, color = Graphite2)
     }
 }
 
 private fun eventColor(type: DriveEventType): Color = when (type) {
     DriveEventType.NEW_WARNING -> WarningRed
-    DriveEventType.TURN_SIGNAL_OK -> Graphite
+    DriveEventType.TURN_SIGNAL_OK -> MutedIcon
     else -> Orange
 }
 
-/** "지난번과 비교": 단일 점수 없이 항목별 변화만. */
+/** 구간 표(A안): 안내 한 줄 → 행마다 번호·동작 | 도로명·그 구간 기록 | 느낌 3칸. 열이 위아래로 줄을 맞춘다. */
 @Composable
-private fun CompareBlock(summary: DriveSummary) {
-    TaraangCard(Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.review_compare_title), style = MaterialTheme.typography.titleLarge, color = Graphite)
-        Spacer(Modifier.height(16.dp))
-        val previous = summary.previous
-        if (summary.turnSignalTotal > 0 || (previous?.turnSignalTotal ?: 0) > 0) {
-            CompareRow(
-                label = stringResource(R.string.review_turn_signal),
-                now = "${summary.turnSignalOk}/${summary.turnSignalTotal}",
-                before = previous?.let { "${it.turnSignalOk}/${it.turnSignalTotal}" },
-            )
-        }
-        val shown = ALWAYS_COMPARED + DriveEventType.entries.filter { type ->
-            type !in ALWAYS_COMPARED && type != DriveEventType.TURN_SIGNAL_OK && type != DriveEventType.TURN_SIGNAL_MISSED &&
-                (summary.events.any { it.type == type } || previous?.events?.any { it.type == type } == true)
-        }
-        shown.forEach { type ->
-            CompareRow(
-                label = type.label,
-                now = stringResource(R.string.count_times, summary.events.count { it.type == type }),
-                before = previous?.let { p -> stringResource(R.string.count_times, p.events.count { it.type == type }) },
-            )
-        }
-        if (previous == null) {
-            Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.review_compare_first), style = MaterialTheme.typography.bodySmall, color = Graphite2)
-        }
-    }
-}
-
-@Composable
-private fun CompareRow(label: String, now: String, before: String?) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = Graphite, modifier = Modifier.weight(1f))
-        Text(now, style = MaterialTheme.typography.titleMedium, color = Graphite)
-        if (before != null) {
-            Spacer(Modifier.width(16.dp))
-            Text(
-                stringResource(R.string.review_compare_before, before),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Graphite2,
-            )
-        }
-    }
-}
-
-@Composable
-private fun Segments(summary: DriveSummary, state: ReviewUiState, onFeeling: (Int, Feeling) -> Unit) {
+private fun Segments(summary: DriveSummary, state: ReviewUiState, onFeeling: (Int, Feeling) -> Unit, modifier: Modifier) {
     val maneuvers = summary.course?.maneuvers.orEmpty().sortedBy { it.index }
     if (maneuvers.isEmpty()) return
-    Column {
-        SectionHeader(stringResource(R.string.review_segments_title))
+    val unnamed = stringResource(R.string.course_unnamed_street)
+    Column(modifier) {
         Text(stringResource(R.string.review_segments_hint), style = MaterialTheme.typography.bodySmall, color = Graphite2)
         if (state.saveError != null) {
             Spacer(Modifier.height(12.dp))
             NoteBox(listOf(state.saveError))
         }
-        Spacer(Modifier.height(16.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            maneuvers.forEach { m ->
-                SegmentRow(
-                    maneuver = m,
-                    events = summary.events.filter { it.maneuverIndex == m.index },
-                    selected = state.feelings[m.index],
-                    onFeeling = { onFeeling(m.index, it) },
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SegmentRow(maneuver: Maneuver, events: List<DriveEvent>, selected: Feeling?, onFeeling: (Feeling) -> Unit) {
-    TaraangCard(Modifier.fillMaxWidth(), contentPadding = 20) {
-        Text(Format.maneuver(maneuver), style = MaterialTheme.typography.titleMedium, color = Graphite)
-        // 주관(느낌)과 객관(기록)을 섞지 않는다: 기록은 따로 한 줄로.
-        val recorded = events.groupingBy { it.type }.eachCount()
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (recorded.isEmpty()) stringResource(R.string.review_segment_no_record)
-            else recorded.entries.joinToString(" · ") { (type, n) -> if (n > 1) "${type.label} ${n}회" else type.label },
-            style = MaterialTheme.typography.bodySmall,
-            color = Graphite2,
-        )
-        Spacer(Modifier.height(14.dp))
-        FlowRow(
-            Modifier.selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Feeling.entries.forEach { feeling ->
-                ChoiceChip(feeling.label, selected == feeling, onClick = { onFeeling(feeling) })
-            }
-        }
-    }
-}
-
-@Composable
-private fun EventGroups(events: List<DriveEvent>) {
-    Column {
-        SectionHeader(stringResource(R.string.review_events_title))
-        val groups = events.groupingBy { it.type }.eachCount()
-        if (groups.isEmpty()) {
-            Text(stringResource(R.string.review_events_empty), style = MaterialTheme.typography.bodyMedium, color = Graphite2)
-            return@Column
-        }
-        TaraangCard(Modifier.fillMaxWidth(), contentPadding = 20) {
-            DriveEventType.entries.filter { it in groups }.forEachIndexed { i, type ->
-                if (i > 0) Hairline()
-                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(
-                        Modifier
-                            .size(14.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(eventColor(type)),
+        Spacer(Modifier.height(8.dp))
+        Hairline()
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val sideBySide = maxWidth >= SegmentSideBySideMinWidth
+            Column {
+                maneuvers.forEach { m ->
+                    SegmentRow(
+                        label = Format.maneuverLabel(m, unnamed),
+                        events = ReviewSummary.segmentEvents(summary.events, m.index),
+                        selected = state.feelings[m.index],
+                        onFeeling = { onFeeling(m.index, it) },
+                        sideBySide = sideBySide,
                     )
-                    Spacer(Modifier.width(14.dp))
-                    Text(type.label, style = MaterialTheme.typography.bodyMedium, color = Graphite, modifier = Modifier.weight(1f))
-                    Text(stringResource(R.string.count_times, groups.getValue(type)), style = MaterialTheme.typography.titleSmall, color = Graphite)
                 }
             }
         }
     }
 }
 
+/** 이 폭 이상이면 한 행에 세 열(이름 240 + 선 + 도로·기록 약 280 + 느낌 564)을 둔다. */
+private val SegmentSideBySideMinWidth = 1100.dp
+
+/** 느낌 3칸 폭. 칸당 약 180: 체크 28 + 4 + 30sp 굵은 4글자(약 118) + 좌우 8씩. */
+private val FeelingChoiceWidth = 564.dp
+
+private val SegmentNameWidth = 240.dp
+
 @Composable
-private fun NextCourse(summary: DriveSummary, progress: LevelProgress?, onPracticeLevel: (Int) -> Unit) {
-    val current = progress?.currentLevel ?: summary.course?.level ?: 1
-    val sameLevel = summary.course?.level ?: current
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeader(stringResource(R.string.review_next_title))
-        if (progress?.canAdvance == true) {
-            Text(stringResource(R.string.review_next_can_advance), style = MaterialTheme.typography.bodyMedium, color = Graphite2)
-            PrimaryButton(
-                stringResource(R.string.review_next_level, current + 1, Format.levelName(current + 1)),
-                { onPracticeLevel(current + 1) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SecondaryButton(stringResource(R.string.review_same_level), { onPracticeLevel(sameLevel) }, modifier = Modifier.fillMaxWidth())
-        } else {
-            PrimaryButton(stringResource(R.string.review_same_level), { onPracticeLevel(sameLevel) }, modifier = Modifier.fillMaxWidth())
+private fun SegmentRow(
+    label: ManeuverLabel,
+    events: List<Pair<DriveEventType, Int>>,
+    selected: Feeling?,
+    onFeeling: (Feeling) -> Unit,
+    sideBySide: Boolean,
+) {
+    val name: @Composable (Modifier) -> Unit = { m ->
+        Column(m) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${label.number}", style = TaraangDisplay.RowTitle.tabular, color = Graphite)
+                Spacer(Modifier.width(16.dp))
+                Text(label.action, style = TaraangDisplay.RowTitle.koreanPhrase, color = Graphite)
+            }
+            if (label.tag != null) Text(label.tag, style = MaterialTheme.typography.bodySmall, color = Graphite2)
         }
-        Spacer(Modifier.height(8.dp))
+    }
+    val detail: @Composable (Modifier) -> Unit = { m ->
+        val toReview = events.any { ReviewSummary.isToReview(it.first) }
+        val parts = events.map { (type, n) -> stringResource(R.string.review_segment_event_count, type.label, n) }
+        Column(m) {
+            Text(label.street, style = TaraangDisplay.RowSub.koreanPhrase, color = Graphite, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (events.isEmpty()) stringResource(R.string.review_segment_none)
+                else parts.joinToString(" · "),
+                style = TaraangDisplay.RowSub.tabular.koreanPhrase,
+                fontWeight = if (toReview) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (toReview) OrangeText else Graphite2,
+            )
+        }
+    }
+    val choice: @Composable (Modifier) -> Unit = { m ->
+        SegmentedChoice(Feeling.entries, selected, label = { it.label }, onSelect = onFeeling, modifier = m)
+    }
+    if (sideBySide) {
+        LineRow(Modifier.height(IntrinsicSize.Min), verticalPadding = 12.dp) {
+            name(Modifier.width(SegmentNameWidth))
+            VerticalRule(Modifier.fillMaxHeight().padding(vertical = 4.dp))
+            Spacer(Modifier.width(24.dp))
+            detail(Modifier.weight(1f))
+            Spacer(Modifier.width(16.dp))
+            choice(Modifier.width(FeelingChoiceWidth))
+        }
+    } else {
+        LineRow(verticalPadding = 16.dp) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.height(IntrinsicSize.Min)) {
+                    name(Modifier.width(SegmentNameWidth))
+                    VerticalRule(Modifier.fillMaxHeight())
+                    Spacer(Modifier.width(16.dp))
+                    detail(Modifier.weight(1f))
+                }
+                choice(Modifier.fillMaxWidth())
+            }
+        }
     }
 }
 
-@Preview(widthDp = 1408, heightDp = 792)
+/** 화면 아래 고정 "다음 연습". 주 행동 주황 버튼은 하나, 다음 단계가 열렸으면 같은 단계 연습은 외곽선 버튼. */
+@Composable
+private fun NextCourse(summary: DriveSummary, progress: LevelProgress?, onPracticeLevel: (Int) -> Unit, modifier: Modifier) {
+    val current = progress?.currentLevel ?: summary.course?.level ?: 1
+    val sameLevel = summary.course?.level ?: current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (progress?.canAdvance == true) {
+            Text(stringResource(R.string.review_next_can_advance), style = MaterialTheme.typography.bodyMedium, color = Graphite2)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                PrimaryButton(
+                    stringResource(R.string.review_next_level, current + 1, Format.levelName(current + 1)),
+                    { onPracticeLevel(current + 1) },
+                    size = ButtonSize.Large,
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryButton(
+                    stringResource(R.string.review_same_level),
+                    { onPracticeLevel(sameLevel) },
+                    size = ButtonSize.Large,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            PrimaryButton(
+                stringResource(R.string.review_same_level),
+                { onPracticeLevel(sameLevel) },
+                size = ButtonSize.Large,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Preview(widthDp = 1680, heightDp = 1210)
 @Composable
 private fun ReviewPreview() {
     TaraangTheme {

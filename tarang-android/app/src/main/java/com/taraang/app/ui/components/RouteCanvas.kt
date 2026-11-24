@@ -1,12 +1,28 @@
 package com.taraang.app.ui.components
 
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.Canvas
+import com.taraang.app.ui.theme.Graphite2
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import com.taraang.app.ui.theme.OrangeText
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -17,6 +33,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -24,8 +41,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.taraang.app.core.Geo
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import com.taraang.app.core.LatLng
 import com.taraang.app.ui.Format
 import com.taraang.app.ui.theme.Divider
@@ -38,7 +53,21 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 
-/** 지도 위 표시 지점. label이 있으면 번호 원, 없으면 작은 핀. */
+/** 지도 범례 한 줄: 색 점 + 글자. 지도 그림과 같은 색 점을 쓴다. */
+@Composable
+fun MapLegend(color: Color, label: String, modifier: Modifier = Modifier, ring: Boolean = false) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        // ring: 번호 표지(흰 원 + 색 테두리)를 뜻하는 고리 모양. 채운 점(기록·지점)과 모양으로 구분한다.
+        Spacer(
+            Modifier.size(if (ring) 20.dp else 16.dp).clip(CircleShape)
+                .then(if (ring) Modifier.border(3.dp, color, CircleShape) else Modifier.background(color)),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.bodySmall, color = Graphite2)
+    }
+}
+
+/** 지도 위 표시 지점. label이 있으면 지점 위에 띄운 흰 원 번호 표지(테두리·글자는 [color]), 없으면 작은 점. */
 data class RoutePin(val position: LatLng, val color: Color, val label: String? = null)
 
 /**
@@ -52,7 +81,12 @@ fun RouteCanvas(
     pins: List<RoutePin> = emptyList(),
     progress: Float? = null,
     contentDescription: String? = null,
+    /** 있으면 누른 곳의 좌표를 넘긴다([CourseMap]의 onTap과 같다). */
+    onTap: ((LatLng) -> Unit)? = null,
 ) {
+    val tap by rememberUpdatedState(onTap)
+    // 그릴 때 만든 투영을 탭 좌표 변환에 다시 쓴다(상태가 아니라 참조: 그리기 중 쓰기가 재구성을 부르지 않게).
+    val projectorRef = remember { arrayOfNulls<Projector>(1) }
     val measurer = rememberTextMeasurer()
     // API·리플레이에서 온 NaN·범위 밖 좌표는 그리지 않는다.
     val path = remember(path) { path.filter(Format::isDrawable) }
@@ -72,10 +106,22 @@ fun RouteCanvas(
                 },
             ),
     ) {
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(
+            Modifier
+                .fillMaxSize()
+                .then(
+                    if (onTap != null) {
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures { o -> projectorRef[0]?.let { tap?.invoke(it.toLatLng(o)) } }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             drawGrid()
             if (path.size < 2) return@Canvas
-            val projector = Projector(path + pins.map { it.position }, size, padding = 48.dp.toPx())
+            val projector = Projector(path + pins.map { it.position }, size, padding = 72.dp.toPx()).also { projectorRef[0] = it }
             val routeWidth = 10.dp.toPx()
             val full = projector.path(path)
             drawPath(full, White, style = Stroke(routeWidth + 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -99,22 +145,30 @@ fun RouteCanvas(
             drawCircle(Graphite, radius = 14.dp.toPx(), center = start)
             drawCircle(White, radius = 6.dp.toPx(), center = start)
 
-            pins.forEachIndexed { i, pin ->
-                if (progress != null && pinFractions[i] > progress) return@forEachIndexed
-                val c = projector.toOffset(pin.position)
-                if (pin.label != null) {
-                    val r = 24.dp.toPx()
-                    drawCircle(White, radius = r + 3.dp.toPx(), center = c)
-                    drawCircle(pin.color, radius = r, center = c)
-                    val layout = measurer.measure(
-                        pin.label,
-                        TextStyle(color = White, fontSize = 24.sp, fontWeight = FontWeight.Bold),
-                    )
-                    drawText(layout, topLeft = Offset(c.x - layout.size.width / 2f, c.y - layout.size.height / 2f))
-                } else {
-                    drawCircle(White, radius = 13.dp.toPx(), center = c)
-                    drawCircle(pin.color, radius = 10.dp.toPx(), center = c)
-                }
+            // 번호 핀은 지점 위에 띄운 흰 원 표지로 그리고, 가까운 표지끼리는 서로 다른 방향으로 비켜 겹치지 않게 한다.
+            val markerR = 24.dp.toPx()
+            val placed = mutableListOf<Offset>()
+            val visible = pins.indices.filter { progress == null || pinFractions[it] <= progress }
+            visible.filter { pins[it].label == null }.forEach { i ->
+                val c = projector.toOffset(pins[i].position)
+                drawCircle(White, radius = 13.dp.toPx(), center = c)
+                drawCircle(pins[i].color, radius = 10.dp.toPx(), center = c)
+            }
+            visible.filter { pins[it].label != null }.forEach { i ->
+                val pin = pins[i]
+                val point = projector.toOffset(pin.position)
+                val center = markerPosition(point, placed, markerR, size)
+                placed += center
+                drawLine(pin.color, point, center, strokeWidth = 3.dp.toPx())
+                drawCircle(pin.color, radius = 6.dp.toPx(), center = point)
+                drawCircle(pin.color, radius = markerR + 3.dp.toPx(), center = center)
+                drawCircle(White, radius = markerR, center = center)
+                val layout = measurer.measure(
+                    pin.label!!,
+                    // 흰 원 위 글자: 주황 핀은 OrangeText(5.05:1)로 쓴다(주황 #F06519 글자는 3.19:1이라 규칙 위반).
+                    TextStyle(color = if (pin.color == Orange) OrangeText else pin.color, fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                )
+                drawText(layout, topLeft = Offset(center.x - layout.size.width / 2f, center.y - layout.size.height / 2f))
             }
 
             if (progress != null) {
@@ -125,6 +179,24 @@ fun RouteCanvas(
             }
         }
     }
+}
+
+/** 표지를 띄울 방향 후보(위·오른쪽 위·왼쪽 위·오른쪽·왼쪽·아래…). 앞서 놓은 표지와 겹치지 않는 첫 자리를 쓴다. */
+private val MarkerDirections = listOf(
+    Offset(0f, -1f), Offset(0.8f, -0.8f), Offset(-0.8f, -0.8f), Offset(1f, 0f),
+    Offset(-1f, 0f), Offset(0.8f, 0.8f), Offset(-0.8f, 0.8f), Offset(0f, 1f),
+)
+
+internal fun markerPosition(point: Offset, placed: List<Offset>, radius: Float, bounds: Size): Offset {
+    val minGap = radius * 2 + radius * 0.4f
+    for (distance in listOf(radius * 1.8f, radius * 3.2f)) {
+        for (d in MarkerDirections) {
+            val c = Offset(point.x + d.x * distance, point.y + d.y * distance)
+            val inside = c.x in radius..(bounds.width - radius) && c.y in radius..(bounds.height - radius)
+            if (inside && placed.none { (it - c).getDistance() < minGap }) return c
+        }
+    }
+    return Offset(point.x, point.y - radius * 1.8f)
 }
 
 private fun DrawScope.drawGrid() {
@@ -142,7 +214,7 @@ private fun DrawScope.drawGrid() {
 }
 
 /** 위경도 → 화면 좌표. 좁은 지역이므로 위도 보정한 등장방형 투영으로 충분하다. */
-private class Projector(points: List<LatLng>, private val size: Size, padding: Float) {
+internal class Projector(points: List<LatLng>, private val size: Size, padding: Float) {
     private val minLat = points.minOf { it.lat }
     private val maxLat = points.maxOf { it.lat }
     private val minLon = points.minOf { it.lon }
@@ -157,6 +229,12 @@ private class Projector(points: List<LatLng>, private val size: Size, padding: F
     fun toOffset(p: LatLng): Offset = Offset(
         (offsetX + (p.lon - minLon) * lonScale * scale).toFloat(),
         (offsetY + (maxLat - p.lat) * scale).toFloat(),
+    )
+
+    /** [toOffset]의 역변환(탭한 화면 좌표 → 위경도). */
+    fun toLatLng(o: Offset): LatLng = LatLng(
+        maxLat - (o.y - offsetY) / scale,
+        minLon + (o.x - offsetX) / (lonScale * scale),
     )
 
     fun path(points: List<LatLng>): Path = Path().apply {

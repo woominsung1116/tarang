@@ -15,10 +15,13 @@ val Graphite2 = Color(0xFF5B6067)
 val LightGray = Color(0xFFF2F3F5)
 val Divider = Color(0xFFE3E5E8)
 
+/** 흑연 면 위 보조 글자·밝은 점. 흑연 대비 7.5:1. 흑연 면 위 본문 글자는 흰색과 이 색만 쓴다(주황은 3.72:1이라 도형·아이콘만). */
+val OnGraphite2 = Color(0xFFC9CED4)
+
 /** 장식·비활성 전용(1.99:1). 의미 있는 아이콘에는 [MutedIcon]을 쓴다. */
 val Muted = Color(0xFFB4B8BE)
 
-/** "확인 불가" 같은 의미 있는 회색 아이콘. 흰 배경·연회색 카드 모두 3:1 이상. */
+/** "확인 불가" 같은 의미 있는 회색 아이콘과 비활성 보조 버튼 글자. 흰 배경 3.38:1, 연회색 패널 3.04:1(3:1 이상). */
 val MutedIcon = Color(0xFF898C90)
 
 /** 차량 경고에만 쓴다. 흰 글자 대비 4.77:1. */

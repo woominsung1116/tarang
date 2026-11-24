@@ -228,4 +228,102 @@ class GoalEditViewModelTest {
         vm.save()
         assertEquals(mapOf(Skill.ROUNDABOUT to 3), goals.goals.first().single().skills)
     }
+
+    @Test
+    fun `analysis builds the goal course and saving attaches it with the goal name and exact destination`() = runTest {
+        val goals = EmptyGoalRepository()
+        val vm = analysisVm(RecordingCourseRepository(), goals)
+        vm.analyzeRoute()
+        assertEquals(PreviewData.goalCourse.id, vm.state.value.course?.id)
+        vm.save()
+        val saved = goals.goals.first().single()
+        val course = saved.course!!
+        assertEquals(saved.name, course.title)
+        assertEquals(saved.destination, course.destination)
+        assertEquals(4, course.level)
+    }
+
+    @Test
+    fun `changing the route drops the course, renaming keeps it`() = runTest {
+        val goals = EmptyGoalRepository()
+        val vm = analysisVm(RecordingCourseRepository(), goals)
+        vm.analyzeRoute()
+        vm.edit { it.copy(name = "다른 이름") }
+        assertTrue(vm.state.value.course != null)
+        vm.edit { it.copy(destLat = "35.2210") }
+        assertNull(vm.state.value.course)
+        vm.save()
+        assertNull(goals.goals.first().single().course)
+    }
+
+    @Test
+    fun `a map tap far from the course is refused, a near one is snapped and named`() {
+        val vm = analysisVm(RecordingCourseRepository())
+        vm.analyzeRoute()
+        val before = vm.state.value.form.hardSpots.size
+        vm.addSpotAt(LatLng(35.30, 129.20), "어려운 지점")
+        assertTrue(vm.state.value.spotTooFar)
+        assertEquals(before, vm.state.value.form.hardSpots.size)
+
+        val onPath = PreviewData.goalCourse.path[1]
+        vm.addSpotAt(LatLng(onPath.lat + 0.0001, onPath.lon), "어려운 지점")
+        assertFalse(vm.state.value.spotTooFar)
+        val spot = vm.state.value.form.hardSpots.last()
+        assertEquals(before + 1, vm.state.value.form.hardSpots.size)
+        assertTrue(spot.label.isNotBlank())
+    }
+
+    @Test
+    fun `tapping a maneuver row adds that point as a hard spot named after the turn`() {
+        val vm = analysisVm(RecordingCourseRepository())
+        vm.analyzeRoute()
+        val m = PreviewData.goalCourse.maneuvers[1]
+        vm.addSpotFromManeuver(m.index)
+        val spot = vm.state.value.form.hardSpots.last()
+        assertEquals(m.position.lat.toString(), spot.lat)
+        assertEquals("신호 좌회전 부산대학로", spot.label)
+    }
+
+    @Test
+    fun `without a course map taps and maneuver taps do nothing`() {
+        val vm = analysisVm(RecordingCourseRepository())
+        vm.addSpotAt(PreviewData.goalCourse.path[1], "x")
+        vm.addSpotFromManeuver(0)
+        assertEquals(valid.hardSpots, vm.state.value.form.hardSpots)
+    }
+
+    @Test
+    fun `demo fill reads the bundled demo goal`() {
+        val courses = RecordingCourseRepository().apply {
+            demo = com.taraang.app.domain.model.DemoGoal(
+                "번들 목표", LatLng(35.2207, 129.0866), listOf(com.taraang.app.domain.model.HardSpot("s", LatLng(35.2206, 129.0866), "입구")),
+            )
+        }
+        val vm = GoalEditViewModel(TestContainer(courseRepository = courses, goalRepository = EmptyGoalRepository()), SavedStateHandle())
+        vm.fillDemo()
+        assertEquals("번들 목표", vm.state.value.form.name)
+        assertEquals("35.2207", vm.state.value.form.destLat)
+        assertEquals(listOf("입구"), vm.state.value.form.hardSpots.map { it.label })
+        assertEquals(1, courses.analyzed.size)
+    }
+
+    @Test
+    fun `fill from current location uses only a real current fix`() {
+        val here = LatLng(37.41, 127.09)
+        val vm = GoalEditViewModel(
+            TestContainer(goalRepository = EmptyGoalRepository(), location = com.taraang.app.domain.signal.CurrentLocationSource { here }),
+            SavedStateHandle(),
+        )
+        vm.fillOriginFromCurrent()
+        assertEquals("37.41", vm.state.value.form.originLat)
+        assertEquals("127.09", vm.state.value.form.originLon)
+        assertFalse(vm.state.value.locationUnavailable)
+
+        // 위치를 모르면 시연·목표 출발지로 대신 채우지 않고 알린다.
+        val unknown = GoalEditViewModel(TestContainer(goalRepository = EmptyGoalRepository()), SavedStateHandle())
+        unknown.fillOriginFromCurrent()
+        assertEquals("", unknown.state.value.form.originLat)
+        assertTrue(unknown.state.value.locationUnavailable)
+        assertFalse(unknown.state.value.locating)
+    }
 }

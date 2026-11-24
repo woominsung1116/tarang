@@ -15,6 +15,7 @@ import com.taraang.app.ui.ScriptedDriveRepository
 import com.taraang.app.ui.TestContainer
 import com.taraang.app.ui.navi
 import com.taraang.app.ui.naviOk
+import com.taraang.app.ui.preview.FakeCourseRepository
 import com.taraang.app.ui.preview.PreviewData
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
@@ -45,6 +46,16 @@ class CourseDetailViewModelTest {
     }
 
     @Test
+    fun `knows whether this course has a demo replay, and stays unknown when the listing fails`() {
+        controller.demoIds = { setOf(courseId) }
+        assertEquals(true, vm().state.value.hasDemoReplay)
+        controller.demoIds = { setOf("other") }
+        assertEquals(false, vm().state.value.hasDemoReplay)
+        controller.demoIds = { throw java.io.IOException("assets") }
+        assertNull(vm().state.value.hasDemoReplay)
+    }
+
+    @Test
     fun `navigation start sends the course and starts a live drive`() = runTest {
         var sent: List<LatLng>? = null
         val vm = vm(navi { _, waypoints, _ -> sent = waypoints; naviOk() })
@@ -53,6 +64,32 @@ class CourseDetailViewModelTest {
         assertEquals(listOf(Triple(courseId, SignalMode.LIVE, null)), controller.starts)
         assertEquals(CourseDetailEvent.DriveStarted, vm.events.first())
         assertNull(vm.state.value.starting)
+    }
+
+    @Test
+    fun `round trip course still sends its origin as the navi destination`() = runTest {
+        // Course.destination의 기본값이 origin이라 1~3단계 순환 코스의 내비 요청은 이전과 같아야 한다.
+        assertEquals(PreviewData.course.origin, PreviewData.course.destination)
+        val sent = mutableListOf<Triple<LatLng, List<LatLng>, String>>()
+        vm(navi { destination, waypoints, title -> sent += Triple(destination, waypoints, title); naviOk() }).startWithNavigation()
+        assertEquals(listOf(Triple(PreviewData.course.origin, PreviewData.course.waypoints, PreviewData.course.title)), sent)
+    }
+
+    @Test
+    fun `one way course sends its destination to the navi`() = runTest {
+        val arrival = LatLng(35.2205, 129.0868)
+        val oneWay = PreviewData.course.copy(destination = arrival)
+        var sent: LatLng? = null
+        val vm = CourseDetailViewModel(
+            TestContainer(
+                courseRepository = FakeCourseRepository(AppResult.Ok(listOf(oneWay))),
+                driveController = controller,
+                navigationLauncher = navi { destination, _, _ -> sent = destination; naviOk() },
+            ),
+            courseId, main.dispatcher,
+        )
+        vm.startWithNavigation()
+        assertEquals(arrival, sent)
     }
 
     @Test
@@ -174,5 +211,39 @@ class CourseDetailViewModelTest {
         assertFalse(vm.state.value.offerReplay)
         vm.dismissError()
         assertNull(vm.state.value.errorMessage)
+    }
+
+    @Test
+    fun `a far demo course hides the navi start and never sends it`() = runTest {
+        val far = PreviewData.course.copy(source = com.taraang.app.domain.model.CourseSource.DEMO_FAR)
+        var naviCalls = 0
+        val repo = object : com.taraang.app.domain.repository.CourseRepository by com.taraang.app.ui.preview.FakeCourseRepository(AppResult.Ok(listOf(far))) {}
+        val vm = CourseDetailViewModel(
+            TestContainer(courseRepository = repo, driveController = controller, navigationLauncher = navi { _, _, _ -> naviCalls++; naviOk() }),
+            courseId, main.dispatcher,
+        )
+        assertTrue(vm.state.value.demoFar)
+        assertFalse(vm.state.value.naviAvailable)
+        vm.startWithNavigation()
+        assertEquals(0, naviCalls)
+
+        val near = vm(navi { _, _, _ -> naviOk() })
+        assertTrue(near.state.value.naviAvailable)
+    }
+
+    @Test
+    fun `the pre-drive tip uses the last drive's mistakes, else the course's main skill`() {
+        assertEquals(PreDriveTip.Practice(com.taraang.app.domain.model.Skill.LEFT_TURN_SIGNALIZED), vm().state.value.preDriveTip)
+
+        val withMistakes = object : com.taraang.app.domain.repository.DriveRepository by com.taraang.app.ui.preview.FakeDriveRepository() {
+            override suspend fun lastDriveMistakes(courseId: String, mode: com.taraang.app.domain.model.SignalMode) =
+                if (mode == com.taraang.app.domain.model.SignalMode.REPLAY) {
+                    AppResult.Ok(List(2) { com.taraang.app.domain.model.PastMistake(com.taraang.app.domain.model.PastMistakeKind.SIGNAL_MISSED, null, 1) })
+                } else {
+                    AppResult.Ok(emptyList())
+                }
+        }
+        val v = CourseDetailViewModel(TestContainer(driveController = controller, driveRepository = withMistakes), courseId, main.dispatcher)
+        assertEquals(PreDriveTip.MissedSignals(2), v.state.value.preDriveTip)
     }
 }
