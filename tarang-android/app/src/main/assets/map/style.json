@@ -1,0 +1,885 @@
+{
+ "version": 8,
+ "name": "taraang-car",
+ "glyphs": "asset://map/fonts/{fontstack}/{range}.pbf",
+ "sources": {
+  "base": {
+   "type": "vector",
+   "url": "pmtiles://asset://map/busan.pmtiles",
+   "attribution": "© OpenStreetMap"
+  }
+ },
+ "layers": [
+  {
+   "id": "background",
+   "type": "background",
+   "paint": {
+    "background-color": "#EEF0F3"
+   }
+  },
+  {
+   "id": "landcover",
+   "type": "fill",
+   "source": "base",
+   "source-layer": "landcover",
+   "filter": [
+    "in",
+    [
+     "get",
+     "kind"
+    ],
+    [
+     "literal",
+     [
+      "forest",
+      "grassland",
+      "scrub",
+      "farmland"
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-color": "#E0EEDA",
+    "fill-opacity": 0.7
+   }
+  },
+  {
+   "id": "landuse_green",
+   "type": "fill",
+   "source": "base",
+   "source-layer": "landuse",
+   "filter": [
+    "in",
+    [
+     "get",
+     "kind"
+    ],
+    [
+     "literal",
+     [
+      "park",
+      "grass",
+      "forest",
+      "garden",
+      "grassland",
+      "scrub",
+      "wood",
+      "nature_reserve",
+      "pitch",
+      "golf_course",
+      "cemetery",
+      "meadow"
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-color": "#E0EEDA"
+   }
+  },
+  {
+   "id": "water",
+   "type": "fill",
+   "source": "base",
+   "source-layer": "water",
+   "filter": [
+    "==",
+    [
+     "geometry-type"
+    ],
+    "Polygon"
+   ],
+   "paint": {
+    "fill-color": "#D5E1EB"
+   }
+  },
+  {
+   "id": "water_line",
+   "type": "line",
+   "source": "base",
+   "source-layer": "water",
+   "minzoom": 12,
+   "filter": [
+    "==",
+    [
+     "geometry-type"
+    ],
+    "LineString"
+   ],
+   "paint": {
+    "line-color": "#D5E1EB",
+    "line-width": [
+     "interpolate",
+     [
+      "exponential",
+      1.5
+     ],
+     [
+      "zoom"
+     ],
+     12,
+     1,
+     16,
+     4,
+     18,
+     8
+    ]
+   }
+  },
+  {
+   "id": "buildings",
+   "type": "fill",
+   "source": "base",
+   "source-layer": "buildings",
+   "minzoom": 14,
+   "filter": [
+    "in",
+    [
+     "get",
+     "kind"
+    ],
+    [
+     "literal",
+     [
+      "building",
+      "building_part"
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-color": "#DADDE2",
+    "fill-outline-color": "#CDD1D7"
+   }
+  },
+  {
+   "id": "road_service_casing",
+   "type": "line",
+   "source": "base",
+   "source-layer": "roads",
+   "minzoom": 15,
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "==",
+      [
+       "get",
+       "kind"
+      ],
+      "minor_road"
+     ],
+     [
+      "==",
+      [
+       "get",
+       "kind_detail"
+      ],
+      "service"
+     ]
+    ],
+    [
+     "!",
+     [
+      "to-boolean",
+      [
+       "get",
+       "is_tunnel"
+      ]
+     ]
+    ]
+   ],
+   "layout": {
+    "line-cap": "round",
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": "#D0D4DA",
+    "line-width": [
+     "interpolate",
+     [
+      "exponential",
+      1.5
+     ],
+     [
+      "zoom"
+     ],
+     15,
+     4,
+     16,
+     6,
+     17,
+     8,
+     18,
+     12
+    ]
+   }
+  },
+  {
+   "id": "road_minor_casing",
+   "type": "line",
+   "source": "base",
+   "source-layer": "roads",
+   "minzoom": 13,
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "in",
+      [
+       "get",
+       "kind"
+      ],
+      [
+       "literal",
+       [
+        "minor_road",
+        "other"
+       ]
+      ]
+     ],
+     [
+      "!=",
+      [
+       "get",
+       "kind_detail"
+      ],
+      "service"
+     ]
+    ],
+    [
+     "!",
+     [
+      "to-boolean",
+      [
+       "get",
+       "is_tunnel"
+      ]
+     ]
+    ]
+   ],
+   "layout": {
+    "line-cap": "round",
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": "#D0D4DA",
+    "line-width": [
+     "interpolate",
+     [
+      "exponential",
+      1.5
+     ],
+     [
+      "zoom"
+     ],
+     12,
+     2,
+     13,
+     2.5,
+     14,
+     5.5,
+     15,
+     7.5,
+     16,
+     10,
+     17,
+     13,
+     18,
+     19
+    ]
+   }
+  },
+  {
+   "id": "road_major_casing",
+   "type": "line",
+   "source": "base",
+   "source-layer": "roads",
+   "minzoom": 8,
+   "filter": [
+    "all",
+    [
+     "in",
+     [
+      "get",
+      "kind"
+     ],
+     [
+      "literal",
+      [
+       "highway",
+       "major_road"
+      ]
+     ]
+    ],
+    [
+     "!",
+     [
+      "to-boolean",
+      [
+       "get",
+       "is_tunnel"
+      ]
+     ]
+    ]
+   ],
+   "layout": {
+    "line-cap": "round",
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": "#D0D4DA",
+    "line-width": [
+     "interpolate",
+     [
+      "exponential",
+      1.5
+     ],
+     [
+      "zoom"
+     ],
+     8,
+     2.3,
+     10,
+     3,
+     12,
+     4.5,
+     14,
+     10,
+     15,
+     13,
+     16,
+     18,
+     17,
+     23,
+     18,
+     35
+    ]
+   }
+  },
+  {
+   "id": "road_service",
+   "type": "line",
+   "source": "base",
+   "source-layer": "roads",
+   "minzoom": 15,
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "==",
+      [
+       "get",
+       "kind"
+      ],
+      "minor_road"
+     ],
+     [
+      "==",
+      [
+       "get",
+       "kind_detail"
+      ],
+      "service"
+     ]
+    ],
+    [
+     "!",
+     [
+      "to-boolean",
+      [
+       "get",
+       "is_tunnel"
+      ]
+     ]
+    ]
+   ],
+   "layout": {
+    "line-cap": "round",
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": "#FFFFFF",
+    "line-width": [
+     "interpolate",
+     [
+      "exponential",
+      1.5
+     ],
+     [
+      "zoom"
+     ],
+     15,
+     2,
+     16,
+     4,
+     17,
+     6,
+     18,
+     10
+    ]
+   }
+  },
+  {
+   "id": "road_minor",
+   "type": "line",
+   "source": "base",
+   "source-layer": "roads",
+   "minzoom": 13,
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "in",
+      [
+       "get",
+       "kind"
+      ],
+      [
+       "literal",
+       [
+        "minor_road",
+        "other"
+       ]
+      ]
+     ],
+     [
+      "!=",
+      [
+       "get",
+       "kind_detail"
+      ],
+      "service"
+     ]
+    ],
+    [
+     "!",
+     [
+      "to-boolean",
+      [
+       "get",
+       "is_tunnel"
+      ]
+     ]
+    ]
+   ],
+   "layout": {
+    "line-cap": "round",
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": "#FFFFFF",
+    "line-width": [
+     "interpolate",
+     [
+      "exponential",
+      1.5
+     ],
+     [
+      "zoom"
+     ],
+     12,
+     0.5,
+     13,
+     1,
+     14,
+     2.5,
+     15,
+     4.5,
+     16,
+     7,
+     17,
+     10,
+     18,
+     16
+    ]
+   }
+  },
+  {
+   "id": "road_major",
+   "type": "line",
+   "source": "base",
+   "source-layer": "roads",
+   "minzoom": 8,
+   "filter": [
+    "all",
+    [
+     "in",
+     [
+      "get",
+      "kind"
+     ],
+     [
+      "literal",
+      [
+       "highway",
+       "major_road"
+      ]
+     ]
+    ],
+    [
+     "!",
+     [
+      "to-boolean",
+      [
+       "get",
+       "is_tunnel"
+      ]
+     ]
+    ]
+   ],
+   "layout": {
+    "line-cap": "round",
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": "#FFFFFF",
+    "line-width": [
+     "interpolate",
+     [
+      "exponential",
+      1.5
+     ],
+     [
+      "zoom"
+     ],
+     8,
+     0.8,
+     10,
+     1.5,
+     12,
+     3,
+     14,
+     7,
+     15,
+     10,
+     16,
+     15,
+     17,
+     20,
+     18,
+     32
+    ]
+   }
+  },
+  {
+   "id": "label_minor_road",
+   "type": "symbol",
+   "source": "base",
+   "source-layer": "roads",
+   "minzoom": 16,
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "in",
+      [
+       "get",
+       "kind"
+      ],
+      [
+       "literal",
+       [
+        "minor_road",
+        "other"
+       ]
+      ]
+     ],
+     [
+      "!=",
+      [
+       "get",
+       "kind_detail"
+      ],
+      "service"
+     ]
+    ],
+    [
+     "!",
+     [
+      "in",
+      "번길",
+      [
+       "coalesce",
+       [
+        "get",
+        "name"
+       ],
+       ""
+      ]
+     ]
+    ]
+   ],
+   "layout": {
+    "text-field": [
+     "coalesce",
+     [
+      "get",
+      "name"
+     ],
+     [
+      "get",
+      "name:ko"
+     ]
+    ],
+    "text-font": [
+     "Noto Sans Medium"
+    ],
+    "text-size": 24,
+    "symbol-placement": "line",
+    "text-padding": 12,
+    "text-pitch-alignment": "map",
+    "symbol-spacing": 600,
+    "text-max-angle": 25
+   },
+   "paint": {
+    "text-color": "#31383F",
+    "text-halo-color": "#FFFFFF",
+    "text-halo-width": 2.5,
+    "text-halo-blur": 0.5
+   }
+  },
+  {
+   "id": "label_gil",
+   "type": "symbol",
+   "source": "base",
+   "source-layer": "roads",
+   "minzoom": 17,
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "in",
+      [
+       "get",
+       "kind"
+      ],
+      [
+       "literal",
+       [
+        "minor_road",
+        "other"
+       ]
+      ]
+     ],
+     [
+      "!=",
+      [
+       "get",
+       "kind_detail"
+      ],
+      "service"
+     ]
+    ],
+    [
+     "in",
+     "번길",
+     [
+      "coalesce",
+      [
+       "get",
+       "name"
+      ],
+      ""
+     ]
+    ]
+   ],
+   "layout": {
+    "text-field": [
+     "coalesce",
+     [
+      "get",
+      "name"
+     ],
+     [
+      "get",
+      "name:ko"
+     ]
+    ],
+    "text-font": [
+     "Noto Sans Medium"
+    ],
+    "text-size": 24,
+    "symbol-placement": "line",
+    "text-padding": 12,
+    "text-pitch-alignment": "map",
+    "symbol-spacing": 600,
+    "text-max-angle": 25
+   },
+   "paint": {
+    "text-color": "#31383F",
+    "text-halo-color": "#FFFFFF",
+    "text-halo-width": 2.5,
+    "text-halo-blur": 0.5
+   }
+  },
+  {
+   "id": "label_major_road",
+   "type": "symbol",
+   "source": "base",
+   "source-layer": "roads",
+   "minzoom": 13,
+   "filter": [
+    "all",
+    [
+     "in",
+     [
+      "get",
+      "kind"
+     ],
+     [
+      "literal",
+      [
+       "highway",
+       "major_road"
+      ]
+     ]
+    ],
+    [
+     "!",
+     [
+      "in",
+      "번길",
+      [
+       "coalesce",
+       [
+        "get",
+        "name"
+       ],
+       ""
+      ]
+     ]
+    ]
+   ],
+   "layout": {
+    "text-field": [
+     "coalesce",
+     [
+      "get",
+      "name"
+     ],
+     [
+      "get",
+      "name:ko"
+     ]
+    ],
+    "text-font": [
+     "Noto Sans Medium"
+    ],
+    "text-size": 26,
+    "symbol-placement": "line",
+    "text-padding": 12,
+    "text-pitch-alignment": "map",
+    "symbol-spacing": 600,
+    "text-max-angle": 25
+   },
+   "paint": {
+    "text-color": "#31383F",
+    "text-halo-color": "#FFFFFF",
+    "text-halo-width": 2.5,
+    "text-halo-blur": 0.5
+   }
+  },
+  {
+   "id": "label_campus",
+   "type": "symbol",
+   "source": "base",
+   "source-layer": "pois",
+   "minzoom": 15,
+   "filter": [
+    "in",
+    [
+     "get",
+     "kind"
+    ],
+    [
+     "literal",
+     [
+      "university",
+      "college"
+     ]
+    ]
+   ],
+   "layout": {
+    "text-field": [
+     "coalesce",
+     [
+      "get",
+      "name"
+     ],
+     [
+      "get",
+      "name:ko"
+     ]
+    ],
+    "text-font": [
+     "Noto Sans Medium"
+    ],
+    "text-size": 24,
+    "symbol-placement": "point",
+    "text-padding": 12,
+    "text-pitch-alignment": "viewport",
+    "text-max-width": 8
+   },
+   "paint": {
+    "text-color": "#31383F",
+    "text-halo-color": "#FFFFFF",
+    "text-halo-width": 2.5,
+    "text-halo-blur": 0.5
+   }
+  },
+  {
+   "id": "label_place",
+   "type": "symbol",
+   "source": "base",
+   "source-layer": "places",
+   "minzoom": 11,
+   "filter": [
+    "in",
+    [
+     "get",
+     "kind"
+    ],
+    [
+     "literal",
+     [
+      "neighbourhood",
+      "macrohood",
+      "locality"
+     ]
+    ]
+   ],
+   "layout": {
+    "text-field": [
+     "coalesce",
+     [
+      "get",
+      "name"
+     ],
+     [
+      "get",
+      "name:ko"
+     ]
+    ],
+    "text-font": [
+     "Noto Sans Medium"
+    ],
+    "text-size": 28,
+    "symbol-placement": "point",
+    "text-padding": 12,
+    "text-pitch-alignment": "viewport",
+    "text-max-width": 8
+   },
+   "paint": {
+    "text-color": "#31383F",
+    "text-halo-color": "#FFFFFF",
+    "text-halo-width": 2.5,
+    "text-halo-blur": 0.5
+   }
+  }
+ ]
+}
