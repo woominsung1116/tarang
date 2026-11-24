@@ -2,6 +2,12 @@
 .env
 .env.*
 !.env.example
+# 서명 키·인증서·개인 키
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
 # 빌드·캐시
 .gradle/
 build/
@@ -26,3 +32,4 @@ docs/APPLICATION_DRAFT_*.md
 docs/*접수양식*.docx
 docs/*.docx
 docs/.omc/
+docs/tts-samples/
