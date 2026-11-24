@@ -1,0 +1,93 @@
+# 공개 입구. 80/443만 호스트에 열고 코스 서버·GraphHopper는 내부 네트워크에 둔다.
+# SITE_ADDRESS: 도메인(예: course.example.com). TLS_MODE: ACME 계정 이메일(자동 인증서) 또는 internal(로컬 검증용 사설 인증서)
+{
+	order rate_limit before reverse_proxy
+	servers {
+		# 느린 클라이언트가 연결을 오래 잡지 않게
+		timeouts {
+			read_header 10s
+			idle 60s
+		}
+		max_header_size 16KB
+	}
+}
+
+{$SITE_ADDRESS} {
+	tls {$TLS_MODE}
+	# 기본 압축 대상(text/*, JSON 등)에 application/vnd.pmtiles는 없어 타일(이미 압축된 범위 요청)은 그대로 간다
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# 요청 크기 한도: 서버는 GET만 받는다(본문 1KB, 쿼리 200자 한도는 서버에도 있다)
+	request_body {
+		max_size 1KB
+	}
+
+	# handle 블록은 서로 배타적이고 나온 순서대로 본다. 긴 URI를 먼저 거른다
+	@long_uri expression {uri}.size() > 512
+	handle @long_uri {
+		respond 414
+	}
+
+	# 지도 타일: 화면 하나가 범위 요청 수십 개라 한도를 넉넉히. 캐시 헤더는 서버가 준다(public, max-age=86400)
+	handle /tiles/korea.pmtiles {
+		rate_limit {
+			zone tiles {
+				key {remote_host}
+				events {$TILES_PER_MIN:1200}
+				window 1m
+			}
+		}
+		reverse_proxy course:8000
+	}
+
+	# 코스 생성은 요청 하나가 GraphHopper 요청 수십 개라 IP별로 좁게. 같은 키는 서버 캐시(10분)가 받는다
+	handle /v1/* {
+		rate_limit {
+			zone api {
+				key {remote_host}
+				events {$API_PER_MIN:30}
+				window 1m
+			}
+		}
+		reverse_proxy course:8000 {
+			# 서버의 접속자별 동시 생성 한도에 넘긴다(클라이언트가 보낸 같은 이름 헤더는 덮인다)
+			header_up X-Real-IP {remote_host}
+			header_up -X-Forwarded-For
+		}
+	}
+
+	handle /healthz {
+		reverse_proxy course:8000
+	}
+	handle {
+		respond 404
+	}
+
+	log {
+		output stdout
+		format json
+		# 위치가 담긴 쿼리스트링은 남기지 않는다(서버 로그 정책과 같다)
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete fromLat
+					delete fromLon
+					delete toLat
+					delete toLon
+					delete lat
+					delete lon
+				}
+				request>headers delete
+			}
+		}
+	}
+}

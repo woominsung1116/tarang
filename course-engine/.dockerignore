@@ -1,0 +1,10 @@
+# 코스 서버 이미지(deploy/Dockerfile)에는 코드와 고정 의존성만 넣는다. 데이터는 볼륨으로 붙인다
+data/
+out/
+.venv/
+tests/
+deploy/
+**/__pycache__/
+.pytest_cache/
+.env
+.env.*

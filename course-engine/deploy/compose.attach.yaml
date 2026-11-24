@@ -1,0 +1,14 @@
+# 기존 Caddy(다른 프로젝트)가 80/443을 쓰는 서버에 붙이기.
+# 코스 서버만 그 Caddy가 있는 Docker 네트워크(EDGE_NETWORK, 예: <기존 프로젝트>_default)에 별명 tarang-course로 들어간다.
+# 기존 프로젝트의 compose 파일은 바꾸지 않는다. 되돌리기: 이 스택을 내리면(down) 네트워크에서도 빠진다.
+services:
+  course:
+    networks:
+      tarang-internal: {}
+      edge:
+        aliases: [tarang-course]
+
+networks:
+  edge:
+    external: true
+    name: "${EDGE_NETWORK:?EDGE_NETWORK에 기존 Caddy 컨테이너의 네트워크 이름(docker network ls)}"

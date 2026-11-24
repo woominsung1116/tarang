@@ -1,0 +1,45 @@
+# ---- 타랑 코스 서버 (이 블록부터 파일 끝까지가 타랑 몫. 지우면 원래대로) ----
+# 기존 Caddyfile 끝에 그대로 덧붙인다. TARANG_DOMAIN_HERE는 설치 명령이 실제 주소(예: tarang.<공인IP>.sslip.io)로 바꾼다.
+# (기존 Caddy 컨테이너에는 DOMAIN·APP_DOMAIN 환경변수만 들어가 {$TARANG_DOMAIN}을 쓰면 기존 compose를 고쳐야 한다)
+# 표준 Caddy 이미지에는 IP별 요청 한도가 없다. 접속자 IP를 X-Real-IP로 넘겨 코스 서버가 접속자별 한도(동시 생성 1개,
+# 분당 요청 30개, 넘으면 429)를 건다. 그 밖에 전역 동시 생성 한도·같은 키 합류·10분 캐시·실패 기억과 아래 크기 한도(deploy/README.md).
+TARANG_DOMAIN_HERE {
+	# handle 블록은 서로 배타적이고 나온 순서대로 본다. 긴 URI를 먼저 거른다(respond는 reverse_proxy보다 뒤에 정렬돼 밖에 두면 안 걸린다)
+	@tarang_long_uri expression {uri}.size() > 512
+	handle @tarang_long_uri {
+		respond 414
+	}
+
+	@tarang_allowed path /v1/* /healthz /tiles/korea.pmtiles
+	handle @tarang_allowed {
+		request_body {
+			max_size 1KB
+		}
+		reverse_proxy tarang-course:8000 {
+			# 접속자 IP를 서버의 접속자별 한도(동시 생성 1개, 분당 요청 수)에 넘긴다. 클라이언트가 보낸 같은 이름 헤더는 이 값으로 덮인다.
+			# 서버는 IP를 기록하지 않고 프로세스마다 바뀌는 salt의 해시로만 센다
+			header_up X-Real-IP {remote_host}
+			header_up -X-Forwarded-For
+			transport http {
+				response_header_timeout 15s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+
+	# 기본 압축 대상(text/*, JSON 등)에 application/vnd.pmtiles는 없어 타일(이미 압축된 범위 요청)은 그대로 간다
+	encode gzip
+	# 타일 캐시 헤더는 코스 서버가 준다(public, max-age=86400)
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	# 접근 로그는 기존 블록과 같이 끄고 있다(log 지시어 없음). 출발·도착 좌표가 쿼리에 있다
+}

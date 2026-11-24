@@ -1,0 +1,73 @@
+# 타랑 코스 서버 스택의 공통 부분: GraphHopper + 코스 서버. 둘 다 호스트 포트를 열지 않는다.
+# 단독으로 쓰지 않고 아래 중 하나를 덧붙인다(README.md).
+#   기존 Caddy가 있는 서버에 붙이기(권장): docker compose -f compose.base.yaml -f compose.attach.yaml up -d
+#   자체 Caddy로 단독 서버:               docker compose -f compose.base.yaml -f compose.standalone.yaml up -d
+name: tarang
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  graphhopper:
+    # 지금 개발에 쓰는 이미지와 같은 digest. amd64·arm64 둘 다 있다(docker manifest inspect로 확인)
+    image: israelhikingmap/graphhopper@sha256:7371676550916f6c8c1e79b8e3732c606bc945ff781effc54f6ac7aad78c7460
+    command: ["-c", "/graphhopper/config.yml"]
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    environment:
+      # 한국 전체 그래프를 읽기만 할 때 610–700MiB, -Xmx1g로 전국 39요청(동시 2) 최대 980MiB(실측). 그래프를 서버에서 새로 만들 때만 -Xmx4g 이상으로
+      JAVA_OPTS: ${GH_JAVA_OPTS:--Xmx1500m -Xms256m}
+    volumes:
+      - ../graphhopper/config.yml:/graphhopper/config.yml:ro
+      # 그래프 폴더만 붙인다(다른 데이터는 보이지 않는다). 읽기 전용은 안 된다: GraphHopper가 읽을 때도 이 폴더에 gh.lock을 만든다
+      # (2026-11-24 로컬 확인: ro면 "To avoid reading partial data we need to obtain the read lock" 오류로 기동 실패)
+      - ${TARANG_DATA:-../data}/default-gh:/data/default-gh
+    networks: [tarang-internal]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8989/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    mem_limit: ${GH_MEM_LIMIT:-2g}
+    cpus: ${GH_CPUS:-1.5}
+    # 비루트로 돌린다. 그래프 폴더 주인과 같은 uid:gid여야 gh.lock을 쓸 수 있다(서버에서 `id -u`:`id -g`)
+    user: "${GH_USER:-1000:1000}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  course:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: tarang-course:local
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TARAANG_GH_URL: http://graphhopper:8989
+      # 서로 다른 출발지·단계 생성을 동시에 이만큼만(넘치면 바로 503, 앱은 번들·저장 코스로 대체). 생성 1건이 GraphHopper 요청 수십 개
+      TARAANG_MAX_INFLIGHT: ${TARANG_MAX_INFLIGHT:-2}
+      TARAANG_GH_MAX_CONCURRENCY: ${TARANG_GH_MAX_CONCURRENCY:-4}
+    volumes:
+      # 서버가 읽는 레이어(signals_korea.json, public/zones/korea_*, roads_korea/, tiles/korea.pmtiles). 읽기 전용
+      - ${TARANG_DATA:-../data}:/app/data:ro
+    networks: [tarang-internal]
+    depends_on:
+      graphhopper:
+        condition: service_healthy
+    mem_limit: ${COURSE_MEM_LIMIT:-768m}
+    cpus: ${COURSE_CPUS:-1.0}
+
+networks:
+  # GraphHopper와 코스 서버만 있는 내부망. 밖으로 나가는 길도 없다(internal)
+  tarang-internal:
+    internal: true
