@@ -1,0 +1,53 @@
+{
+  "packageName": "com.taraang.app",
+  "appDescription": "A driving practice coach for new drivers that recommends practice courses by skill level and reviews each drive.",
+  "invokeWord": "타랑",
+  "version": "0.1.0",
+  "actionCalls": [
+    {
+      "type": "function",
+      "function": {
+        "name": "START_DRIVING_PRACTICE",
+        "description": "Opens the list of driving practice courses for a skill level so the user can choose a course on screen, without starting a drive.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "level": {
+              "type": "string",
+              "enum": ["1", "2", "3", "4"],
+              "description": "Practice level from 1 (easiest) to 4 (the user's own route); omit to use the user's current level."
+            }
+          },
+          "required": []
+        },
+        "component": "activity"
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "OPEN_MY_ROUTE_PRACTICE",
+        "description": "Opens practice for the user's own registered route, showing the goal setup screen if no route is ready yet.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        },
+        "component": "activity"
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "GET_LAST_DRIVE_SUMMARY",
+        "description": "Returns a summary of the user's most recent finished practice drive, including turn signal use and counts of hard braking, speeding, and vehicle warnings.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        },
+        "component": "service"
+      }
+    }
+  ]
+}
