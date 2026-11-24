@@ -12,7 +12,12 @@
 - demo_l1_signal_miss.json (1단계 코스): 깜빡이 누락 1회, 어린이보호구역 예고·진입·30km/h 초과,
   제한속도 50에서 66km/h 약 6초
 - demo_l2_warning_brake.json (2단계 코스): 급제동 3회(45→20km/h, 6m/s² = 1초 21.6km/h, brake=true),
-  주행 중간에 TIRE_PRESSURE 경고
+  주행 중간에 엔진(동력 저하) 경고(DEMO_WARNING)
+- demo_l4_goal_run1.json (4단계 목표 코스, demo_goal.json): 회전 T에서 깜빡이 누락, 그 밖은 정상
+- demo_l4_goal_run2.json (같은 코스): T에서 깜빡이를 켜고 조금 더 차분하게. 1회차 기록이 2회차 "지난번 놓친 곳" 예고를 만든다
+  (2회차 기대 결과는 1회차 시뮬레이션의 past_mistakes를 넣어 만든다. 기대 파일 "historyFrom")
+
+4단계는 앱처럼 목표의 어려운 지점(demoGoal.hardSpots)을 넣어 판정한다(DriveControllerImpl: 4단계 코스만).
 
 기대 결과: 리플레이마다 `<이름>.expected.json`(말하는 문장 타입 순서 + 기록 이벤트 수)을 함께 쓴다.
 앱 Kotlin 리플레이 테스트가 이 파일로 판정한다(단일 판정 기준). 값은 시나리오가 약속한 것(Scenario.expect_*)을
@@ -33,6 +38,8 @@ from tarang_course.geo import bearing, cumulative, point_at
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT.parent / "tarang-android" / "app" / "src" / "main" / "assets"
 COURSES = ASSETS / "courses" / "demo_pnu.json"
+GOAL_COURSES = ASSETS / "courses" / "demo_goal.json"  # 4단계 시연 목표(build_goal_demo_course.py)
+GOAL_LEVEL = 4
 REPLAY_DIR = ASSETS / "replay"
 
 DT = 0.5
@@ -52,6 +59,9 @@ STOP_DWELL_S = 4.0
 CAUTION_LEAD_M = 500
 SPEED_LIMIT = 50
 SCHOOL_LIMIT = 30
+# 2단계 시연의 차량 경고. 실차가 실제로 주는 종류여야 한다: 앱 SafetyWarnings(CAR_SAFETY)의 동력 저하 경고가 ENGINE으로
+# 들어온다. 타이어 공기압(TIRE_PRESSURE)은 PRIVATE 권한이라 실차에서 받을 수 없어 쓰지 않는다.
+DEMO_WARNING = "ENGINE"
 
 # 앱 DriveEventType 전체. 기대 파일에는 0인 것도 적는다(없어야 하는 기록을 판정하려고)
 EVENT_TYPES = ("TURN_SIGNAL_OK", "TURN_SIGNAL_MISSED", "SPEEDING", "SCHOOL_ZONE_SPEEDING", "HARD_BRAKE", "NEW_WARNING", "OFF_COURSE")
@@ -76,11 +86,13 @@ class Scenario:
     school_zone: tuple[float, float] | None = None
     hard_brakes: list[float] = field(default_factory=list)
     missed_signal: set[int] = field(default_factory=set)  # 깜빡이를 켜지 않는 maneuver index
-    warning_at_fraction: float | None = None  # 전체 주행 시간 중 TIRE_PRESSURE가 켜지는 비율
+    warning_at_fraction: float | None = None  # 전체 주행 시간 중 DEMO_WARNING이 켜지는 비율
     # 약속: 말하는 문장 타입(정확한 순서, 또는 포함만), 기록 이벤트 수(적은 것만 확인)
     expect_spoken: list[str] | None = None
     expect_spoken_includes: list[str] = field(default_factory=list)
     expect_events: dict[str, int] = field(default_factory=dict)
+    expect_spot_kinds: list[str] | None = None  # 내 길 지점 예고의 종류 순서(feedback_sim.KnownSpot.kind)
+    history_from: str | None = None  # 이 로그를 먼저 돌린 기록을 "지난 주행"으로 넣는다(4단계 2회차)
 
 
 @dataclass
@@ -207,7 +219,7 @@ def frames(course: dict, sc: Scenario, ticks: list[Tick]) -> list[dict]:
             elif 0 < zone[0] - s <= CAUTION_LEAD_M:
                 # 올림: 구역 앞에서 0으로 반올림되면 앱이 구역 안(remainM 0)으로 읽는다
                 caution = [{"type": "SCHOOL_ZONE", "remainM": math.ceil(zone[0] - s)}]
-        warn = ["TIRE_PRESSURE"] if warn_t is not None and tk.t >= warn_t else []
+        warn = [DEMO_WARNING] if warn_t is not None and tk.t >= warn_t else []
         next_turn = (
             {"type": nxt[1], "distanceM": round(nxt[0] - s, 1)}
             if nxt
@@ -305,7 +317,7 @@ def warning_brake_scenario(course: dict) -> Scenario:
     stops = [by_index[i]["distanceFromStartM"] - TURN_ZONE_M - 3 for i in sep[-2:]]
     return Scenario(
         file="demo_l2_warning_brake.json",
-        title="시연: 급제동 3회 + 주행 중 타이어 공기압 경고",
+        title="시연: 급제동 3회 + 주행 중 엔진(동력 저하) 경고",
         cruise_kmh=45,
         stops=stops,
         hard_brakes=sorted(points),
@@ -313,6 +325,49 @@ def warning_brake_scenario(course: dict) -> Scenario:
         expect_spoken_includes=["SKILL_PREVIEW", "NEW_WARNING", "HARD_BRAKE_REPEAT"],
         expect_events={"HARD_BRAKE": 3, "NEW_WARNING": 1, "TURN_SIGNAL_MISSED": 0, "SPEEDING": 0, "OFF_COURSE": 0},
     )
+
+
+def goal_scenarios(course: dict) -> list[Scenario]:
+    """4단계 두 회차. T(깜빡이 놓칠 회전)는 지점을 고른 규칙(build_goal_demo_course.pick_spots) 그대로 다시 구한다.
+
+    - T 15m 앞에서 신호 대기 정지. 코스의 보호구역(SCHOOL_ZONE 지점) 30m 앞부터 80m 뒤까지 30km/h.
+    - 발표 시연 길이(3분 안팎)에 맞춰 순항을 높였다. 제한속도 50이라 과속 판정(+10이 5초)에는 걸리지 않는다.
+    - 1회차: 48km/h, T에서 깜빡이를 켜지 않는다. 기대: 찍은 좌회전 예고 → T의 연습 기술 예고 → T 깜빡이 안내 → 주차장 입구 예고.
+    - 2회차: 45km/h(조금 더 차분하게), T에서도 켠다. 지난 실수 지점이 T의 연습 기술 예고를 대신한다(같은 교차로에서 한 문장).
+    """
+    from build_goal_demo_course import pick_spots
+
+    first, t, _ = pick_spots(course)
+    stops = [t["distanceFromStartM"] - 15]
+    slow = [(m["distanceFromStartM"] - 30, m["distanceFromStartM"] + 80, SCHOOL_LIMIT) for m in course["maneuvers"] if m["skill"] == "SCHOOL_ZONE"]
+    judged = sum(1 for _ in separated_turns(course, MIN_SPACING_M))
+    run1 = Scenario(
+        file="demo_l4_goal_run1.json",
+        title="시연: 내 길 1회차 — 좌회전에서 깜빡이 놓침",
+        cruise_kmh=48,
+        stops=stops,
+        speed_ranges=slow,
+        missed_signal={t["index"]},
+        expect_spoken=["KNOWN_SPOT_PREVIEW", "SKILL_PREVIEW", "TURN_SIGNAL_MISSING", "KNOWN_SPOT_PREVIEW"],
+        expect_events={"TURN_SIGNAL_MISSED": 1, "TURN_SIGNAL_OK": judged - 1, "SPEEDING": 0, "SCHOOL_ZONE_SPEEDING": 0,
+                       "HARD_BRAKE": 0, "NEW_WARNING": 0, "OFF_COURSE": 0},
+        expect_spot_kinds=["USER_MARKED", "USER_MARKED"],
+    )
+    run2 = Scenario(
+        file="demo_l4_goal_run2.json",
+        title="시연: 내 길 2회차 — 지난번 놓친 곳 미리 알림",
+        cruise_kmh=45,
+        stops=stops,
+        speed_ranges=slow,
+        expect_spoken=["KNOWN_SPOT_PREVIEW", "KNOWN_SPOT_PREVIEW", "KNOWN_SPOT_PREVIEW"],
+        expect_events={"TURN_SIGNAL_MISSED": 0, "TURN_SIGNAL_OK": judged, "SPEEDING": 0, "SCHOOL_ZONE_SPEEDING": 0,
+                       "HARD_BRAKE": 0, "NEW_WARNING": 0, "OFF_COURSE": 0},
+        expect_spot_kinds=["USER_MARKED", "PAST_SIGNAL_MISS", "USER_MARKED"],
+        history_from=run1.file,
+    )
+    if first["index"] == t["index"]:
+        raise SystemExit("찍은 좌회전과 T가 같은 회전입니다")
+    return [run1, run2]
 
 
 def build(course: dict, sc: Scenario) -> dict:
@@ -340,12 +395,24 @@ def pick(courses: list[dict], level: int, fits) -> dict:
     raise SystemExit(f"level {level}: 시나리오에 맞는 번들 코스가 없습니다")
 
 
-def expected(course: dict, sc: Scenario, data: dict) -> dict:
-    """feedback_sim으로 돌려 약속(sc.expect_*)을 확인하고, 앱 테스트가 쓸 기대 결과를 만든다."""
+def memory(course: dict, goal: dict | None, history) -> tuple[list[dict], list[dict]]:
+    """앱 DriveControllerImpl.loadMemory와 같다: 4단계 코스만 목표 지점과 직전 주행 실수를 넣는다."""
+    import feedback_sim
+
+    if course["level"] != GOAL_LEVEL:
+        return [], []
+    spots = goal["hardSpots"] if goal else []
+    return spots, feedback_sim.past_mistakes(history) if history is not None else []
+
+
+def expected(course: dict, sc: Scenario, data: dict, goal: dict | None = None, history=None):
+    """feedback_sim으로 돌려 약속(sc.expect_*)을 확인하고, 앱 테스트가 쓸 기대 결과와 시뮬레이션 결과를 돌려준다.
+    history: sc.history_from 로그의 시뮬레이션 결과(지난 주행)."""
     sys.path.insert(0, str(ROOT / "tests"))
     import feedback_sim
 
-    result = feedback_sim.run(course, data["frames"])
+    hard_spots, last_mistakes = memory(course, goal, history)
+    result = feedback_sim.run(course, data["frames"], hard_spots=hard_spots, last_mistakes=last_mistakes)
     spoken = result.spoken_types()
     events = Counter(result.event_types())
     problems = []
@@ -353,15 +420,21 @@ def expected(course: dict, sc: Scenario, data: dict) -> dict:
         problems.append(f"말함 {spoken} != {sc.expect_spoken}")
     problems += [f"말함에 {t} 없음" for t in sc.expect_spoken_includes if t not in spoken]
     problems += [f"{k} {events[k]} != {n}" for k, n in sc.expect_events.items() if events[k] != n]
+    kinds = [s.kind for _, s in result.spot_previews]
+    if sc.expect_spot_kinds is not None and kinds != sc.expect_spot_kinds:
+        problems.append(f"지점 예고 {kinds} != {sc.expect_spot_kinds}")
     if problems:
         raise SystemExit(f"{sc.file}: 시나리오 약속이 깨졌습니다: {'; '.join(problems)}")
-    return {
+    out = {
         "schemaVersion": 1,
         "replay": sc.file,
         "courseId": course["id"],
         "spoken": spoken,
         "events": {t: events[t] for t in EVENT_TYPES},
     }
+    if sc.history_from is not None:
+        out["historyFrom"] = sc.history_from  # 선택 필드: 앱 테스트도 이 로그를 먼저 돌려 지난 주행으로 넣는다
+    return out, result
 
 
 def write_atomic(path: Path, obj: dict, compact: bool) -> None:
@@ -374,11 +447,15 @@ def write_atomic(path: Path, obj: dict, compact: bool) -> None:
 def main() -> None:
     courses = json.loads(COURSES.read_text())["courses"]
     REPLAY_DIR.mkdir(parents=True, exist_ok=True)
-    for level, make in ((1, signal_miss_scenario), (2, warning_brake_scenario)):
-        course = pick(courses, level, make)
-        sc = make(course)
+    jobs = [(pick(courses, level, make), make) for level, make in ((1, signal_miss_scenario), (2, warning_brake_scenario))]
+    goal_file = json.loads(GOAL_COURSES.read_text())
+    goal_course = goal_file["courses"][0]
+    goal = goal_file["demoGoal"]
+    scenarios = [(course, make(course)) for course, make in jobs] + [(goal_course, sc) for sc in goal_scenarios(goal_course)]
+    results = {}
+    for course, sc in scenarios:
         data = build(course, sc)
-        expect = expected(course, sc, data)
+        expect, results[sc.file] = expected(course, sc, data, goal, results.get(sc.history_from) if sc.history_from else None)
         out = REPLAY_DIR / sc.file
         write_atomic(out, data, compact=True)
         write_atomic(out.with_name(out.stem + ".expected.json"), expect, compact=False)

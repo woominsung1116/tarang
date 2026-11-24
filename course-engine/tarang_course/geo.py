@@ -84,9 +84,16 @@ class SignalIndex:
 
     CELL_DEG = 0.001
 
-    def __init__(self, points: list[list[float]], attribution: list[str] | None = None):
+    def __init__(
+        self,
+        points: list[list[float]],
+        attribution: list[str] | None = None,
+        attribution_areas: list[tuple[str, tuple[float, float, float, float]]] | None = None,
+    ):
         self.points = [(float(p[0]), float(p[1])) for p in points]
-        self.attribution = attribution or []  # 응답 dataNotes에 붙일 출처 표기
+        self.attribution = attribution or []  # 응답 dataNotes에 붙일 출처 표기(어디서나)
+        # (표기, (min lon, min lat, max lon, max lat)): 그 범위 안 출발지·경로에만 붙이는 출처(예: 부산 공공 신호)
+        self.attribution_areas = attribution_areas or []
         self._cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
         for p in self.points:
             self._cells.setdefault(self._cell(*p), []).append(p)
@@ -96,6 +103,13 @@ class SignalIndex:
 
     def __len__(self) -> int:
         return len(self.points)
+
+    def attribution_at(self, lat: float, lon: float) -> list[str]:
+        """이 지점 응답에 붙일 출처: 어디서나 붙는 것 + 범위가 이 지점을 덮는 것."""
+        return self.attribution + [
+            text for text, (minlon, minlat, maxlon, maxlat) in self.attribution_areas
+            if minlon <= lon <= maxlon and minlat <= lat <= maxlat
+        ]
 
     def near(self, lat: float, lon: float, radius_m: float) -> bool:
         span_lat = math.ceil(radius_m / 111_000 / self.CELL_DEG)

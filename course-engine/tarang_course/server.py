@@ -4,10 +4,13 @@
 """
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import math
 import os
+import re
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -18,14 +21,14 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import engine
 from .geo import SignalIndex, haversine
 from .graphhopper import GraphHopperClient, UpstreamUnavailable
-from .signal_layer import default_signals_file, load_signal_index
-from .roads import ROAD_FILE, RoadLayer, load_road_layer
+from .signal_layer import load_signal_index, server_signals_file
+from .roads import ROAD_FILE, ROADS_DIR, RoadLayer, TiledRoadLayer, load_road_layer
 from .zones import DEFAULT_BUFFER_M, ZONES_DIR, ZoneLayer, load_zone_layer
 
 log = logging.getLogger("tarang_course")
@@ -42,6 +45,17 @@ MIN_ROUTE_M = 200  # 이보다 가까우면 분해할 경로가 없다
 MAX_ROUTE_M = 40_000  # 직선거리. 부산 끝에서 끝 정도. GraphHopper non_ch.max_waypoint_distance(50km)보다 작게
 MAX_QUERY_CHARS = 200  # 정상 요청은 60자 안팎
 MAX_BODY_BYTES = 1024  # GET만 받으므로 본문이 필요 없다
+TILES_PATH = "/tiles/korea.pmtiles"
+TILES_FILE = Path(__file__).resolve().parent.parent / "data" / "tiles" / "korea.pmtiles"
+TILES_MEDIA_TYPE = "application/vnd.pmtiles"
+TILES_CACHE = "public, max-age=86400"  # 파일은 날짜별로 바꿔 끼운다. 하루면 갱신이 퍼진다
+# GET은 단일 Range만, 구간은 이 크기까지. 한국 전체 파일(2026-11-23 빌드) 실측: 헤더+루트 디렉터리 424B(클라이언트는 첫 요청에
+# 16KB를 읽는다), leaf 디렉터리 최대 10,696B, 타일 최대 304,285B(상위 0.1% 77KB). 클라이언트가 이웃 구간을 합쳐 읽어도 되게 3배 여유
+TILES_MAX_RANGE_BYTES = 1 << 20
+TILES_LOG_WINDOW_S = 60  # 타일 요청은 이 간격마다 집계 한 줄만 남긴다
+RANGE_RE = re.compile(r"bytes=(\d+)-(\d*)")
+HEALTH_CACHE_S = 5.0  # /healthz의 GraphHopper 확인 결과를 이만큼 재사용한다(헬스체크·외부 호출이 GraphHopper를 두드리지 않게)
+LOG_DECIMALS = 2  # 로그의 좌표는 약 1km(소수 2자리)로만. 출발·도착 쌍은 집·회사가 될 수 있다
 ORIGIN_DECIMALS = 3  # 약 100m. 앱도 이 자리수로 보낸다(ARCHITECTURE.md 7장 19)
 
 
@@ -60,9 +74,11 @@ class Settings:
     seeds: int = engine.DEFAULT_SEEDS
     cache_ttl_s: float = 600.0
     cache_max_entries: int = 256
-    signals_file: Path = field(default_factory=default_signals_file)  # 합친 신호 레이어, 없으면 OSM 신호만
+    # 신호 레이어: 한국 전체(signals_korea.json)가 있으면 그것, 없으면 부산 합친 레이어 → 부산 OSM 신호
+    signals_file: Path = field(default_factory=server_signals_file)
     zones_dir: Path = field(default_factory=lambda: ZONES_DIR)  # 보호구역·사고다발지역 GeoJSON, 없으면 구역 반영 안 함
-    roads_file: Path = field(default_factory=lambda: ROAD_FILE)  # 차로 수·제한속도(금정구), 없으면 도로 조건을 보지 않음
+    # 차로 수·제한속도: 한국 전체 타일 폴더(roads_korea/)가 있으면 그것, 없으면 금정구 파일. 둘 다 없으면 도로 조건을 보지 않음
+    roads_file: Path = field(default_factory=lambda: ROADS_DIR if (ROADS_DIR / "index.json").exists() else ROAD_FILE)
     school_zone_buffer_m: float = float(DEFAULT_BUFFER_M)  # 시설 중심 원 반경. 300이면 부산대 앞 순환 코스가 막힌다
     # 동시에 만드는 서로 다른 (출발지, 단계) 수. 넘치면 바로 503으로 돌려보낸다. 생성 1건이 GraphHopper 요청
     # 24–48개 + 내비 확인 최대 240개이고 모든 생성이 GraphHopper 동시 요청 8개를 나눠 쓴다. 근거는 README 2장 부하 상한
@@ -71,6 +87,14 @@ class Settings:
     keep_alive_s: float = 5.0  # uvicorn keep-alive 유휴 연결 유지 시간
     # GraphHopper 탓 503은 키별로 잠깐 기억한다. 앱 재시도·여러 사용자가 죽은 경로 엔진에 요청을 쌓지 않게
     negative_ttl_s: float = 10.0
+    # 접속자별 한도. 프록시(Caddy)가 덮어쓴 이 헤더의 값(접속자 IP)으로 센다. 헤더가 없는 직접 호출(로컬 개발·테스트)은 세지 않는다.
+    # 접속자당 동시 생성 1개, client_window_s 동안 /v1 요청 client_max_requests개. 넘으면 429 RATE_LIMITED + Retry-After
+    client_ip_header: str = "X-Real-IP"
+    client_max_requests: int = 30
+    client_window_s: float = 60.0
+    client_table_max: int = 10_000  # 접속자 표 크기 상한(오래 안 온 접속자부터 지운다). 항목 하나 약 200B
+    # 앱 벡터 지도용 한국 전체 PMTiles(GET /tiles/korea.pmtiles, 범위 요청). 없으면 404. 만들기는 deploy/README.md
+    tiles_file: Path = field(default_factory=lambda: TILES_FILE)
 
     def __post_init__(self):
         if not self.gh_url.startswith(("http://", "https://")):
@@ -83,6 +107,7 @@ class Settings:
         positive = (
             "port", "gh_timeout_s", "gh_max_concurrency", "deadline_s", "nav_deadline_s", "seeds", "cache_ttl_s",
             "cache_max_entries", "max_inflight", "limit_concurrency", "keep_alive_s", "negative_ttl_s",
+            "client_max_requests", "client_window_s", "client_table_max",
         )
         for f in fields(self):
             value = getattr(self, f.name)
@@ -144,6 +169,41 @@ class TTLCache:
             self._data.popitem(last=False)
 
 
+class ClientLimiter:
+    """접속자별 요청 창 + 진행 중인 생성 수. 접속자는 프로세스마다 새로 뽑는 salt의 HMAC으로만 다룬다(IP를 저장·기록하지 않는다)."""
+
+    def __init__(self, max_requests: int, window_s: float, table_max: int, clock=time.monotonic):
+        self.max_requests, self.window_s, self.table_max, self.clock = max_requests, window_s, table_max, clock
+        self._salt = os.urandom(16)
+        self.windows: OrderedDict[str, list[float]] = OrderedDict()  # 접속자 → [창 시작, 요청 수]
+        self.active: dict[str, int] = {}  # 접속자 → 진행 중인 생성 수(전역 max_inflight가 크기를 묶는다)
+
+    def client_id(self, raw: str | None) -> str | None:
+        """프록시가 넣은 값. 쉼표로 여러 개면(직접 붙인 위조 앞부분) 마지막 값만 쓴다."""
+        value = (raw or "").split(",")[-1].strip()
+        if not value:
+            return None
+        return hmac.new(self._salt, value.encode(), hashlib.sha256).hexdigest()[:16]
+
+    def __len__(self) -> int:
+        return len(self.windows)
+
+    def hit(self, cid: str) -> int | None:
+        """요청 하나를 센다. 창 한도를 넘으면 다시 시도할 때까지 초(Retry-After), 아니면 None."""
+        now = self.clock()
+        entry = self.windows.get(cid)
+        if entry is None or now - entry[0] >= self.window_s:
+            entry = [now, 0]
+        entry[1] += 1
+        self.windows[cid] = entry
+        self.windows.move_to_end(cid)
+        while len(self.windows) > self.table_max:
+            self.windows.popitem(last=False)
+        if entry[1] > self.max_requests:
+            return max(1, math.ceil(self.window_s - (now - entry[0])))
+        return None
+
+
 class JsonFormatter(logging.Formatter):
     """한 줄 JSON 로그. 위치는 호출하는 쪽에서 소수점 3자리로 줄여 넘긴다."""
 
@@ -170,6 +230,35 @@ def error(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
 
 
+def rate_limited(retry_after_s: int) -> JSONResponse:
+    resp = error(429, "RATE_LIMITED", "요청이 많아요. 잠시 후 다시 시도해 주세요")
+    resp.headers["Retry-After"] = str(retry_after_s)
+    return resp
+
+
+def tile_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """`bytes=a-b` 또는 `bytes=a-` 하나만. 끝은 파일 끝으로 자르고, 길이가 TILES_MAX_RANGE_BYTES를 넘으면 None."""
+    m = RANGE_RE.fullmatch((header or "").strip())
+    if m is None:
+        return None
+    start = int(m.group(1))
+    end = min(int(m.group(2)) if m.group(2) else size - 1, size - 1)
+    if start >= size or end < start or end - start + 1 > TILES_MAX_RANGE_BYTES:
+        return None
+    return start, end
+
+
+def count_tiles(stats: dict, nbytes: int) -> None:
+    """타일 요청은 TILES_LOG_WINDOW_S마다 (요청 수, 바이트) 한 줄만 남긴다. 다음 창의 첫 요청이 앞 창을 쓴다."""
+    now = time.monotonic()
+    if now - stats["since"] >= TILES_LOG_WINDOW_S:
+        if stats["requests"]:
+            log.info("tiles", extra={"fields": {"requests": stats["requests"], "bytes": stats["bytes"], "window_s": TILES_LOG_WINDOW_S}})
+        stats.update(since=now, requests=0, bytes=0)
+    stats["requests"] += 1
+    stats["bytes"] += nbytes
+
+
 def parse_focus(raw: str) -> frozenset[str] | None:
     """쉼표로 나눈 기술 이름. 모르는 이름이 있으면 None(400). 빈 값은 focus 없음."""
     names = [n.strip() for n in raw.split(",") if n.strip()]
@@ -194,14 +283,19 @@ def load_signals(path: Path) -> SignalIndex:
 
 
 def load_zones(directory: Path, buffer_m: float) -> ZoneLayer | None:
+    """한국 전체(korea_*.geojson)가 있으면 그것, 없으면 부산(busan_*.geojson)."""
     try:
-        return load_zone_layer(directory, buffer_m)
+        return load_zone_layer(directory, buffer_m, "korea")
+    except FileNotFoundError:
+        pass
+    try:
+        return load_zone_layer(directory, buffer_m, "busan")
     except FileNotFoundError:
         log.warning("zones_missing", extra={"fields": {"path": str(directory)}})
         return None
 
 
-def load_roads(path: Path) -> RoadLayer | None:
+def load_roads(path: Path) -> RoadLayer | TiledRoadLayer | None:
     try:
         return load_road_layer(path)
     except FileNotFoundError:
@@ -221,6 +315,10 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         app.state.cache = TTLCache(settings.cache_ttl_s, settings.cache_max_entries)
         app.state.failures = TTLCache(settings.negative_ttl_s, settings.cache_max_entries)
         app.state.inflight = {}
+        app.state.limiter = ClientLimiter(settings.client_max_requests, settings.client_window_s, settings.client_table_max)
+        app.state.clients = app.state.limiter
+        app.state.tile_stats = {"since": time.monotonic(), "requests": 0, "bytes": 0}
+        app.state.health = (-math.inf, False)  # (확인 시각, GraphHopper 정상)
         log.info(
             "startup",
             extra={
@@ -253,8 +351,18 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
     async def guard_and_log(request: Request, call_next):
         started = time.perf_counter()
         length = request.headers.get("content-length") or "0"
+        request.state.client = None
+        retry_after = None
+        if request.url.path.startswith("/v1/"):
+            limiter = request.app.state.limiter
+            request.state.client = limiter.client_id(request.headers.get(settings.client_ip_header))
+            if request.state.client is not None:
+                retry_after = limiter.hit(request.state.client)
         if len(request.url.query) > MAX_QUERY_CHARS or not length.isdigit() or int(length) > MAX_BODY_BYTES:
             response = error(400, "INVALID_ARGUMENT", "요청이 너무 큽니다")
+        elif retry_after is not None:
+            log.warning("client_limited", extra={"fields": {"path": request.url.path, "reason": "window"}})
+            response = rate_limited(retry_after)
         else:
             try:
                 response = await call_next(request)
@@ -263,7 +371,12 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
                 log.error("unhandled", exc_info=exc, extra={"fields": {"path": request.url.path}})
                 response = error(500, "INTERNAL", "서버 오류")
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Cache-Control"] = "no-store"
+        tiles = request.url.path == TILES_PATH
+        # 타일만 캐시를 허용한다(코스 응답은 위치가 담겨 저장하지 않게)
+        response.headers["Cache-Control"] = TILES_CACHE if tiles and response.status_code < 400 else "no-store"
+        if tiles and response.status_code < 400:
+            # 지도 한 화면이 범위 요청 수십 개라 성공한 타일 요청은 줄마다 남기지 않는다(실패만 남긴다)
+            return response
         # 쿼리스트링(위치)은 남기지 않는다
         log.info(
             "request",
@@ -278,9 +391,31 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         )
         return response
 
+    @app.api_route(TILES_PATH, methods=["GET", "HEAD"])
+    async def korea_tiles(request: Request):
+        """고정 파일 하나라 경로 조작 여지가 없다. GET은 단일 Range(TILES_MAX_RANGE_BYTES까지)만 받아 206으로 답한다.
+        Range 없는 GET(파일 전체 692MB)·여러 구간·너무 큰 구간은 416. HEAD는 그대로 받는다."""
+        path = settings.tiles_file
+        if not path.is_file():
+            return error(404, "NOT_FOUND", "지도 타일이 없습니다")
+        size = path.stat().st_size
+        if request.method == "GET":
+            span = tile_range(request.headers.get("range"), size)
+            if span is None:
+                resp = error(416, "INVALID_ARGUMENT", "지도 타일은 구간을 나눠 요청해야 합니다")
+                resp.headers["Content-Range"] = f"bytes */{size}"
+                return resp
+            count_tiles(request.app.state.tile_stats, span[1] - span[0] + 1)
+        return FileResponse(path, media_type=TILES_MEDIA_TYPE, headers={"Cache-Control": TILES_CACHE})
+
     @app.get("/healthz")
     async def healthz(request: Request) -> dict[str, str]:
-        ok = await request.app.state.client.healthy()
+        state = request.app.state
+        checked_at, ok = state.health
+        now = time.monotonic()
+        if now - checked_at >= HEALTH_CACHE_S:
+            ok = await state.client.healthy()
+            state.health = (now, ok)
         return {"status": "ok", "graphhopper": "ok" if ok else "down"}
 
     @app.get("/v1/courses")
@@ -301,7 +436,7 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         lat, lon = round(lat, ORIGIN_DECIMALS), round(lon, ORIGIN_DECIMALS)
         # count는 키에 넣지 않는다. 최대 개수(engine.MAX_COUNT)로 한 번 만들고 count만큼 잘라 준다
         key = ("courses", lat, lon, level, tuple(sorted(skills)))
-        fields_ = {"lat": lat, "lon": lon, "level": level, "count": count, "focus": len(skills)}
+        fields_ = {"lat": round(lat, LOG_DECIMALS), "lon": round(lon, LOG_DECIMALS), "level": level, "count": count, "focus": len(skills)}
 
         async def make() -> engine.Plan:
             state = request.app.state
@@ -311,7 +446,7 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
                 zones=state.zones, roads=state.roads, focus=skills, nav_deadline=nav_deadline,
             )
 
-        result = await _serve(request.app.state, key, make, fields_)
+        result = await _serve(request.app.state, key, make, fields_, request.state.client)
         if isinstance(result, JSONResponse):
             return result
         return engine.render(result, count)
@@ -334,20 +469,50 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         if gap > MAX_ROUTE_M:
             return error(400, "INVALID_ARGUMENT", "출발지와 도착지가 너무 멀어요(직선 40km 이내)")
         key = ("route", origin, destination)
-        fields_ = {"from": list(origin), "to": list(destination)}
+        fields_ = {"from": [round(x, LOG_DECIMALS) for x in origin], "to": [round(x, LOG_DECIMALS) for x in destination]}
 
         async def make() -> dict:
             state = request.app.state
             return await engine.route_skills(state.client, state.signals, origin, destination, state.zones, state.roads)
 
-        return await _serve(request.app.state, key, make, fields_)
+        return await _serve(request.app.state, key, make, fields_, request.state.client)
+
+    @app.get("/v1/goal-course")
+    async def goal_course(
+        request: Request,
+        fromLat: Annotated[float, Query(ge=33, le=39)],  # noqa: N803 (계약의 쿼리 이름)
+        fromLon: Annotated[float, Query(ge=124, le=132)],  # noqa: N803
+        toLat: Annotated[float, Query(ge=33, le=39)],  # noqa: N803
+        toLon: Annotated[float, Query(ge=124, le=132)],  # noqa: N803
+    ):
+        """목표 경로 → 4단계 편도 코스 1개(4.1 코스 형식). 인자·검증·오류·캐시는 /v1/route-skills와 같다."""
+        if not _params_ok(request, ROUTE_PARAMS):
+            return error(400, "INVALID_ARGUMENT", "모르는 인자나 중복 인자가 있습니다")
+        origin = (round(fromLat, ORIGIN_DECIMALS), round(fromLon, ORIGIN_DECIMALS))
+        destination = (round(toLat, ORIGIN_DECIMALS), round(toLon, ORIGIN_DECIMALS))
+        gap = haversine(*origin, *destination)
+        if gap < MIN_ROUTE_M:
+            return error(400, "INVALID_ARGUMENT", "출발지와 도착지가 너무 가까워요")
+        if gap > MAX_ROUTE_M:
+            return error(400, "INVALID_ARGUMENT", "출발지와 도착지가 너무 멀어요(직선 40km 이내)")
+        key = ("goal", origin, destination)
+        fields_ = {"from": [round(x, LOG_DECIMALS) for x in origin], "to": [round(x, LOG_DECIMALS) for x in destination]}
+
+        async def make() -> dict:
+            state = request.app.state
+            nav_deadline = asyncio.get_running_loop().time() + settings.nav_deadline_s
+            return await engine.goal_course(
+                state.client, state.signals, origin, destination, state.zones, state.roads, nav_deadline
+            )
+
+        return await _serve(request.app.state, key, make, fields_, request.state.client)
 
     def _params_ok(request: Request, allowed: set[str]) -> bool:
         keys = [k for k, _ in request.query_params.multi_items()]
         return not (set(keys) - allowed) and len(keys) == len(set(keys))
 
-    async def _serve(state, key: tuple, make, fields_: dict):
-        """캐시 → 같은 키 합류 → 동시 생성 상한 → 생성. 오류는 4.2 오류 형식 응답으로 바꾼다."""
+    async def _serve(state, key: tuple, make, fields_: dict, client: str | None = None):
+        """캐시 → 같은 키 합류 → 접속자당 동시 생성 1개 → 동시 생성 상한 → 생성. 오류는 4.2 오류 형식 응답으로 바꾼다."""
         cached = state.cache.get(key)
         if cached is not None:
             log.info("cache_hit", extra={"fields": {"kind": key[0], **fields_}})
@@ -355,11 +520,15 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         if state.failures.get(key) is not None:
             log.info("negative_cache_hit", extra={"fields": {"kind": key[0], **fields_}})
             return error(503, "UPSTREAM_UNAVAILABLE", "경로 엔진에 연결할 수 없습니다")
+        if key not in state.inflight and client is not None and state.limiter.active.get(client):
+            # 한 접속자가 서로 다른 좌표로 전역 생성 슬롯을 독점하지 못하게. 같은 키 합류는 새 생성이 아니라 허용
+            log.warning("client_limited", extra={"fields": {"kind": key[0], "reason": "concurrent"}})
+            return rate_limited(2)
         if key not in state.inflight and len(state.inflight) >= settings.max_inflight:
             log.warning("busy", extra={"fields": {"kind": key[0], **fields_, "inflight": len(state.inflight)}})
             return error(503, "UPSTREAM_UNAVAILABLE", "잠시 후 다시 시도해 주세요")
         try:
-            return await asyncio.shield(_once(state, key, make))
+            return await asyncio.shield(_once(state, key, make, client))
         except UpstreamUnavailable as e:
             log.warning("upstream_unavailable", extra={"fields": {"kind": key[0], **fields_, "reason": type(e).__name__}})
             state.failures.put(key, True)
@@ -374,17 +543,29 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
             return error(500, "INTERNAL", "서버 오류")
         except engine.NoCourse:
             log.info("no_course", extra={"fields": {"kind": key[0], **fields_}})
-            if key[0] == "route":
+            if key[0] in ("route", "goal"):
                 return error(404, "NO_COURSE", "두 지점 사이 경로를 찾을 수 없습니다")
             return error(404, "NO_COURSE", "이 위치에서 만들 수 있는 코스가 없습니다")
 
-    def _once(state, key: tuple, make) -> asyncio.Task:
+    def _once(state, key: tuple, make, client: str | None = None) -> asyncio.Task:
         """같은 키의 동시 요청은 생성 작업 하나를 함께 기다린다. 앱 재시도가 GraphHopper 요청을 불리지 않게."""
         task = state.inflight.get(key)
         if task is None:
             task = asyncio.create_task(_make_and_cache(state, key, make))
             state.inflight[key] = task
             task.add_done_callback(lambda _: state.inflight.pop(key, None))
+            if client is not None:
+                active = state.limiter.active
+                active[client] = active.get(client, 0) + 1
+
+                def release(_):
+                    left = active.get(client, 1) - 1
+                    if left > 0:
+                        active[client] = left
+                    else:
+                        active.pop(client, None)
+
+                task.add_done_callback(release)
         return task
 
     async def _make_and_cache(state, key: tuple, make):

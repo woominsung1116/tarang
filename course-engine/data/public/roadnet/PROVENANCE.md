@@ -120,3 +120,13 @@ OSM 쪽: Geofabrik 한국 추출본 `data/south-korea-latest.osm.pbf`(2026-10-20
 - 경로를 10m 간격으로 짚어 15m 안·진행 방향 ±30° 안의 가장 가까운 way에 붙인다(GraphHopper 경로에 way id가 없어서).
 - 1단계 조건: 관측 제한속도(`source` osm·nodelink) 50km/h 초과 구간과, 왕복 기준 4차로 이상(일방통행은 `lanes` × 2) 구간이 없어야 한다. `default_5030`은 ESTIMATED로 따로 세고 판정에 쓰지 않는다.
 - 출처 표시: 응답 `dataNotes`에 "차로 수·제한속도: 국토교통부 국가교통정보센터 표준노드링크(2026-10-14), 공공데이터포털(data.go.kr)"(포털 15025526). OSM 부분은 ODbL 표기(응답 마지막 줄)와 함께.
+
+
+## 한국 전체 도로 속성 `data/roads_korea/` (2026-11-24)
+
+- 만들기: `uv run --with osmium python scripts/build_road_layer.py --region korea`(입력 `south-korea-latest.osm.pbf`와 `data/roads_geumjeong.json`, 25초, 최대 메모리 2.1GB). git에 넣지 않는다(322MB).
+- 대상: 자동차 도로 OSM way 763,273개(motorway–residential·living_street와 _link, GraphHopper가 무시하는 service 등 제외).
+- 값: 금정구 way 1,611개는 금정구 레이어 값(표준노드링크 결합) 그대로. 나머지는 OSM `lanes`·`maxspeed` 태그(정수만), 없으면 안전속도 5030 기본값(residential·unclassified 30, primary–tertiary 계열 50, `source: default_5030`, 추정값). 단 motorway·trunk·primary와 그 _link는 `maxspeed`가 없으면 `source: class_unverified`(추정, 1단계에서 피하는 `MAJOR_ROAD`).
+- 출처 분포: default_5030 593,856 · class_unverified 73,273 · osm 66,046 · none 29,582 · nodelink 516.
+- 표준노드링크 전국 결합은 하지 않았다. 원문(`raw/extracted/MOCT_LINK.shp`)은 전국판이지만 `enrich_osm_with_nodelink.py`가 금정구 경계 안 way만 매칭한다. 전국으로 넓히려면 경계 대신 타일 단위로 매칭하도록 바꾸고 일치율(`agreement_*`)을 지역별로 다시 봐야 한다.
+- 구조: `index.json`(타일 목록·집계·출처 범위) + `tiles/{i}_{j}.json`(위도 i·경도 j번째 0.05° 칸, way는 bbox가 걸치는 모든 칸에). 서버(`roads.TiledRoadLayer`)는 경로 근처 칸만 읽는다.

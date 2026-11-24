@@ -14,18 +14,33 @@ import pytest
 from tarang_course.geo import haversine
 
 ASSETS = Path(__file__).resolve().parents[2] / "tarang-android" / "app" / "src" / "main" / "assets"
-COURSES = {c["id"]: c for c in json.loads((ASSETS / "courses" / "demo_pnu.json").read_text())["courses"]}
+COURSE_FILES = ("demo_pnu.json", "demo_goal.json")  # 1~3단계 번들, 4단계 시연 목표 번들
+COURSES = {c["id"]: c for f in COURSE_FILES for c in json.loads((ASSETS / "courses" / f).read_text())["courses"]}
+GOAL_FILE = json.loads((ASSETS / "courses" / "demo_goal.json").read_text())
+DEMO_GOAL = GOAL_FILE["demoGoal"]
 FRAME_KEYS = {"t", "lat", "lon", "heading", "speedLimitKmh", "turnSignal", "brake", "warnings", "nextTurn", "caution"}
-REPLAYS = ["demo_l1_signal_miss.json", "demo_l2_warning_brake.json"]
+GOAL_REPLAYS = ["demo_l4_goal_run1.json", "demo_l4_goal_run2.json"]
+REPLAYS = ["demo_l1_signal_miss.json", "demo_l2_warning_brake.json", *GOAL_REPLAYS]
 
 
 def load(name: str) -> dict:
     return json.loads((ASSETS / "replay" / name).read_text())
 
 
-def simulate(name: str) -> feedback_sim.Result:
+def load_expected(name: str) -> dict:
+    return json.loads((ASSETS / "replay" / name.replace(".json", ".expected.json")).read_text())
+
+
+def simulate(name: str, with_history: bool = True) -> feedback_sim.Result:
+    """앱처럼 판정한다: 4단계 코스면 목표 지점을 넣고, 기대 파일에 historyFrom이 있으면 그 로그의 기록을 지난 주행으로 넣는다
+    (DriveControllerImpl.loadMemory, build_replays.memory)."""
     data = load(name)
-    return feedback_sim.run(COURSES[data["courseId"]], data["frames"])
+    course = COURSES[data["courseId"]]
+    if course["level"] != 4:
+        return feedback_sim.run(course, data["frames"])
+    history = load_expected(name).get("historyFrom") if with_history else None
+    mistakes = feedback_sim.past_mistakes(simulate(history)) if history else []
+    return feedback_sim.run(course, data["frames"], hard_spots=DEMO_GOAL["hardSpots"], last_mistakes=mistakes)
 
 
 def tick_speeds(frames: list[dict]) -> list[float]:
@@ -79,14 +94,16 @@ def test_city_speeds_and_stops(name):
     assert max(v) < 70  # 앱은 180km/h 넘는 이동을 GPS 튐으로 버린다
     assert any(0 < x < 18 for x in v)  # 회전 전 감속
     stops = sum(1 for a, b in zip(v, v[1:]) if a > 0.5 and b < 0.5)
-    assert stops >= 3  # 중간 정지 2회 + 도착
+    # 1·2단계: 중간 정지 2회 + 도착. 4단계: 깜빡이 놓칠 회전 앞 신호 대기 + 도착(발표 시연 3분 안팎에 맞췄다)
+    assert stops >= (2 if name in GOAL_REPLAYS else 3)
 
 
 @pytest.mark.parametrize("name", REPLAYS)
 def test_nothing_spoken_back_to_back(name):
-    """한 문장씩 들리도록 발화가 20초 간격 제한에 걸려 밀리지 않고 떨어져 있다."""
-    times = [t for t, _ in simulate(name).spoken]
-    assert all(b - a >= 20_000 for a, b in zip(times, times[1:]))
+    """한 문장씩 들리도록 발화가 20초 간격 제한에 걸려 밀리지 않고 떨어져 있다.
+    깜빡이 안내만 예외다: 회전 단위라 최소 간격을 건너뛴다(ARCHITECTURE.md 5장). 그 뒤 문장은 다시 20초를 지킨다."""
+    spoken = simulate(name).spoken
+    assert all(b[0] - a[0] >= 20_000 or b[1] == "TURN_SIGNAL_MISSING" for a, b in zip(spoken, spoken[1:]))
 
 
 def judged_turns(course: dict) -> int:
@@ -139,9 +156,11 @@ def test_warning_brake_replay_in_app():
     assert events["SPEEDING"] == 0 and events["OFF_COURSE"] == 0
 
 
-def test_tire_warning_appears_mid_drive_and_stays():
+def test_engine_warning_appears_mid_drive_and_stays():
+    """2단계 시연 경고는 실차가 실제로 주는 동력 저하 경고(앱 ENGINE)다. 타이어 공기압은 실차에서 받을 수 없다(PRIVATE 권한)."""
     frames = load("demo_l2_warning_brake.json")["frames"]
-    on = [k for k, f in enumerate(frames) if f["warnings"] == ["TIRE_PRESSURE"]]
+    assert {w for f in frames for w in f["warnings"]} == {"ENGINE"}
+    on = [k for k, f in enumerate(frames) if f["warnings"] == ["ENGINE"]]
     assert frames[0]["warnings"] == []  # 첫 프레임 경고는 기준선이라 알리지 않는다
     assert 0.2 * len(frames) < on[0] < 0.8 * len(frames)
     assert on == list(range(on[0], len(frames)))
@@ -243,6 +262,97 @@ def test_simulator_school_zone_uses_posted_limit():
     assert drive(35, 40) == 0
 
 
+def turn_frames(turns_m: list[float], kmh: float = 40.0, zone_from_m: float | None = None, until_m: float | None = None,
+                flicker=None) -> list[dict]:
+    """북쪽으로 kmh로 달리며 turns_m 지점마다 우회전한다(방향지시등 꺼짐). 회전을 지나면 다음 회전이 TBT에 뜬다.
+    zone_from_m부터는 보호구역 안(제한 30). flicker(remain)가 있으면 첫 회전 43m 안 첫 틱(첫 안내 뒤, 40m 판정 전)의 TBT를 그 값으로 바꾼다."""
+    frames, lat, t, traveled, flickered = [], 35.0, 0, 0.0, False
+    while traveled < (until_m if until_m is not None else turns_m[-1] + 40):
+        nxt = next((m for m in turns_m if m - traveled > -5), None)
+        turn = {"type": "RIGHT", "distanceM": max(nxt - traveled, 0.0)} if nxt is not None else {"type": "STRAIGHT", "distanceM": 500.0}
+        if flicker and not flickered and nxt is not None and nxt - traveled < 43:
+            turn, flickered = flicker(nxt - traveled), True
+        zone = zone_from_m is not None and traveled >= zone_from_m
+        frames.append(
+            {"t": t, "lat": lat, "lon": 129.0, "speedLimitKmh": 30 if zone_from_m is not None else 50, "turnSignal": "OFF",
+             "brake": False, "warnings": [], "nextTurn": turn, "caution": [{"type": "SCHOOL_ZONE", "remainM": 0}] if zone else []}
+        )
+        step = kmh / 3.6 * 0.5
+        lat += step / 111_195
+        traveled += step
+        t += 500
+    return frames
+
+
+def test_simulator_nags_right_after_a_skill_preview():
+    """150m 예고 뒤 50m에서 신호 OFF: 20초 최소 간격에 막히지 않고 그 회전 안내가 나온다(앱 FeedbackArbiter)."""
+    course = {
+        "maneuvers": [{"index": 0, "skill": "LEFT_TURN_SIGNALIZED", "lat": 35.0 + 400 / 111_195, "lon": 129.0, "distanceFromStartM": 400.0}],
+        "path": [[35.0, 129.0], [35.01, 129.0]],
+    }
+    r = feedback_sim.run(course, turn_frames([400.0]))
+    assert r.spoken_types() == ["SKILL_PREVIEW", "TURN_SIGNAL_MISSING"]
+    (preview_t, _), (nag_t, _) = r.spoken
+    assert nag_t - preview_t < feedback_sim.MIN_GAP_MS
+
+
+def test_simulator_nags_each_of_two_turns_in_a_row():
+    """150m 간격 두 회전: 같은 타입 쿨다운에 막히지 않고 회전마다 한 번씩."""
+    course = {"maneuvers": [], "path": [[35.0, 129.0], [35.01, 129.0]]}
+    r = feedback_sim.run(course, turn_frames([200.0, 350.0]))
+    assert r.spoken_types() == ["TURN_SIGNAL_MISSING", "TURN_SIGNAL_MISSING"]
+    assert r.event_types().count("TURN_SIGNAL_MISSED") == 2
+
+
+def test_simulator_school_zone_speeding_is_not_starved_by_nags():
+    """150m마다 회전 + 100m부터 보호구역: 이어지는 깜빡이 안내가 보호구역 과속(우선순위 2)의 간격을 계속 다시 열면 안 된다."""
+    course = {"maneuvers": [], "path": [[35.0, 129.0], [35.02, 129.0]]}
+    turns = [k * 150.0 for k in range(1, 7)]
+    r = feedback_sim.run(course, turn_frames(turns, zone_from_m=100.0, until_m=800.0))
+    assert r.event_types().count("SCHOOL_ZONE_SPEEDING") == 1
+    assert r.spoken_types().count("SCHOOL_ZONE_SPEED") == 1
+    assert "TURN_SIGNAL_MISSING" in r.spoken_types()
+
+
+def test_simulator_nags_cannot_use_up_the_per_drive_cap():
+    """150m 간격 회전 12개 뒤 보호구역 과속: 깜빡이 안내는 따로 상한까지만, 과속 안내 몫이 남는다."""
+    course = {"maneuvers": [], "path": [[35.0, 129.0], [35.03, 129.0]]}
+    turns = [k * 150.0 for k in range(1, 13)]
+    r = feedback_sim.run(course, turn_frames(turns, zone_from_m=turns[-1] + 60, until_m=turns[-1] + 200))
+    assert r.event_types().count("TURN_SIGNAL_MISSED") == 12
+    assert r.spoken_types().count("TURN_SIGNAL_MISSING") == feedback_sim.MAX_NAGS
+    assert r.spoken_types().count("SCHOOL_ZONE_SPEED") == 1
+
+
+@pytest.mark.parametrize(
+    "flicker",
+    [lambda remain: {"type": "STRAIGHT", "distanceM": remain}, lambda remain: {"type": "RIGHT", "distanceM": remain + 40}],
+    ids=["kind", "jump"],
+)
+def test_simulator_flickering_tbt_does_not_nag_twice(flicker):
+    """50m 안에서 TBT 종류가 흔들리거나 거리가 25m 넘게 튀어 회전 id가 새로 생겨도 같은 회전을 두 번 안내하지 않는다."""
+    course = {"maneuvers": [], "path": [[35.0, 129.0], [35.01, 129.0]]}
+    r = feedback_sim.run(course, turn_frames([200.0], flicker=flicker))
+    assert r.spoken_types() == ["TURN_SIGNAL_MISSING"]
+
+
+@pytest.mark.parametrize("kmh", [40, 50, 60, 80])
+@pytest.mark.parametrize("spacing", [70, 90, 110, 130, 150])
+def test_simulator_back_to_back_turns_each_get_a_timely_nag(kmh, spacing):
+    """정상 연속 회전(방향지시등 꺼짐): 두 번째 회전 안내도 말할 수 있게 된 첫 틱 근처에서 나온다.
+    간격 50m는 뺀다: 앞 회전을 지나 TBT가 +5m에서 바뀌고 20m 침묵이 끝나면 다음 회전까지 25m 이하라 안내할 자리가
+    5m 이하(0.5초 틱으로 0~1번)뿐이고 40m 기록 판정도 이미 지난 뒤다."""
+    course = {"maneuvers": [], "path": [[35.0, 129.0], [35.05, 129.0]]}
+    turns = [200.0, 200.0 + spacing]
+    frames = turn_frames(turns, kmh=kmh)
+    r = feedback_sim.run(course, frames)
+    nags = [t for t, c in r.spoken if c == "TURN_SIGNAL_MISSING"]
+    assert len(nags) == 2
+    second = next(f for f in frames if f["t"] == nags[1])["nextTurn"]["distanceM"]
+    step = kmh / 3.6 * 0.5
+    assert second >= min(50.0, spacing - 25) - 2 * step
+
+
 @pytest.mark.parametrize("name", REPLAYS)
 def test_expected_file_matches_replay_and_bundle(name):
     """앱 리플레이 테스트가 읽는 기대 결과가 지금 리플레이·번들 코스와 맞는다(코스를 다시 만들고 리플레이를 안 만든 경우를 잡는다)."""
@@ -264,3 +374,50 @@ def test_drive_that_never_reaches_the_course_is_not_off_course():
     far = [dict(f, lon=f["lon"] + 1.0) for f in data["frames"]]
     r = feedback_sim.run(COURSES[data["courseId"]], far)
     assert Counter(r.event_types())["OFF_COURSE"] == 0
+
+
+# --- 4단계 시연(내 길) ---
+
+
+def test_goal_bundle_matches_the_app_contract():
+    """ARCHITECTURE.md 4.1 demo_goal.json: 4단계 코스 1개 + demoGoal. 저장소는 출발·도착이 200m 안이면 번들을 쓴다."""
+    from tarang_course.engine import path_hash
+
+    (course,) = GOAL_FILE["courses"]
+    assert course["level"] == 4
+    o = GOAL_FILE["origin"]
+    d = course["destination"]
+    # id는 반올림한 출발·도착과 경로 해시뿐이라 레이어(신호·보호구역·도로)가 바뀌어도 같은 경로면 같다
+    assert course["id"] == f"L4-G-{o['lat']:.3f}-{o['lon']:.3f}-{d['lat']:.3f}-{d['lon']:.3f}-{path_hash(course['path'])}"
+    assert 1 <= len(DEMO_GOAL["name"]) <= 40 and len(DEMO_GOAL["hardSpots"]) <= 10
+    assert haversine(DEMO_GOAL["destination"]["lat"], DEMO_GOAL["destination"]["lon"], d["lat"], d["lon"]) <= 200
+    path = course["path"]
+    for spot in DEMO_GOAL["hardSpots"]:
+        assert 1 <= len(spot["label"]) <= 30
+        assert min(segment_distance(spot["lat"], spot["lon"], a, b) for a, b in zip(path, path[1:])) <= 40
+
+
+def test_goal_run1_misses_one_signal_and_run2_previews_that_spot():
+    run1, run2 = (simulate(n) for n in GOAL_REPLAYS)
+    e1, e2 = Counter(run1.event_types()), Counter(run2.event_types())
+    assert e1["TURN_SIGNAL_MISSED"] == 1 and e2["TURN_SIGNAL_MISSED"] == 0
+    assert e2["TURN_SIGNAL_OK"] == e1["TURN_SIGNAL_OK"] + 1  # 복기 "지난번과 비교"에서 방향지시등이 나아진다
+    assert [s.kind for _, s in run1.spot_previews] == ["USER_MARKED", "USER_MARKED"]
+    assert [s.kind for _, s in run2.spot_previews] == ["USER_MARKED", "PAST_SIGNAL_MISS", "USER_MARKED"]
+    assert [s.label for _, s in run1.spot_previews] == [s["label"] for s in DEMO_GOAL["hardSpots"]]
+    # 지난번 놓친 회전은 1회차에서 깜빡이 안내를 한 그 좌회전이다
+    (missed,) = feedback_sim.past_mistakes(run1)
+    assert run2.spot_previews[1][1].maneuver["index"] == missed["maneuverIndex"]
+    assert run2.spot_previews[1][1].maneuver["skill"].startswith("LEFT_TURN")
+
+
+def test_goal_run2_without_the_first_drive_has_no_past_mistake_preview():
+    """발표 순서 주의: 2회차를 먼저 재생하면(지난 주행 없음) 찍은 지점 예고만 나온다."""
+    r = simulate("demo_l4_goal_run2.json", with_history=False)
+    assert [s.kind for _, s in r.spot_previews] == ["USER_MARKED", "USER_MARKED"]
+
+
+@pytest.mark.parametrize("name", GOAL_REPLAYS)
+def test_goal_replays_fit_a_short_presentation(name):
+    frames = load(name)["frames"]
+    assert frames[-1]["t"] <= 190_000  # 발표 시연 3분 안팎

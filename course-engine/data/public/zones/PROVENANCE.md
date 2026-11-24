@@ -56,3 +56,10 @@
 - 요청마다 출발지에서 목표 거리 0.75배 안의 구역만 모아 종류별로 합치고 10m로 단순화해 custom model `areas`(`school_zones`, `elderly_zones`, `accident_hotspots`)로 보낸다. 단계별 배수는 엔진 README 3장.
 - 경로가 어린이보호구역 원에 들어가는 지점을 코스의 `SCHOOL_ZONE` 지점으로 표시한다(`confidence: "ESTIMATED"`). 제한속도는 30 가정값이다.
 - 출처 표시: 응답 `dataNotes`에 "보호구역·사고다발지역: 공공데이터포털(data.go.kr) 전국어린이보호구역·노인장애인보호구역·교통사고다발지역 표준데이터".
+
+
+## 한국 전체 `korea_*.geojson` (2026-11-24)
+
+- 같은 원문(`raw/*/20261022`, 전국 표준데이터 3종)을 `scripts/collect_zones.py build --region korea`로 가공한다. 부산 파일과 규칙이 같고 주소(시·도 이름) 필터만 없다. 좌표가 한국 범위(경도 124–132, 위도 33–39) 밖인 행은 버린다(이번 원문에서는 0행).
+- 결과: 어린이보호구역 14,611곳(지정 해제 1·중복 28행 제외), 노인·장애인보호구역 4,179곳(중복 5행 제외), 사고다발지역 12,780곳(서버는 2020년 이후 3,406곳만 쓴다). 크기 20MB / 5.7MB / 29MB라 git에 넣지 않는다. 집계는 `build_report_korea.json`.
+- 금정구 GraphHopper areas 파일(`graphhopper_areas_geumjeong.json`)은 부산 빌드에서만 만든다. 서버는 요청마다 출발지 근처 구역만 모아 custom_model을 만든다(`zones.ZoneLayer`, 위경도 사각형으로 먼저 거른다). 강남역 1–3단계 본문 13–44KB, 만드는 데 3–9ms.

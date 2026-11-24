@@ -3,6 +3,7 @@
 data/*
 !data/signals_busan.json
 !data/signals_busan_merged.json
+!data/signals_korea.json
 !data/roads_geumjeong.json
 !data/MANIFEST.json
 !data/public/

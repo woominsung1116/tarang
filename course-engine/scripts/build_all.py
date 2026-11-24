@@ -31,10 +31,15 @@ COLLECT = [
      "python", "-I", "scripts/collect_signals.py", "all"],
 ]
 BUILD = [
-    ["uv", "run", "--python", "3.12", "scripts/collect_zones.py", "build"],
-    ["uv", "run", "--no-project", "--with", "osmium", "python", "generate_course.py", "signals", str(PBF)],
-    ["uv", "run", "--with", "osmium", "python", "scripts/build_signal_layer.py"],
-    ["uv", "run", "--with", "osmium", "python", "scripts/build_road_layer.py"],
+    # 부산(번들·시연 기준, 지금까지와 같은 출력)
+    ["uv", "run", "--python", "3.12", "scripts/collect_zones.py", "build", "--region", "busan"],
+    ["uv", "run", "--no-project", "--with", "osmium", "python", "generate_course.py", "signals", str(PBF), "--region", "busan"],
+    ["uv", "run", "--with", "osmium", "python", "scripts/build_signal_layer.py", "--region", "busan"],
+    ["uv", "run", "--with", "osmium", "python", "scripts/build_road_layer.py", "--region", "geumjeong"],
+    # 한국 전체(서버 기본값). 부산 레이어를 입력으로 쓰므로 그다음에
+    ["uv", "run", "--python", "3.12", "scripts/collect_zones.py", "build", "--region", "korea"],
+    ["uv", "run", "--with", "osmium", "python", "scripts/build_signal_layer.py", "--region", "korea"],
+    ["uv", "run", "--with", "osmium", "python", "scripts/build_road_layer.py", "--region", "korea"],
     ["uv", "run", "python", "scripts/build_demo_courses.py"],
     ["uv", "run", "python", "scripts/build_replays.py"],
     ["uv", "run", "python", "scripts/check_waypoints.py"],
@@ -49,7 +54,15 @@ DERIVED = [
     "data/public/zones/busan_school_zones.geojson",
     "data/public/zones/busan_elderly_zones.geojson",
     "data/public/zones/busan_accident_hotspots.geojson",
+    # 한국 전체: 크기 때문에 git에 넣지 않는다(.gitignore). 위 명령으로 다시 만든다
+    "data/signals_korea.json",
+    "data/public/zones/korea_school_zones.geojson",
+    "data/public/zones/korea_elderly_zones.geojson",
+    "data/public/zones/korea_accident_hotspots.geojson",
+    "data/roads_korea/index.json",
 ]
+# 폴더 파생물: 파일 이름순 (이름, sha256)을 이어 붙인 해시
+DERIVED_DIRS = ["data/roads_korea/tiles"]
 
 
 def sha256(path: Path) -> str:
@@ -75,6 +88,14 @@ def gh_image() -> str | None:
     except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout.strip() or None
+
+
+def dir_digest(path: Path) -> dict:
+    files = sorted(p for p in path.iterdir() if p.is_file())
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f"{f.name}:{sha256(f)}\n".encode())
+    return {"files": len(files), "bytes": sum(f.stat().st_size for f in files), "sha256": h.hexdigest()}
 
 
 def gh_road_data_timestamp() -> str | None:
@@ -105,6 +126,7 @@ def write_manifest() -> None:
             for rel in DERIVED
             if (ROOT / rel).exists()
         },
+        "derivedDirs": {rel: dir_digest(ROOT / rel) for rel in DERIVED_DIRS if (ROOT / rel).is_dir()},
         "rebuild": "uv run python scripts/build_all.py [--collect]",
     }
     MANIFEST.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n")

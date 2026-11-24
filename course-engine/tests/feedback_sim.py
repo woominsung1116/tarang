@@ -9,6 +9,7 @@ TurnSignalJudge, rules/*, FeedbackArbiter, FeedbackEngine)을 그대로 옮긴 �
 import math
 from collections import deque
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from tarang_course.geo import haversine
 
@@ -17,6 +18,9 @@ MIN_GAP_MS = 20_000
 MAX_MESSAGES = 12
 SAME_TYPE_COOLDOWN_MS = 60_000
 SILENT_NEAR_TURN_M = 20.0
+MAX_NAGS = 6  # 깜빡이 안내 상한(나머지는 높은 우선순위 몫)
+AFTER_NAG_BREATH_MS = 3_000  # 깜빡이 안내 바로 뒤 쉬는 시간
+RENAG_MS = 8_000  # 안내한 회전을 아직 못 지났는데 새 회전 id가 생긴 경우(TBT 흔들림) 다시 말하지 않는 최대 시간
 NAG_M = 50.0
 JUDGE_M = 40.0  # 법 30m(교차로 가장자리) + 교차로 반폭 10m
 MIN_SPACING_M = 40.0  # 앞 회전과 이보다 붙은 회전은 판정하지 않는다
@@ -29,6 +33,11 @@ SPEED_SUSTAIN_MS = 5_000
 HYSTERESIS_KMH = 3.0
 PREVIEW_MAX_M = 150.0
 PREVIEW_MIN_M = 50.0
+KNOWN_SPOT_MAX_M = 150.0  # 내 길 지점 예고 창(연습 기술 예고와 같은 값)
+KNOWN_SPOT_MIN_M = 50.0
+KNOWN_SPOT_MERGE_M = 30.0  # 선을 따라 이 안의 지점은 하나로 합친다
+KNOWN_SPOT_ON_PATH_M = 40.0  # 코스 선에서 이보다 먼 지점은 이 코스의 지점이 아니다
+MAX_KNOWN_SPOTS = 6  # 지점 예고 전용 상한(같은 타입 쿨다운 대신)
 MANEUVER_REACHED_M = 25.0
 MANEUVER_MATCH_M = 80.0
 HARD_SPLIT_KMH = 30.0
@@ -60,11 +69,15 @@ PRIORITY = {
     "SCHOOL_ZONE_SPEED": 2,
     "SPEED_LIMIT_SUSTAINED": 3,
     "TURN_SIGNAL_MISSING": 4,
+    "KNOWN_SPOT_PREVIEW": 5,  # SKILL_PREVIEW와 같은 우선순위, 후보는 그보다 먼저 낸다
     "SKILL_PREVIEW": 5,
     "HARD_BRAKE_REPEAT": 6,
 }
 # FeedbackType.defaultEnabled. 보호구역 진입 예고는 차량 내비가 이미 안내해 기본으로 끈다(설정에서 켤 수 있다).
 DEFAULT_ENABLED = frozenset(PRIORITY) - {"SCHOOL_ZONE_AHEAD"}
+NAG = "TURN_SIGNAL_MISSING"
+# 같은 타입 쿨다운 대신 쓰는 타입 전용 상한(규칙이 회전당·지점당 한 번만 낸다)
+TYPE_CAP = {"TURN_SIGNAL_MISSING": MAX_NAGS, "KNOWN_SPOT_PREVIEW": MAX_KNOWN_SPOTS}
 MANEUVER_KINDS = {"LEFT", "RIGHT", "UTURN", "ROUNDABOUT"}
 
 
@@ -148,6 +161,7 @@ class TurnTracker:
         self.next_id = 0
         self.passed_at = None
         self.passed_ms = None
+        self.last_passed_id = -1  # 마지막으로 지난 회전 id(TurnTracker.lastPassedId)
         self.near = False
 
     def update(self, nt, pos, now):
@@ -161,6 +175,7 @@ class TurnTracker:
             nxt = Turn(prev.id, prev.kind, nt["distanceM"], max(prev.max_seen, nt["distanceM"]))
         if prev and prev.kind in MANEUVER_KINDS and (nxt is None or prev.id != nxt.id) and prev.distance <= JUDGE_M:
             self.passed_at, self.passed_ms = pos, now
+            self.last_passed_id = prev.id
         self.current = nxt
         approaching = nxt is not None and nxt.kind in MANEUVER_KINDS and nxt.distance <= SILENT_NEAR_TURN_M
         if self.passed_at is not None:
@@ -322,21 +337,203 @@ def practice_skills(maneuvers) -> set[str]:
     return skills - {"RIGHT_TURN"} if any(s != "RIGHT_TURN" for s in skills) else skills
 
 
+class Arbiter:
+    """FeedbackArbiter. 판단 순서는 allowed 한 곳이고 Kotlin isAllowed와 같다(ARCHITECTURE.md 5장).
+    speaking: 스피커가 말하는 중인가(FeedbackSpeaker.isSpeaking). 리플레이 판정에는 스피커가 없어 늘 False다."""
+
+    def __init__(self):
+        self.last_spoken = None
+        self.last_non_nag = None
+        self.last_nag = None
+        self.last_by_type: dict[str, int] = {}
+        self.count_by_type: dict[str, int] = {}
+        self.spoken_count = 0  # 새 경고(우선순위 1)도 센다
+
+    def allowed(self, c: str, now: int, speaking: bool = False) -> bool:
+        if PRIORITY[c] == 1:
+            return True
+        if speaking:
+            return False
+        if self.spoken_count >= MAX_MESSAGES:
+            return False
+        cap = TYPE_CAP.get(c)
+        if cap is not None and self.count_by_type.get(c, 0) >= cap:
+            return False
+        if c == NAG:  # 회전 단위: 최소 간격·숨 고르기·쿨다운이 없다
+            return True
+        if _since(self.last_nag, now) < AFTER_NAG_BREATH_MS:
+            return False
+        # 깜빡이보다 높은 우선순위는 깜빡이 안내를 뺀 마지막 발화 기준으로 간격을 잰다
+        ref = self.last_non_nag if PRIORITY[c] < PRIORITY[NAG] else self.last_spoken
+        if _since(ref, now) < MIN_GAP_MS:
+            return False
+        # 전용 상한이 있는 타입은 규칙이 한 번씩만 내므로 같은 타입 쿨다운이 없다
+        return cap is not None or _since(self.last_by_type.get(c), now) >= SAME_TYPE_COOLDOWN_MS
+
+    def select(self, cands: list[str], now: int, near: bool, speaking: bool = False):
+        """같은 우선순위에서는 cands 앞쪽(규칙 순서)이 이긴다."""
+        if near:
+            return None
+        chosen = None
+        for c in cands:
+            if (chosen is None or PRIORITY[c] < PRIORITY[chosen]) and self.allowed(c, now, speaking):
+                chosen = c
+        if chosen is None:
+            return None
+        self.last_spoken = now
+        if chosen == NAG:
+            self.last_nag = now
+        else:
+            self.last_non_nag = now
+        self.last_by_type[chosen] = now
+        self.count_by_type[chosen] = self.count_by_type.get(chosen, 0) + 1
+        self.spoken_count += 1
+        return chosen
+
+
+def _since(at, now) -> float:
+    return math.inf if at is None else now - at
+
+
+# KnownSpotKind: 앞이 우선(같은 곳에 겹치면 앞 종류 하나만 남긴다)
+SPOT_KINDS = ["USER_MARKED", "PAST_SIGNAL_MISS", "PAST_MISTAKE", "PAST_HARD_BRAKE", "PAST_TENSE"]
+MISTAKE_TO_SPOT = {"SIGNAL_MISSED": "PAST_SIGNAL_MISS", "FELT_MISTAKE": "PAST_MISTAKE", "HARD_BRAKE": "PAST_HARD_BRAKE", "FELT_TENSE": "PAST_TENSE"}
+
+
+@dataclass
+class KnownSpot:
+    id: int
+    along: float
+    kind: str
+    label: str | None
+    maneuver: dict | None
+
+
+def build_known_spots(course: dict, path: CoursePath, hard_spots, last_mistakes):
+    """KnownSpots.build. hard_spots: [{"lat","lon","label"}], last_mistakes: past_mistakes() 결과와 같은 모양
+    [{"kind","position": (lat, lon) | None, "maneuverIndex": int | None}]. (지점 목록, 가져간 회전 번호 집합)."""
+    if not path.usable or (not hard_spots and not last_mistakes):
+        return [], set()
+    trusted = [m for m in course["maneuvers"] if ManeuverTracker._on_path(path, m)]
+    trusted_ids = {id(m) for m in trusted}
+    by_index = {m["index"]: m for m in course["maneuvers"]}
+
+    def along_of(pos):
+        proj = path.project(pos)
+        return proj[1] if proj is not None and proj[0] <= KNOWN_SPOT_ON_PATH_M else None
+
+    raws = []
+    for h in hard_spots:
+        a = along_of((h["lat"], h["lon"]))
+        if a is not None:
+            raws.append((a, "USER_MARKED", h.get("label"), None))
+    for pm in last_mistakes:
+        idx = pm.get("maneuverIndex")
+        m = by_index.get(idx) if idx is not None else None
+        pos = pm.get("position")
+        if m is not None and id(m) in trusted_ids:
+            a = m["distanceFromStartM"]
+        elif pos is not None:
+            a = along_of(tuple(pos))
+        elif m is not None:
+            a = along_of((m["lat"], m["lon"]))
+        else:
+            a = None
+        if a is not None:
+            raws.append((a, MISTAKE_TO_SPOT[pm["kind"]], None, m))
+    raws.sort(key=lambda r: r[0])
+
+    spots, claimed, i = [], set(), 0
+    while i < len(raws):
+        anchor = raws[i][0]
+        j = i
+        while j < len(raws) and raws[j][0] - anchor <= KNOWN_SPOT_MERGE_M:
+            j += 1
+        group = raws[i:j]
+        kept = min(group, key=lambda r: (SPOT_KINDS.index(r[1]), r[0]))
+        maneuver = kept[3] or next((r[3] for r in group if r[3] is not None), None)
+        if maneuver is None:
+            near = [m for m in trusted if abs(m["distanceFromStartM"] - kept[0]) <= KNOWN_SPOT_MERGE_M]
+            maneuver = min(near, key=lambda m: abs(m["distanceFromStartM"] - kept[0])) if near else None
+        claimed |= {r[3]["index"] for r in group if r[3] is not None}
+        if maneuver is not None:
+            claimed.add(maneuver["index"])
+        spots.append(KnownSpot(len(spots), kept[0], kept[1], kept[2], maneuver))
+        i = j
+    return spots, claimed
+
+
+class KnownSpotTracker:
+    """창 끝(KNOWN_SPOT_MIN_M)보다 가까워진 지점은 넘긴다(창을 놓친 지점은 포기). 진행 거리가 없으면 None."""
+
+    def __init__(self, spots):
+        self.spots = spots
+        self.cursor = 0
+
+    def update(self, progress):
+        if progress is None:
+            return None
+        while self.cursor < len(self.spots) and self.spots[self.cursor].along - progress < KNOWN_SPOT_MIN_M:
+            self.cursor += 1
+        if self.cursor >= len(self.spots):
+            return None
+        spot = self.spots[self.cursor]
+        return spot, spot.along - progress
+
+
+class Event(NamedTuple):
+    t: int
+    type: str
+    position: tuple | None  # (lat, lon)
+    maneuver_index: int | None  # ManeuverTracker.nearestIndex: 가장 가까운 회전 지점이 80m 안일 때만
+
+
 @dataclass
 class Result:
     spoken: list = field(default_factory=list)  # (t ms, type)
-    events: list = field(default_factory=list)  # (t ms, DriveEventType)
+    events: list = field(default_factory=list)  # Event
+    spot_previews: list = field(default_factory=list)  # (t ms, KnownSpot)
 
     def spoken_types(self) -> list[str]:
         return [t for _, t in self.spoken]
 
     def event_types(self) -> list[str]:
-        return [t for _, t in self.events]
+        return [e.type for e in self.events]
 
 
-def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENABLED) -> Result:
+def past_mistakes(result: Result, feelings=()) -> list[dict]:
+    """PastMistake.from(event)·from(feeling)과 같은 규칙. 다음 run(last_mistakes=...)에 그대로 넣는다.
+    기록: TURN_SIGNAL_MISSED → SIGNAL_MISSED, HARD_BRAKE → HARD_BRAKE, 그 밖은 대상 아님. 위치도 0 이상 번호도 없으면 버린다.
+    feelings: [(maneuverIndex, "MISTAKE" | "TENSE" | "OK")]. OK와 음수 번호는 버린다."""
+    out = []
+    for e in result.events:
+        kind = {"TURN_SIGNAL_MISSED": "SIGNAL_MISSED", "HARD_BRAKE": "HARD_BRAKE"}.get(e.type)
+        if kind is None:
+            continue
+        index = e.maneuver_index if e.maneuver_index is not None and e.maneuver_index >= 0 else None
+        if e.position is None and index is None:
+            continue
+        out.append({"kind": kind, "position": e.position, "maneuverIndex": index})
+    for index, feeling in feelings:
+        kind = {"MISTAKE": "FELT_MISTAKE", "TENSE": "FELT_TENSE"}.get(feeling)
+        if kind is None or index < 0:
+            continue
+        out.append({"kind": kind, "position": None, "maneuverIndex": index})
+    return out
+
+
+def nearest_index(maneuvers, pos):
+    """ManeuverTracker.nearestIndex."""
+    if not maneuvers:
+        return None
+    m = min(sorted(maneuvers, key=lambda m: m["index"]), key=lambda m: dist(pos, (m["lat"], m["lon"])))
+    return m["index"] if dist(pos, (m["lat"], m["lon"])) <= MANEUVER_MATCH_M else None
+
+
+def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENABLED, hard_spots=(), last_mistakes=()) -> Result:
     """enabled: 설정에서 켠 피드백 타입(기본값 = 앱 기본 설정). NEW_WARNING은 끌 수 없다.
-    꺼진 타입도 규칙 판정·기록(이벤트)은 그대로 하고 말할 후보에서만 뺀다(앱 FeedbackEngine과 같다)."""
+    꺼진 타입도 규칙 판정·기록(이벤트)은 그대로 하고 말할 후보에서만 뺀다(앱 FeedbackEngine과 같다).
+    hard_spots·last_mistakes: CourseMemory(앱은 4단계 코스에서만 채운다, DriveControllerImpl). build_known_spots 참고."""
     enabled = enabled | {"NEW_WARNING"}
     res = Result()
     speed_est = SpeedEstimator()
@@ -345,6 +542,9 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     progress = PathProgress(path)
     mtrack = ManeuverTracker(course["maneuvers"], path)
     practice = practice_skills(course["maneuvers"])
+    spots, claimed = build_known_spots(course, path, list(hard_spots), list(last_mistakes))
+    spot_track = KnownSpotTracker(spots)
+    arb = Arbiter()
 
     # 규칙 상태
     prev_warn = None
@@ -357,6 +557,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     judged_id = -1
     nagged_id = -1
     previewed: set[int] = set()
+    announced_spots: set[int] = set()
     brake_hist: deque = deque()
     brake_count = 0
     last_hard = None
@@ -366,12 +567,13 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     off_course = False
     joined = False
 
-    last_spoken = None
-    last_by_type: dict[str, int] = {}
-
     for f in frames:
         now = f["t"]
         pos = (f["lat"], f["lon"])
+
+        def emit(kind, now=now, pos=pos):
+            res.events.append(Event(now, kind, pos, nearest_index(course["maneuvers"], pos)))
+
         speed_est.update(pos, now)
         speed = speed_est.current(now)
         quick = speed_est.current_short(now)
@@ -387,17 +589,20 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
             far_since = now if far_since is None else far_since
             if not off_course and now - far_since >= OFF_COURSE_SUSTAIN_MS:
                 off_course = True
-                res.events.append((now, "OFF_COURSE"))
+                emit("OFF_COURSE")
 
         ahead_m, inside, caution_present = school_zone(f["caution"])
-        nm = mtrack.update(pos, progress.update(pos), lambda m: m["skill"] in practice)
+        progress_m = progress.update(pos)
+        # 내 길 지점이 가져간 회전은 연습 기술 예고에서 뺀다
+        nm = mtrack.update(pos, progress_m, lambda m: m["skill"] in practice and m["index"] not in claimed)
+        next_spot = spot_track.update(progress_m)
 
         cands: list[str] = []
         # NEW_WARNING
         active = set(f["warnings"])
         if prev_warn is not None:
             for w in sorted(active - prev_warn):
-                res.events.append((now, "NEW_WARNING"))
+                emit("NEW_WARNING")
                 pending_warn.append(w)
         prev_warn = active
         pending_warn = [w for w in pending_warn if w in active]
@@ -415,14 +620,14 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
         else:
             posted = f["speedLimitKmh"] if f["speedLimitKmh"] and f["speedLimitKmh"] > 0 else None
             if school_over.update(speed, posted or SCHOOL_FALLBACK_KMH, now):
-                res.events.append((now, "SCHOOL_ZONE_SPEEDING"))
+                emit("SCHOOL_ZONE_SPEEDING")
             if school_over.in_episode and not school_spoken:
                 cands.append("SCHOOL_ZONE_SPEED")
         # SPEED_LIMIT_SUSTAINED
         limit = f["speedLimitKmh"] if f["speedLimitKmh"] and f["speedLimitKmh"] > 0 else None
         if speed_over.update(speed, limit + OVER_LIMIT_KMH if limit else None, now):
             speed_spoken = False
-            res.events.append((now, "SPEEDING"))
+            emit("SPEEDING")
         if speed_over.in_episode and not speed_spoken:
             cands.append("SPEED_LIMIT_SUSTAINED")
         # TURN_SIGNAL_MISSING + 기록 판정(TurnSignalJudge)
@@ -433,9 +638,16 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
                 judged_id = turn.id
             elif exp and turn.id != judged_id and turn.distance <= JUDGE_M and turn.max_seen >= MIN_SPACING_M:
                 judged_id = turn.id
-                res.events.append((now, "TURN_SIGNAL_OK" if signal == exp else "TURN_SIGNAL_MISSED"))
-            if exp and turn.id != nagged_id and signal != exp and turn.distance <= NAG_M:
+                emit("TURN_SIGNAL_OK" if signal == exp else "TURN_SIGNAL_MISSED")
+            # 같은 회전에 새 id가 붙은 것(TBT 흔들림)만 막는다: 안내한 회전을 아직 못 지났을 때. 지난 뒤의 새 회전은 막지 않는다
+            recently_nagged = nagged_id > turns.last_passed_id and arb.last_nag is not None and now - arb.last_nag < RENAG_MS
+            if exp and turn.id != nagged_id and signal != exp and turn.distance <= NAG_M and not recently_nagged:
                 cands.append("TURN_SIGNAL_MISSING")
+        # KNOWN_SPOT_PREVIEW: SKILL_PREVIEW보다 앞(같은 우선순위에서 먼저 낸 후보가 이긴다)
+        if next_spot is not None:
+            spot, d = next_spot
+            if spot.id not in announced_spots and KNOWN_SPOT_MIN_M <= d <= KNOWN_SPOT_MAX_M:
+                cands.append("KNOWN_SPOT_PREVIEW")
         # SKILL_PREVIEW
         if nm is not None:
             m, d = nm
@@ -460,7 +672,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
                 in_hard = True
                 brake_count += 1
                 last_hard = now
-                res.events.append((now, "HARD_BRAKE"))
+                emit("HARD_BRAKE")
             if last_hard is not None and not (
                 brake_spoken or braking or brake_count < HARD_REPEAT or now - last_hard < HARD_QUIET_MS
             ):
@@ -468,32 +680,25 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
 
         # FeedbackArbiter
         cands = [c for c in cands if c in enabled]
-        if turns.near or not cands:
+        c = arb.select(cands, now, turns.near)
+        if c is None:
             continue
-        for c in sorted(cands, key=PRIORITY.get):
-            if PRIORITY[c] != 1:
-                if len(res.spoken) >= MAX_MESSAGES:
-                    continue
-                if last_spoken is not None and now - last_spoken < MIN_GAP_MS:
-                    continue
-                if c in last_by_type and now - last_by_type[c] < SAME_TYPE_COOLDOWN_MS:
-                    continue
-            last_spoken = now
-            last_by_type[c] = now
-            res.spoken.append((now, c))
-            if c == "NEW_WARNING":
-                pending_warn.clear()  # 동시에 켜진 경고는 한 문장으로 말한다(기록은 경고마다)
-            elif c == "SCHOOL_ZONE_AHEAD":
-                ahead_announced = True
-            elif c == "SCHOOL_ZONE_SPEED":
-                school_spoken = True
-            elif c == "SPEED_LIMIT_SUSTAINED":
-                speed_spoken = True
-            elif c == "TURN_SIGNAL_MISSING":
-                nagged_id = turn.id
-            elif c == "SKILL_PREVIEW":
-                previewed.add(nm[0]["index"])
-            elif c == "HARD_BRAKE_REPEAT":
-                brake_spoken = True
-            break
+        res.spoken.append((now, c))
+        if c == "NEW_WARNING":
+            pending_warn.clear()  # 동시에 켜진 경고는 한 문장으로 말한다(기록은 경고마다)
+        elif c == "SCHOOL_ZONE_AHEAD":
+            ahead_announced = True
+        elif c == "SCHOOL_ZONE_SPEED":
+            school_spoken = True
+        elif c == "SPEED_LIMIT_SUSTAINED":
+            speed_spoken = True
+        elif c == "TURN_SIGNAL_MISSING":
+            nagged_id = turn.id
+        elif c == "KNOWN_SPOT_PREVIEW":
+            announced_spots.add(next_spot[0].id)
+            res.spot_previews.append((now, next_spot[0]))
+        elif c == "SKILL_PREVIEW":
+            previewed.add(nm[0]["index"])
+        elif c == "HARD_BRAKE_REPEAT":
+            brake_spoken = True
     return res

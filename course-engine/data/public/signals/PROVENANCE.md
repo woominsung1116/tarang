@@ -71,3 +71,12 @@ CSV는 모두 CP949 인코딩이다.
 - 점 필드: `lat, lon, sources(["osm"|"busan_public"]), ids(공공 관리번호), snapDistanceM`. 파일의 `stats`·`method`에 위 숫자가 그대로 있다.
 - 출처 표시: 파일의 `attribution`("신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)")이 응답 `dataNotes`에 붙는다. OSM 부분은 ODbL.
 - 한계: OpenAPI 좌표와 2020 좌표가 15m 넘게 다른 제어기 373개(1km 넘게 93개)는 어느 쪽이 맞는지 확인하지 않았다. 가장 가까운 교차점에 붙이므로 교차점이 촘촘한 곳에서는 이웃 교차점에 붙을 수 있다.
+
+
+## 한국 전체 신호 레이어 `data/signals_korea.json` (2026-11-24)
+
+- 범위: 한국 전체(`tarang_course/regions.KOREA_BBOX`). 만들기: `uv run --with osmium python scripts/build_signal_layer.py --region korea`.
+- OSM: Geofabrik `south-korea-latest.osm.pbf`(2026-10-20)의 `highway=traffic_signals` 노드 17,999개 중 17,317개. 뺀 것: 자동차 도로(GraphHopper가 쓰는 등급) 위에 없는 노드 522개, `crossing` 태그(또는 `traffic_signals=pedestrian_crossing`)가 있는데 자동차 도로 교차점(선분 3개 이상)이 아닌 노드 160개(횡단보도 보행 신호). 라이선스 ODbL 1.0, 응답 `dataNotes`의 OSM 표기로 충족.
+- 공공: 부산 공공 차량 신호제어기를 교차점에 붙인 1,454점을 `signals_busan_merged.json`에서 그대로 가져온다(위 부산 절의 방법). 부산 밖 공공 신호 데이터는 넣지 않았다. 전국신호등표준데이터(data.go.kr 15028198)는 이번에 붙이지 않았다. 사전 조사에서 형식이 이 파서와 다르고 부산이 빠져 있으며 내려받기 5만 행 제한이 있다고 보고됐다(이 저장소에서 다시 확인하지 않음). 붙이려면 새 파서와 교차점 붙이기 검증이 필요하다.
+- 출처 표기: 부산 공공 신호 표기는 출발지가 부산 범위(`regions.BUSAN_BBOX`)일 때만 붙는다(`attributionAreas`, `SignalIndex.attribution_at`).
+- 한계: 보행 신호 제외는 태그 기준이라 `crossing` 태그 없이 단일로 횡단보도에 찍힌 신호 노드는 남는다. 회전 지점 30m 조회라 교차로에서 30m 넘게 떨어진 단일로 신호는 판정에 거의 걸리지 않는다.

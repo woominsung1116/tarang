@@ -1,5 +1,5 @@
 {
- "generated": "2026-10-22T18:20:01Z",
+ "generated": "2026-11-24T04:45:30Z",
  "osm": {
   "file": "data/south-korea-latest.osm.pbf",
   "source": "Geofabrik south-korea-latest.osm.pbf",
@@ -35,6 +35,33 @@
   "data/public/zones/busan_accident_hotspots.geojson": {
    "bytes": 4231994,
    "sha256": "e486b073027c56a409acbe238bac67cb41a0422951d6e6e87e8f0ee4d1bdca04"
+  },
+  "data/signals_korea.json": {
+   "bytes": 1624111,
+   "sha256": "9d5da2b4aaec0be09fff80e17352ad8b7954178b76901f312153694e0d4e6a12"
+  },
+  "data/public/zones/korea_school_zones.geojson": {
+   "bytes": 20413608,
+   "sha256": "b25c5e47377f48bf8243c015d440746b4b6553641de229d6cba76d80ca273015"
+  },
+  "data/public/zones/korea_elderly_zones.geojson": {
+   "bytes": 5736595,
+   "sha256": "1a3785c26b15343c3f5a41cc56af3a327ba3cb899e52d9f54f1597a14d6e3746"
+  },
+  "data/public/zones/korea_accident_hotspots.geojson": {
+   "bytes": 28675966,
+   "sha256": "c5e3cd7d3988e7dacb9eb6b37c78f93eab4af96e6ce4faaaa68c779012cf6e31"
+  },
+  "data/roads_korea/index.json": {
+   "bytes": 51185,
+   "sha256": "52bf4a89942579988cffa5ecf07ec0d93fc62afbbe81777497710382f4a4eff1"
+  }
+ },
+ "derivedDirs": {
+  "data/roads_korea/tiles": {
+   "files": 4588,
+   "bytes": 337995792,
+   "sha256": "c51349e35309bf5bec17aaace1c30384d799f5dc9727e280eef143246470e6d7"
   }
  },
  "rebuild": "uv run python scripts/build_all.py [--collect]"

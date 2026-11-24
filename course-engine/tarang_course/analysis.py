@@ -3,13 +3,20 @@
 신호 유무는 신호 레이어(signal_layer) 점이 회전 지점 30m 안에 있는지로만 판단한다. 점이 없으면
 "신호 없음"이 아니라 "정보 없음"(UNKNOWN)이고, 좌회전이면 비보호로 간주해 어려운 쪽으로 분류한다.
 어린이보호구역에 들어가는 지점은 SCHOOL_ZONE maneuver로 더한다(zones.school_entries).
+
+회전은 GraphHopper instruction sign으로 분류한다. 단 round_trip 경유지(sign 5) 바로 뒤 instruction은 새 구간의
+첫 안내라 GraphHopper가 꺾임과 상관없이 sign 0(직진)으로 준다. 경유지가 교차로에 놓이면 그 자리의 회전이 빠지므로
+그 instruction만 경로 기하(앞뒤 방위 차)로 다시 분류한다(via_turn_sign). 기하만으로는 도로 자체가 급하게 휜 곳과
+교차로 회전을 못 가르므로, 도로 레이어가 그 점을 알면 팔 3개 이상(교차로)일 때만 좌·우회전으로 센다. 모르면 세되
+신호 근거가 VERIFIED여도 ESTIMATED로 낮춘다(UNKNOWN은 이미 가장 조심스러운 값이라 그대로 둔다).
+되돌아가기(유턴)는 교차로가 없어도 하는 기술이라 팔 수를 보지 않는다.
 """
 
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from .geo import SignalIndex, cumulative, point_at
+from .geo import SignalIndex, bearing, cumulative, point_at
 from .roads import RoadLayer, RoadSummary
 from .zones import ZoneLayer
 
@@ -20,6 +27,19 @@ LEFT_SIGNS = {-2, -3}
 RIGHT_SIGNS = {2, 3}
 U_TURN_SIGNS = {-98, -8, 8}
 ROUNDABOUT_SIGNS = {6}
+VIA_REACHED_SIGN = 5
+
+# 경유지 자리 회전의 기하 판정(via_turn_sign). 꼭짓점 하나의 각은 곡선을 잘게 쪼갠 점(꼭짓점마다 몇 도)이나 모서리를
+# 여러 점으로 돌아 나가는 교차로(경유지 점에서는 30°뿐)에서 틀린다. 그래서 지점 앞뒤 VIA_TURN_WINDOW_M 거리의 방위를
+# 비교한다. 반지름 R 곡선이면 방위 차는 약 VIA_TURN_WINDOW_M / R 라디안이라 20m 창에서 45°를 넘으려면 R이 25m보다
+# 작아야 한다(골목 모서리 수준). 창은 앞뒤 instruction 시작점을 넘지 않는다(옆 회전을 섞어 두 번 세지 않게).
+VIA_TURN_WINDOW_M = 20.0
+VIA_TURN_MIN_WINDOW_M = 5.0  # 창이 이보다 짧으면 좌표 반올림(약 0.1m) 탓 방위 오차가 커서 판정하지 않는다
+# GraphHopper(InstructionsHelper.calculateSign)도 꺾인 각 0.8라디안(약 46°) 미만은 "약간 꺾기"(±1)로 주고, 여기서는 ±1을 회전으로 세지 않는다
+VIA_TURN_MIN_DEG = 45.0
+# 보통 교차로 회전(90° 안팎)보다 확실히 크고 되돌아가기(180°)에 가까운 값. 경유지에 닿고
+# 왔던 길로 돌아가는 round_trip 모양이 여기에 걸린다
+VIA_U_TURN_MIN_DEG = 150.0
 
 RIGHT_TURN = "RIGHT_TURN"
 LEFT_TURN_SIGNALIZED = "LEFT_TURN_SIGNALIZED"
@@ -35,7 +55,9 @@ class Maneuver:
     lat: float
     lon: float
     distance_from_start_m: float
-    confidence: str  # VERIFIED | UNKNOWN (회전, 신호 근거) | ESTIMATED (보호구역, 시설 중심 원으로 어림)
+    # VERIFIED | UNKNOWN (회전, 신호 근거) | ESTIMATED (보호구역은 시설 중심 원으로 어림, 회전은 신호는 있으나
+    # 경유지 자리를 기하로 잡았고 교차로인지 모름)
+    confidence: str
     speed_limit_kmh: int | None = None  # 보호구역만. 응답에는 넣지 않고 경고 문장에 쓴다
 
 
@@ -61,6 +83,26 @@ def classify(sign: int, signalized: bool) -> str | None:
     return None
 
 
+def via_turn_sign(path: list[list[float]], cum: list[float], idx: int, back_idx: int, ahead_idx: int) -> int:
+    """경유지 path[idx]에서 꺾인 정도를 GraphHopper sign(유턴 -98, 우 2, 좌 -2, 아니면 0)으로.
+
+    들어오는 방위는 (idx에서 VIA_TURN_WINDOW_M 앞, back_idx보다 앞으로는 안 감) → idx, 나가는 방위는 idx →
+    (VIA_TURN_WINDOW_M 뒤, ahead_idx까지). 북쪽 기준 시계 방향이라 방위 차가 +면 우회전."""
+    s = cum[idx]
+    s_in, s_out = max(s - VIA_TURN_WINDOW_M, cum[back_idx]), min(s + VIA_TURN_WINDOW_M, cum[ahead_idx])
+    if s - s_in < VIA_TURN_MIN_WINDOW_M or s_out - s < VIA_TURN_MIN_WINDOW_M:
+        return 0
+    lat, lon = path[idx]
+    in_lat, in_lon, _ = point_at(path, cum, s_in)
+    out_lat, out_lon, _ = point_at(path, cum, s_out)
+    delta = (bearing(lat, lon, out_lat, out_lon) - bearing(in_lat, in_lon, lat, lon) + 540) % 360 - 180
+    if abs(delta) >= VIA_U_TURN_MIN_DEG:
+        return -98
+    if abs(delta) >= VIA_TURN_MIN_DEG:
+        return 2 if delta > 0 else -2
+    return 0
+
+
 def analyze(
     gh_path: dict[str, Any], signals: SignalIndex, zones: ZoneLayer | None = None, roads: RoadLayer | None = None
 ) -> Analysis:
@@ -69,6 +111,8 @@ def analyze(
     maneuvers = []
     streets: Counter[str] = Counter()
     street_at: list[tuple[int, str]] = []  # (구간 시작 path 인덱스, 도로명)
+    prev_start = 0  # 직전(경유지 표시 아닌) instruction의 시작 path 인덱스
+    after_via = False
     for ins in gh_path["instructions"]:
         street = ins.get("street_name") or ""
         if street:
@@ -77,7 +121,21 @@ def analyze(
         street_at.append((idx, street))
         lat, lon = path[idx]
         signalized = signals.near(lat, lon, SIGNAL_RADIUS_M)
-        skill = classify(int(ins["sign"]), signalized)
+        sign = int(ins["sign"])
+        skill = classify(sign, signalized)
+        confidence = "VERIFIED" if signalized else "UNKNOWN"
+        if skill is None and after_via:
+            via_sign = via_turn_sign(path, cum, idx, prev_start, ins["interval"][1])
+            if via_sign in (2, -2):
+                arms = roads.junction_arms(lat, lon) if roads is not None else None
+                if arms is not None and arms < 3:
+                    via_sign = 0  # 교차로가 아닌 굽은 길
+                elif arms is None and signalized:
+                    confidence = "ESTIMATED"  # 교차로인지 모른다
+            skill = classify(via_sign, signalized)
+        after_via = sign == VIA_REACHED_SIGN
+        if not after_via:
+            prev_start = idx
         if skill is None:
             continue
         maneuvers.append(
@@ -87,7 +145,7 @@ def analyze(
                 lat=lat,
                 lon=lon,
                 distance_from_start_m=round(cum[idx], 1),
-                confidence="VERIFIED" if signalized else "UNKNOWN",
+                confidence=confidence,
             )
         )
     if zones is not None:

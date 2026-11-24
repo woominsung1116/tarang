@@ -170,14 +170,14 @@ def test_two_lanes_per_direction_is_debug_only():
     (c,) = body["courses"]
     assert c["debug"]["road"]["stretches"] == {FAST_ROAD: 0, WIDE_ROAD: 0, MULTI_LANE_ROAD: 1}
     assert c["warnings"] == [] and c["debug"]["violations"] == []
-    assert body["dataNotes"][-2] == roads.ATTRIBUTION
+    assert body["attributions"] == [roads.ATTRIBUTION, engine.NOTE_OSM]
 
 
 def test_no_attribution_when_course_is_outside_road_data():
     gh = make_gh_path([2, 2], distance=2000)
     far = RoadLayer([way(1, [[36.0, 128.0], [36.01, 128.0]])])
     body = asyncio.run(engine.generate(Client(gh), SignalIndex([]), LAT0, LON0, 1, 1, seeds=1, roads=far))
-    assert roads.ATTRIBUTION not in body["dataNotes"]
+    assert roads.ATTRIBUTION not in body["attributions"] + body["dataNotes"]
     assert body["courses"][0]["debug"]["road"]["matchedShare"] == 0.0
 
 
@@ -195,3 +195,12 @@ def test_real_geumjeong_layer_loads():
 def test_missing_road_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         roads.load_road_layer(tmp_path / "nope.json")
+
+
+def test_junction_arms_counts_roads_meeting_at_a_point():
+    layer = RoadLayer([way(1, [north(0), north(500), north(1000)]), way(2, [north(500), north(500, 300)])])
+    assert layer.junction_arms(*north(500)) == 3  # 지나가는 길 2 + 끝나는 길 1
+    assert layer.junction_arms(*north(250)) == 2  # 길 한가운데
+    assert layer.junction_arms(*north(250, 100)) is None  # 근처에 길 없음
+    assert layer.junction_arms(36.0, 128.0) is None  # 레이어 범위 밖
+    assert RoadLayer([]).junction_arms(*north(0)) is None

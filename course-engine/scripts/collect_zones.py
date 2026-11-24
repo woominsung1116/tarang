@@ -10,7 +10,9 @@ GraphHopper custom model `areas`로 만든다.
 (/download/columList.json, /download/standard.json)를 그대로 쓴다.
 
 출력: data/public/zones/ (PROVENANCE.md 참고)
-사용: uv run --python 3.12 scripts/collect_zones.py [download|boundary|build|all]
+사용: uv run --python 3.12 scripts/collect_zones.py [download|boundary|build|all] [--region busan|korea]
+  --region korea(기본): korea_*.geojson(한국 전체, 주소 필터 없이 좌표가 한국 범위인 행). 서버 기본값(server.load_zones)
+  --region busan: 지금까지와 같은 출력 busan_*.geojson + geumjeong_*.geojson + graphhopper_areas_geumjeong.json
   download  원문을 raw/<slug>/<YYYYMMDD>/에 저장. 같은 날짜 폴더가 있으면 다시 받지 않는다(원문 불변).
   boundary  OSM(.osm.pbf 또는 .osm)에서 금정구(relation 4064527) 경계를 뽑아 캐시
   build     최신 원문 → 정규화 GeoJSON + graphhopper_areas_geumjeong.json
@@ -45,6 +47,8 @@ DATASETS = {
 GEUMJEONG_REL = 4064527
 BUSAN_NAME = "부산광역시"
 BUSAN_BBOX = (128.70, 34.85, 129.40, 35.45)  # lon/lat — 주소상 부산인데 좌표가 밖이면 버린다
+KOREA_BBOX = (124.0, 33.0, 132.0, 39.0)  # lon/lat — tarang_course.regions.KOREA_BBOX와 같다
+REGION = "korea"  # main()이 --region으로 바꾼다
 # 시행규칙상 보호구역은 시설 주 출입문 중심 반경 300m 이내 도로(필요 시 500m).
 # 표준데이터는 시설 좌표만 주므로 300m 원을 보호구역 범위의 근사로 쓴다.
 ZONE_BUFFER_M = int(os.environ.get("ZONES_BUFFER_M", 300))
@@ -168,11 +172,14 @@ def _parse_polygon(text: str):
 
 
 def _in_busan_text(*texts) -> bool:
+    if REGION == "korea":
+        return True
     return any(str(t or "").strip().startswith(BUSAN_NAME) for t in texts)
 
 
 def _in_busan_bbox(lon, lat) -> bool:
-    return lon is not None and lat is not None and BUSAN_BBOX[0] <= lon <= BUSAN_BBOX[2] and BUSAN_BBOX[1] <= lat <= BUSAN_BBOX[3]
+    box = KOREA_BBOX if REGION == "korea" else BUSAN_BBOX
+    return lon is not None and lat is not None and box[0] <= lon <= box[2] and box[1] <= lat <= box[3]
 
 
 def build() -> None:
@@ -189,8 +196,7 @@ def build() -> None:
         return lambda g: shapely.transform(g, lambda c: np.column_stack(t.transform(c[:, 0], c[:, 1])))
 
     fwd, inv = _tf(4326, 5179), _tf(5179, 4326)
-    gj = shape(json.loads((OUT / "boundary_geumjeong.geojson").read_text())["features"][0]["geometry"])
-    gj_p = prep(gj)
+    gj_p = None if REGION == "korea" else prep(shape(json.loads((OUT / "boundary_geumjeong.geojson").read_text())["features"][0]["geometry"]))
     report = {}
 
     def zone_feature(kind, r, lat, lon, man, extra):
@@ -271,6 +277,12 @@ def build() -> None:
                       "geometry": mapping(_round(inv(poly)))})
     report["accident_hotspots"] = _emit("accident_hotspots", feats, gj_p, dropped)
 
+    if REGION == "korea":
+        report["builtAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _write(OUT / "build_report_korea.json", report)
+        print(json.dumps(report, ensure_ascii=False, indent=1))
+        return
+
     # --- GraphHopper custom model areas: 종류별로 합쳐 id 하나씩 ---
     areas = []
     for area_id in ("school_zones", "accident_hotspots", "elderly_zones"):
@@ -305,6 +317,9 @@ def _emit(name: str, feats: list[dict], gj_p, dropped: dict) -> dict:
         uniq.setdefault(f["id"], f)
     dropped["duplicateRow"] = len(feats) - len(uniq)
     feats = sorted(uniq.values(), key=lambda f: f["id"])
+    if REGION == "korea":
+        _write(OUT / f"korea_{name}.geojson", {"type": "FeatureCollection", "features": feats}, compact=True)
+        return {"korea": len(feats), "dropped": dropped}
     _write(OUT / f"busan_{name}.geojson", {"type": "FeatureCollection", "features": feats})
     # 금정구: 경계와 겹치는 피처를 자르지 않고 통째로 둔다(회피 영역이 경계에서 잘리지 않게)
     gj = [f for f in feats if gj_p.intersects(shape(f["geometry"]))]
@@ -321,7 +336,15 @@ def _write(path: Path, obj: dict, compact: bool = False) -> None:
 
 
 def main() -> None:
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "all"
+    global REGION
+    args = [a for a in sys.argv[1:] if not a.startswith("--region")]
+    for i, a in enumerate(sys.argv[1:]):
+        if a.startswith("--region"):
+            REGION = a.split("=", 1)[1] if "=" in a else sys.argv[i + 2]
+            args = [x for x in args if x != REGION]
+    if REGION not in ("busan", "korea"):
+        raise SystemExit(f"--region은 busan 또는 korea: {REGION}")
+    cmd = args[0] if args else "all"
     if cmd in ("download", "all"):
         download(date.today().strftime("%Y%m%d"))
     if cmd == "boundary" or (cmd == "all" and not (OUT / "boundary_geumjeong.geojson").exists()):

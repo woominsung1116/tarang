@@ -192,8 +192,7 @@ def test_course_json_carries_school_zone_warning_and_notes():
     assert c["warnings"] == ["어린이보호구역을 지나요 — 시속 30 이하로 천천히"]
     assert c["debug"]["violations"] == []  # 1단계 조건 위반이 아니다
     notes = body["dataNotes"]
-    assert notes[-1] == engine.NOTE_OSM
-    assert notes[-2] == zones.ATTRIBUTION
+    assert body["attributions"] == [zones.ATTRIBUTION, engine.NOTE_OSM]
     assert "어린이보호구역은 학교·유치원 등 시설 주변 150m로 어림한 범위예요" in notes
 
 
@@ -249,7 +248,7 @@ def test_without_zone_layer_nothing_changes():
     body = asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, 1, 1, seeds=1))
     assert client.models[0][0] is LEVELS[1].custom_model
     assert SCHOOL_ZONE not in body["courses"][0]["skillCounts"]
-    assert zones.ATTRIBUTION not in body["dataNotes"]
+    assert zones.ATTRIBUTION not in body["dataNotes"] + body["attributions"]
 
 
 def test_step_matches_conftest():

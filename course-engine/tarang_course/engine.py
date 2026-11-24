@@ -4,7 +4,8 @@
 그것이 먼저 오고, 모자라면 위반이 적은 후보로 채운다. 위반이 있는 코스는 warnings에 쉬운 말로 알리고
 dataNotes에 대체 선택임을 밝힌다. 쉬운 코스라고 조용히 주장하지 않는다.
 
-warnings·dataNotes는 초보 운전자에게 그대로 보이는 문장이다. 단계 기준 같은 기계용 내용은 코스의 debug에만
+warnings·dataNotes는 초보 운전자에게 그대로 보이는 문장이다. 데이터 출처 표기(레이어 출처, OSM)는 dataNotes에 섞지 않고
+응답의 attributions에 따로 둔다(사용자 안내와 법적 표기를 앱이 따로 보여 줄 수 있게). 단계 기준 같은 기계용 내용은 코스의 debug에만
 넣는다(앱은 모르는 필드를 무시한다, ARCHITECTURE.md 7장 16).
 """
 
@@ -12,6 +13,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -40,6 +42,8 @@ DEFAULT_SEEDS = 24  # 번들 코스(build_demo_courses)와 같은 후보 수. 16
 
 NOTE_UNKNOWN_LEFT = "신호등 정보가 없는 좌회전은 어려운 쪽으로 보고 골랐어요"
 NOTE_OSM = "도로 데이터 © OpenStreetMap contributors (ODbL)"
+# 목표 경로(서버가 고른 코스가 아님)에 신호 정보 없는 좌회전이 있을 때만 붙인다(goal_course)
+NOTE_GOAL_UNKNOWN_LEFT = "이 길의 신호 정보 없는 좌회전은 어려운 쪽으로 봤어요"
 WARN_NAV_DIFFERS = "내비 안내가 코스와 다를 수 있어요 — 화면의 코스 선을 따라가 주세요"
 # 경유지 2개로 이은 내비 경로와 코스의 일치도(geo.route_match)가 이 값 이상이어야 "코스대로 도는 코스".
 # 코드 리뷰 실측: 경유지 3개 중 가운데를 빼면 순환의 40–45%, 고르게 1/3·2/3에 두어도 12–28%를 지름길로 건너뛴다
@@ -47,6 +51,13 @@ NAV_MIN_MATCH = 0.95
 NAV_MAX_PAIRS = 16  # 코스 하나에 시험하는 경유지 후보 쌍 상한
 NAV_BATCH = 4  # 경유지 후보를 한 번에 시험하는 수
 NAV_CHECK_FACTOR = 3  # 경유지를 확인하는 코스 수 상한 = 이 값 × count
+# 레이어는 있는데 이 지역에 자료가 없거나 모자랄 때(한국 전체 레이어에서 부산 밖은 공공 신호·노드링크가 없다)
+NOTE_NO_SIGNALS = "이 지역은 신호등 정보가 없어 좌회전을 모두 신호 정보 없는 쪽으로 봤어요"
+NOTE_ROAD_SPEED_SPARSE = "이 지역은 도로 제한속도 정보가 부족해요"
+SIGNAL_CHECK_M = 1500  # 출발지에서 이 반경 안에 신호 점이 하나도 없으면 NOTE_NO_SIGNALS
+# 경로 길이 중 관측 제한속도(OSM·표준노드링크)가 있는 비율이 이보다 낮으면 NOTE_ROAD_SPEED_SPARSE.
+# 부산대 앞 번들 코스(금정구, 노드링크 결합)는 0.44 안팎이고, 노드링크가 없는 곳은 OSM maxspeed 채움률(전국 길이 기준 약 9%)만 남는다
+ROAD_SPEED_MIN_SHARE = 0.3
 NOTE_SCHOOL_ESTIMATE = "어린이보호구역은 학교·유치원 등 시설 주변 {m}m로 어림한 범위예요"
 
 
@@ -78,12 +89,23 @@ def school_entries(c: Candidate) -> int:
     return c.analysis.skill_counts.get(SCHOOL_ZONE, 0)
 
 
+# 단계 조건 위반 중 초보에게 위험한 쪽. 조건에 딱 맞는 코스가 없을 때 이 위반이 적은 코스를 먼저 고른다
+HARD_VIOLATIONS = frozenset({U_TURN, LEFT_TURN_UNKNOWN, ROUNDABOUT})
+
+
+def hard_penalty(c: Candidate) -> int:
+    """유턴·신호 정보 없는 좌회전·회전교차로가 단계 상한을 넘은 양. 판교 1단계에서 유턴 코스(위반 1)가 신호 좌회전이
+    하나 많은 코스(위반 1)보다 짧다는 이유로 뽑혔다."""
+    return sum(v.amount for v in c.violations if v.skill in HARD_VIOLATIONS)
+
+
 def missing_focus(c: Candidate, focus: frozenset[str]) -> int:
     return sum(1 for skill in focus if not c.analysis.skill_counts.get(skill))
 
 
 def select(spec: LevelSpec, candidates: list[Candidate], count: int, focus: frozenset[str] = frozenset()) -> list[Candidate]:
-    """거리 이상치와 중복 경로를 빼고 (위반 합계, 빠진 focus 기술 수, 보호구역 진입 수(피하는 단계만), 거리, seed) 순으로 count개.
+    """거리 이상치와 중복 경로를 빼고 (위험한 위반 양(hard_penalty), 위반 합계, 빠진 focus 기술 수, 보호구역 진입 수(피하는 단계만),
+    거리, seed) 순으로 count개. 조건에 딱 맞는 코스(위반 0)가 늘 먼저다.
 
     focus(목표 경로에서 뽑은 기술)는 단계 조건 다음 기준이다. 단계 조건을 넘어서 고르지 않는다."""
     seen = set()
@@ -100,6 +122,7 @@ def select(spec: LevelSpec, candidates: list[Candidate], count: int, focus: froz
     avoid_school = float(spec.zone_factors.get(SCHOOL_ZONES, "1")) < 1
     pool.sort(
         key=lambda c: (
+            hard_penalty(c),
             c.penalty,
             missing_focus(c, focus),
             school_entries(c) if avoid_school else 0,
@@ -129,11 +152,16 @@ def course_warnings(c: Candidate) -> list[str]:
     return route_warnings(c.analysis) + [m for m in map(user_message, c.violations) if m]
 
 
-def course_title(a: Analysis) -> str:
-    """주로 달리는 도로 이름 1–2개 + 코스 성격. 예: '금강로·부산대학로 우회전 순환'."""
+def course_title(a: Analysis, level: int) -> str:
+    """주로 달리는 도로 이름 1–2개 + 코스 성격. 예: '금강로·부산대학로 우회전 순환'.
+
+    성격은 단계 말을 넘지 않는다: "회전 기술 조합"은 3단계 이상 말이라, 1·2단계 대체 코스에 유턴·회전교차로가 들어도
+    쓰지 않는다(1단계는 단계 이름 "출발·정지 연습", 2단계는 좌회전 기준 이름). 단계 조건에서 벗어난 점은 경고가 알린다."""
     streets = [s for s, _ in sorted(a.street_lengths.items(), key=lambda kv: -kv[1])][:2]
     counts = a.skill_counts
-    if counts.get(U_TURN) or counts.get(ROUNDABOUT):
+    if (counts.get(U_TURN) or counts.get(ROUNDABOUT)) and level == 1:
+        kind = "출발·정지 연습"
+    elif (counts.get(U_TURN) or counts.get(ROUNDABOUT)) and level >= 3:
         kind = "회전 기술 조합"
     elif counts.get(LEFT_TURN_UNKNOWN):
         kind = "좌·우회전 순환"
@@ -179,7 +207,7 @@ def course_json(
     return {
         "id": f"L{level}-{lat:.4f}-{lon:.4f}-s{c.seed}-{path_hash(a.path)}",
         "level": level,
-        "title": course_title(a),
+        "title": course_title(a, level),
         "distanceM": a.distance_m,
         "path": a.path,
         "waypoints": waypoints,
@@ -210,16 +238,19 @@ def school_note(courses: list[dict[str, Any]], zones: ZoneLayer | None) -> list[
     return [NOTE_SCHOOL_ESTIMATE.format(m=round(zones.buffer_m))]
 
 
-def data_notes(spec: LevelSpec, chosen: list[Candidate], attribution: list[str], extra: list[str] = ()) -> list[str]:
-    """extra: 그 밖의 안내(보호구역 범위 등). attribution: 신호·구역 레이어 출처 표기(공공데이터). 도로망 출처(OSM)는 항상 맨 끝."""
+def data_notes(spec: LevelSpec, chosen: list[Candidate], extra: list[str] = ()) -> list[str]:
+    """사용자 안내만: 비보호 간주, 대체 선택, extra(보호구역 범위·지역 자료 부족 등). 출처 표기는 attributions."""
     notes = [NOTE_UNKNOWN_LEFT]
     strict = sum(1 for c in chosen if not c.violations)
     if strict < len(chosen):
         notes.append(fallback_note(str(spec.level), strict))
     notes += extra
-    notes += attribution
-    notes.append(NOTE_OSM)
     return notes
+
+
+def attributions(attribution: list[str]) -> list[str]:
+    """응답 attributions: 신호·구역·도로 레이어 출처(그 지역에 해당하는 것) + 도로망 출처(OSM, 항상 맨 끝)."""
+    return [*attribution, NOTE_OSM]
 
 
 async def _candidates(
@@ -264,27 +295,35 @@ async def _candidates(
 
 
 async def nav_waypoints(
-    client: GraphHopperClient, lat: float, lon: float, a: Analysis, deadline: float | None = None
+    client: GraphHopperClient,
+    lat: float,
+    lon: float,
+    a: Analysis,
+    deadline: float | None = None,
+    destination: tuple[float, float] | None = None,
 ) -> tuple[list[list[float]], float | None]:
-    """내비가 이 순환을 따라 돌게 하는 경유지 2개와 그 일치도(route_match).
+    """내비가 이 코스를 따라가게 하는 경유지 2개와 그 일치도(route_match).
 
-    출발지 → 경유지1 → 경유지2 → 출발지를 GraphHopper 기본 차량 경로(내비 경로 탐색의 근사)로 이어 보고, 코스와
+    destination이 없으면 순환(끝점 = 출발지), 있으면 편도(4단계 목표 코스, goal_course).
+    출발지 → 경유지1 → 경유지2 → 끝점을 GraphHopper 기본 차량 경로(내비 경로 탐색의 근사)로 이어 보고, 코스와
     가장 같은 후보를 고른다(analysis.waypoint_candidates 순서, NAV_MAX_PAIRS개까지). NAV_MIN_MATCH를 넘으면 멈춘다.
     GraphHopper가 하나도 답하지 않으면 회전 기준 후보를 그대로 쓰고 일치도는 None(확인 못 함).
-    deadline(이벤트 루프 시각)을 넘기면 도는 요청을 끊고 지금까지 가장 잘 맞은 경유지를 일치도 None(확인 못 함)으로 준다.
+    deadline(이벤트 루프 시각)을 넘기면 도는 요청을 끊고 지금까지 가장 잘 맞은 경유지와 그 일치도를 준다. 잰 값이
+    하나도 없을 때만 None(확인 못 함). 잰 낮은 값을 None으로 바꾸면 부하로 마감에 걸린 코스만 경고 없이 통과한다.
     """
     candidates = waypoint_candidates(a.path, a.maneuvers)[:NAV_MAX_PAIRS]
     if not candidates:
         return [], None
     best: tuple[list[list[float]], float | None] = (candidates[0], None)
     origin = (lat, lon)
+    end = destination if destination is not None else origin
     loop = asyncio.get_running_loop()
     for i in range(0, len(candidates), NAV_BATCH):
         remaining = None if deadline is None else deadline - loop.time()
         if remaining is not None and remaining <= 0:
-            return best[0], None
+            return best
         batch = candidates[i : i + NAV_BATCH]
-        tasks = [asyncio.ensure_future(client.route([origin, *(tuple(w) for w in pair), origin])) for pair in batch]
+        tasks = [asyncio.ensure_future(client.route([origin, *(tuple(w) for w in pair), end])) for pair in batch]
         _, pending = await asyncio.wait(tasks, timeout=remaining)
         for t in pending:
             t.cancel()
@@ -307,7 +346,7 @@ async def nav_waypoints(
         if best[1] is not None and best[1] >= NAV_MIN_MATCH:
             break
         if pending:
-            return best[0], None
+            return best
     return best
 
 
@@ -323,10 +362,11 @@ async def choose_navigable(
     deadline: float | None = None,
 ) -> tuple[list[Candidate], dict[int, tuple[list[list[float]], float | None]]]:
     """순위대로 count개씩 내비 경유지를 확인해 내비가 코스대로 도는 코스(일치도 ≥ NAV_MIN_MATCH, 또는 확인 불가)만
-    고른다. 확인은 NAV_CHECK_FACTOR×count개까지(GraphHopper 부하 상한). deadline을 넘기면 확인하지 못한 코스는
-    일치도 None(확인 불가 → 통과)이라 이미 만든 round_trip 코스를 버리지 않는다.
+    고른다. 확인은 NAV_CHECK_FACTOR×count개까지(GraphHopper 부하 상한). deadline을 넘기면 하나도 재지 못한 코스는
+    일치도 None(확인 불가 → 통과)이라 이미 만든 round_trip 코스를 버리지 않는다(잰 값이 있으면 그 값으로 판정).
 
-    하나도 통과하지 못하면 가장 잘 맞는 코스 1개를 경고와 함께 준다(빈 응답보다 낫다). 그 밖의 미달 코스는 뺀다."""
+    하나도 통과하지 못하면 단계 조건 위반이 가장 적은 코스 중 가장 잘 맞는 1개를 경고와 함께 준다(빈 응답보다 낫다).
+    일치도만 보면 조건을 크게 벗어난 코스가 근소한 차로 이긴다. 그 밖의 미달 코스는 뺀다."""
     ranked = select(spec, candidates, len(candidates), focus)
     nav: dict[int, tuple[list[list[float]], float | None]] = {}
     checked = 0
@@ -340,7 +380,7 @@ async def choose_navigable(
     seen = ranked[:checked]
     chosen = [c for c in seen if _navigable(nav[c.seed][1])][:count]
     if not chosen and seen:
-        chosen = [max(seen, key=lambda c: nav[c.seed][1] or 0.0)]
+        chosen = [min(seen, key=lambda c: (c.penalty, -(nav[c.seed][1] or 0.0)))]
     return chosen, nav
 
 
@@ -363,6 +403,7 @@ class Plan:
     attribution: list[str]
     zones: ZoneLayer | None
     generated_at: datetime
+    region_notes: tuple[str, ...] = ()  # 이 지역 자료 부족 안내(region_notes)
 
 
 async def plan(
@@ -424,15 +465,33 @@ async def plan(
                 "nav_checked": len(nav),
                 "nav_below_min": sum(1 for c in chosen if not _navigable(nav[c.seed][1])),
                 "nav_cut": nav_cut,
+                # 마감 뒤에는 확인 못 한 코스(None)는 통과, 일부만 재서 낮게 나온 코스는 탈락이라 순위가 뒤집힐 수 있다.
+                # 어느 코스가 확인 없이 나갔고 몇 개가 잰 값으로 빠졌는지 남긴다
+                "nav_unverified_seeds": [c.seed for c in chosen if nav[c.seed][1] is None],
+                "nav_dropped_low": sum(1 for _, m in nav.values() if m is not None and m < NAV_MIN_MATCH)
+                - sum(1 for c in chosen if not _navigable(nav[c.seed][1])),
             }
         },
     )
     if not chosen:
         raise NoCourse(f"no usable candidate among {seeds} seeds")
-    attribution = signals.attribution + (zones.attribution if zones is not None else [])
+    attribution = signals.attribution_at(lat, lon) + (zones.attribution if zones is not None else [])
     if roads is not None and any(c.analysis.road and c.analysis.road.matched_share for c in chosen):
-        attribution += roads.attribution
-    return Plan(spec, lat, lon, chosen, nav, attribution, zones, now or datetime.now(UTC))
+        attribution += roads.attribution_at(lat, lon)
+    notes = region_notes(signals, roads, lat, lon, [c.analysis for c in chosen])
+    return Plan(spec, lat, lon, chosen, nav, attribution, zones, now or datetime.now(UTC), notes)
+
+
+def region_notes(
+    signals: SignalIndex, roads: RoadLayer | None, lat: float, lon: float, analyses: list[Analysis]
+) -> tuple[str, ...]:
+    """레이어는 있는데 이 지역 자료가 없거나 모자라면 알린다. 레이어 자체가 없으면(배포 문제) 말하지 않는다."""
+    out = []
+    if len(signals) and not signals.near(lat, lon, SIGNAL_CHECK_M):
+        out.append(NOTE_NO_SIGNALS)
+    if roads is not None and any(a.road is None or a.road.speed_verified_share < ROAD_SPEED_MIN_SHARE for a in analyses):
+        out.append(NOTE_ROAD_SPEED_SPARSE)
+    return tuple(out)
 
 
 def render(p: Plan, count: int) -> dict[str, Any]:
@@ -443,7 +502,8 @@ def render(p: Plan, count: int) -> dict[str, Any]:
         "schemaVersion": SCHEMA_VERSION,
         "origin": {"lat": p.lat, "lon": p.lon},
         "generatedAt": p.generated_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "dataNotes": data_notes(p.spec, chosen, p.attribution, school_note(courses, p.zones)),
+        "dataNotes": data_notes(p.spec, chosen, school_note(courses, p.zones) + list(p.region_notes)),
+        "attributions": attributions(p.attribution),
         "courses": courses,
     }
 
@@ -479,27 +539,130 @@ async def route_skills(
     경로는 GraphHopper 기본 차량 경로(단계 조건·구역 감점 없음)다. 사용자가 실제로 갈 길에 가깝게 본다.
     경로가 없으면 NoCourse, GraphHopper가 답하지 않으면 UpstreamUnavailable.
     """
-    try:
-        gh_path = await client.route([origin, destination])
-    except RouteNotFound as e:
-        raise NoCourse(str(e)) from e
-    try:
-        a = analyze(gh_path, signals, zones, roads)
-    except Exception as e:
-        raise AnalysisFailed("route analysis failed") from e
-    attribution = signals.attribution + (zones.attribution if zones is not None else [])
-    if roads is not None and a.road is not None and a.road.matched_share:
-        attribution += roads.attribution
-    notes = [NOTE_UNKNOWN_LEFT]
-    if zones is not None and a.skill_counts.get(SCHOOL_ZONE):
-        notes.append(NOTE_SCHOOL_ESTIMATE.format(m=round(zones.buffer_m)))
-    notes += attribution
-    notes.append(NOTE_OSM)
+    a = await _route_analysis(client, signals, origin, destination, zones, roads)
     return {
         "schemaVersion": SCHEMA_VERSION,
         "distanceM": a.distance_m,
         "skillCounts": dict(sorted(a.skill_counts.items())),
         "maneuvers": maneuvers_json(a),
         "warnings": route_warnings(a),
-        "dataNotes": notes,
+        "dataNotes": route_notes(a, signals, zones, roads),
+        "attributions": attributions(route_attribution(a, signals, zones, roads)),
+    }
+
+
+async def _route_analysis(
+    client: GraphHopperClient,
+    signals: SignalIndex,
+    origin: tuple[float, float],
+    destination: tuple[float, float],
+    zones: ZoneLayer | None,
+    roads: RoadLayer | None,
+) -> Analysis:
+    """출발 → 도착 기본 차량 경로 1회 + 분석. 경로가 없으면 NoCourse, 분석 예외는 AnalysisFailed."""
+    try:
+        gh_path = await client.route([origin, destination])
+    except RouteNotFound as e:
+        raise NoCourse(str(e)) from e
+    try:
+        return analyze(gh_path, signals, zones, roads)
+    except Exception as e:
+        raise AnalysisFailed("route analysis failed") from e
+
+
+def route_notes(
+    a: Analysis, signals: SignalIndex, zones: ZoneLayer | None, roads: RoadLayer | None, first: str | None = NOTE_UNKNOWN_LEFT
+) -> list[str]:
+    """목표 경로 응답의 dataNotes(사용자 안내만): first(route-skills는 비보호 간주 안내), 보호구역 어림, 지역 자료 부족."""
+    lat, lon = a.path[0]
+    notes = [first] if first else []
+    if zones is not None and a.skill_counts.get(SCHOOL_ZONE):
+        notes.append(NOTE_SCHOOL_ESTIMATE.format(m=round(zones.buffer_m)))
+    notes += region_notes(signals, roads, lat, lon, [a])
+    return notes
+
+
+def route_attribution(a: Analysis, signals: SignalIndex, zones: ZoneLayer | None, roads: RoadLayer | None) -> list[str]:
+    """목표 경로의 레이어 출처(출발지 지역 기준). 도로 출처는 경로가 도로 레이어에 붙었을 때만."""
+    lat, lon = a.path[0]
+    attribution = signals.attribution_at(lat, lon) + (zones.attribution if zones is not None else [])
+    if roads is not None and a.road is not None and a.road.matched_share:
+        attribution += roads.attribution_at(lat, lon)
+    return attribution
+
+
+GOAL_LEVEL = 4
+# 응답 경로 점 수 상한. 앱 CourseJson은 5,000점을 넘는 코스를 조용히 버린다(MAX_PATH_POINTS). 여유를 두고 4,000
+MAX_PATH_POINTS = 4000
+
+
+def cap_path(path: list[list[float]], max_points: int = MAX_PATH_POINTS) -> list[list[float]]:
+    """점이 max_points를 넘으면 Douglas-Peucker로 줄인다(허용 오차 1m에서 시작해 두 배씩). 처음·끝 점은 남는다.
+
+    회전 지점의 distanceFromStartM은 원래 경로로 잰 값을 그대로 둔다(줄인 선은 모서리를 깎아 조금 짧다)."""
+    if len(path) <= max_points:
+        return path
+    import shapely
+
+    lat0 = path[0][0]
+    kx = 111_320.0 * math.cos(math.radians(lat0))
+    line = shapely.LineString([((lon - path[0][1]) * kx, (lat - lat0) * 111_320.0) for lat, lon in path])
+    tolerance = 1.0
+    while True:
+        xs = shapely.get_coordinates(line.simplify(tolerance, preserve_topology=False))
+        if len(xs) <= max_points:
+            return [[round(lat0 + y / 111_320.0, 6), round(path[0][1] + x / kx, 6)] for x, y in xs]
+        tolerance *= 2
+
+
+async def goal_course(
+    client: GraphHopperClient,
+    signals: SignalIndex,
+    origin: tuple[float, float],
+    destination: tuple[float, float],
+    zones: ZoneLayer | None = None,
+    roads: RoadLayer | None = None,
+    nav_deadline: float | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """목표 경로(출발 → 도착)를 4단계 편도 코스 1개로(4.1 코스 형식, `/v1/goal-course`).
+
+    경로는 route_skills와 같은 기본 차량 경로(단계 조건·구역 감점 없음)라 단계 위반을 세지 않는다. 경유지는 편도로
+    출발 → 경유지1 → 경유지2 → 도착을 확인해 고른다(nav_waypoints). 분석 경로 자체가 GraphHopper 기본 경로라 경유지 없이
+    확인하면 늘 일치해 아무것도 검증하지 못하고, 다른 내비를 이 경로에 묶는 수단은 연습 회전 뒤 경유지뿐이라 항상 2개를
+    시도한다. 잰 일치도가 모두 NAV_MIN_MATCH 미만이면 경유지 없이 WARN_NAV_DIFFERS를 붙인다. 하나도 재지 못하면
+    (GraphHopper 무응답·마감) 회전 기준 경유지를 일치도 None(확인 못 함)으로 준다(순환 코스와 같은 규칙).
+    """
+    a = await _route_analysis(client, signals, origin, destination, zones, roads)
+    waypoints, nav_match = await nav_waypoints(client, origin[0], origin[1], a, nav_deadline, destination)
+    warnings = route_warnings(a)
+    if nav_match is not None and nav_match < NAV_MIN_MATCH:
+        waypoints = []
+        warnings.append(WARN_NAV_DIFFERS)
+    path = cap_path(a.path)
+    streets = [s for s, _ in sorted(a.street_lengths.items(), key=lambda kv: -kv[1])][:2]
+    (o_lat, o_lon), (d_lat, d_lon) = origin, destination
+    course = {
+        "id": f"L4-G-{o_lat:.3f}-{o_lon:.3f}-{d_lat:.3f}-{d_lon:.3f}-{path_hash(path)}",
+        "level": GOAL_LEVEL,
+        "title": f"{'·'.join(streets)} 경유 목표 경로" if streets else "목표 경로",
+        "distanceM": a.distance_m,
+        "destination": {"lat": path[-1][0], "lon": path[-1][1]},
+        "path": path,
+        "waypoints": waypoints,
+        "maneuvers": maneuvers_json(a),
+        "skillCounts": dict(sorted(a.skill_counts.items())),
+        "warnings": warnings,
+        "debug": {"navMatch": nav_match, **({"road": a.road.as_debug()} if a.road is not None else {})},
+    }
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "origin": {"lat": o_lat, "lon": o_lon},
+        "generatedAt": (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        # 목표 경로는 서버가 고른 코스가 아니라 "골랐어요" 문장 대신, 신호 정보 없는 좌회전이 있을 때만 알린다
+        "dataNotes": route_notes(
+            a, signals, zones, roads, NOTE_GOAL_UNKNOWN_LEFT if a.skill_counts.get(LEFT_TURN_UNKNOWN) else None
+        ),
+        "attributions": attributions(route_attribution(a, signals, zones, roads)),
+        "courses": [course],
     }

@@ -388,7 +388,7 @@ def test_missing_zone_and_road_files_still_serve_courses():
         resp = client.get(URL)
         assert client.app.state.zones is None and client.app.state.roads is None
     assert resp.status_code == 200
-    assert not any("보호구역" in n or "노드링크" in n for n in resp.json()["dataNotes"])
+    assert not any("보호구역" in n or "노드링크" in n for n in resp.json()["dataNotes"] + resp.json()["attributions"])
     assert "road" not in resp.json()["courses"][0]["debug"]
 
 
@@ -479,7 +479,7 @@ def test_route_skills_ok_and_cached():
         second = client.get(ROUTE_URL)
     assert first.status_code == 200 and second.json() == first.json()
     body = first.json()
-    assert set(body) == {"schemaVersion", "distanceM", "skillCounts", "maneuvers", "warnings", "dataNotes"}
+    assert set(body) == {"schemaVersion", "distanceM", "skillCounts", "maneuvers", "warnings", "dataNotes", "attributions"}
     assert body["skillCounts"] == {"LEFT_TURN_UNKNOWN": 1, "RIGHT_TURN": 1}
     assert stats.get("nav") == 1  # 두 번째는 캐시
 
@@ -544,3 +544,275 @@ def test_graphhopper_path_shape_is_validated():
     bad_coord = {**ok, "points": {"coordinates": [[129.0, "35"], [129.0, 35.1]]}}
     bad_sign = {**ok, "instructions": [{"sign": "2", "interval": [0, 1]}]}
     assert not any(valid_path(p) for p in (bad_interval, bad_coord, bad_sign))
+
+
+GOAL_URL = "/v1/goal-course?fromLat=35.231&fromLon=129.084&toLat=35.221&toLon=129.087"
+
+
+def test_goal_course_is_one_level4_course_with_destination_and_cached():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert "algorithm" not in body  # round_trip이 아니라 점 대 점(내비 확인도 점 대 점)
+        seen.append(body["points"])
+        return httpx.Response(200, json={"paths": [make_gh_path([0, -2, 0, 0, -2, 0, 0], distance=900)]})
+
+    client, stats = make_client(handler)
+    with client:
+        first = client.get(GOAL_URL)
+        second = client.get(GOAL_URL)
+    assert first.status_code == 200 and second.json() == first.json()
+    body = first.json()
+    assert set(body) == {"schemaVersion", "origin", "generatedAt", "dataNotes", "attributions", "courses"}
+    assert body["origin"] == {"lat": 35.231, "lon": 129.084}
+    (c,) = body["courses"]
+    assert set(c) == {"id", "level", "title", "distanceM", "destination", "path", "waypoints", "maneuvers", "skillCounts", "warnings", "debug"}
+    assert c["level"] == 4 and c["id"].startswith("L4-G-35.231-129.084-35.221-129.087-")
+    assert c["destination"] == {"lat": c["path"][-1][0], "lon": c["path"][-1][1]}
+    assert len(c["waypoints"]) <= 2 and c["skillCounts"] == {"LEFT_TURN_UNKNOWN": 2}
+    # 경로 1회 + 내비 확인(첫 묶음에서 일치). 두 번째 요청은 캐시
+    assert seen[0] == [[129.084, 35.231], [129.087, 35.221]]
+    assert all(p[-1] == [129.087, 35.221] for p in seen[1:])  # 편도: 끝점이 도착지
+    assert stats["nav"] == len(seen) and len(seen) == 1 + 4
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "fromLat=35.231&fromLon=129.084&toLat=35.158",  # 빠짐
+        "fromLat=30&fromLon=129.084&toLat=35.158&toLon=129.059",  # 한국 밖
+        "fromLat=35.231&fromLon=129.084&toLat=35.158&toLon=129.059&level=4",  # 모르는 인자
+        "fromLat=35.231&fromLon=129.084&toLat=35.158&toLon=129.059&toLon=129.059",  # 중복 인자
+        "fromLat=35.231&fromLon=129.084&toLat=35.231&toLon=129.0841",  # 너무 가깝다
+        "fromLat=35.231&fromLon=129.084&toLat=35.9&toLon=129.084",  # 직선 70km
+    ],
+)
+def test_goal_course_rejects_bad_input(query):
+    client, stats = make_client(ok_handler)
+    with client:
+        assert_error(client.get("/v1/goal-course?" + query), 400, "INVALID_ARGUMENT")
+    assert stats.get("nav", 0) == 0
+
+
+def test_goal_course_without_route_is_404():
+    client, _ = make_client(lambda r: httpx.Response(400, json={"message": "Connection between locations not found"}))
+    with client:
+        resp = client.get(GOAL_URL)
+    assert_error(resp, 404, "NO_COURSE")
+    assert resp.json()["error"]["message"] == "두 지점 사이 경로를 찾을 수 없습니다"
+
+
+def test_goal_course_graphhopper_down_is_503_and_remembered():
+    def down(request):
+        raise httpx.ConnectError("refused")
+
+    client, stats = make_client(down)
+    with client:
+        assert_error(client.get(GOAL_URL), 503, "UPSTREAM_UNAVAILABLE")
+        assert_error(client.get(GOAL_URL), 503, "UPSTREAM_UNAVAILABLE")
+    assert stats["nav"] == 1  # 두 번째는 실패 기억(negative cache)으로 경로 엔진을 부르지 않는다
+
+
+# --- 지도 타일(PMTiles) ---
+
+
+def tiles_client(tmp_path, data: bytes | None = b"PMTiles" + bytes(range(256)) * 4):
+    path = tmp_path / "korea.pmtiles"
+    if data is not None:
+        path.write_bytes(data)
+    gh = GraphHopperClient("http://gh.test", transport=httpx.MockTransport(ok_handler))
+    settings = Settings(seeds=2, signals_file=Path("/nonexistent"), tiles_file=path)
+    return TestClient(create_app(settings, client=gh)), data
+
+
+def test_tiles_answer_range_requests_with_206(tmp_path, caplog):
+    import logging
+
+    client, data = tiles_client(tmp_path)
+    with client, caplog.at_level(logging.INFO, logger="tarang_course"):
+        r = client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=0-6"})
+        assert r.status_code == 206 and r.content == b"PMTiles"
+        assert r.headers["content-range"] == f"bytes 0-6/{len(data)}"
+        assert r.headers["content-type"] == "application/vnd.pmtiles"
+        assert r.headers["cache-control"] == "public, max-age=86400"
+        assert r.headers["x-content-type-options"] == "nosniff"
+        mid = client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=100-199"})
+        assert mid.status_code == 206 and mid.content == data[100:200]
+        # Range 없는 GET은 파일 전체(운영 692MB)라 받지 않는다(보안 점검 M3)
+        assert client.get("/tiles/korea.pmtiles").status_code == 416
+        head = client.head("/tiles/korea.pmtiles")
+        assert head.status_code == 200 and head.content == b"" and int(head.headers["content-length"]) == len(data)
+        assert head.headers["accept-ranges"] == "bytes"
+        bad = client.get("/tiles/korea.pmtiles", headers={"Range": f"bytes={len(data) + 10}-{len(data) + 20}"})
+        assert bad.status_code == 416
+    # 성공한 타일 요청은 줄마다 남기지 않고, 실패(416)만 남긴다
+    tile_logs = [r for r in caplog.records if r.getMessage() == "request" and r.fields["path"] == "/tiles/korea.pmtiles"]
+    assert [r.fields["status"] for r in tile_logs] == [416, 416]
+
+
+def test_missing_tiles_file_is_404_and_no_other_paths(tmp_path):
+    client, _ = tiles_client(tmp_path, data=None)
+    with client:
+        assert_error(client.get("/tiles/korea.pmtiles"), 404, "NOT_FOUND")
+        assert client.get("/tiles/korea.pmtiles").headers["cache-control"] == "no-store"
+        # 고정 경로 하나뿐: 다른 이름·상위 경로는 라우트가 없다
+        for path in ("/tiles/other.pmtiles", "/tiles/../data/MANIFEST.json", "/tiles/%2e%2e/pyproject.toml"):
+            assert client.get(path).status_code == 404
+
+
+def test_course_responses_stay_no_store(tmp_path):
+    client, _ = tiles_client(tmp_path)
+    with client:
+        assert client.get("/healthz").headers["cache-control"] == "no-store"
+
+
+# --- 접속자별 한도(프록시가 넘긴 접속자 IP, 보안 점검 M2) ---
+
+
+def held_app(**overrides):
+    release = asyncio.Event()
+
+    async def held(request):
+        await release.wait()
+        return ok_handler(request)
+
+    gh = GraphHopperClient("http://gh.test", transport=httpx.MockTransport(held))
+    settings = Settings(seeds=2, max_inflight=4, signals_file=Path("/nonexistent"), **overrides)
+    return create_app(settings, client=gh), release
+
+
+def test_one_client_cannot_hold_two_generation_slots():
+    """한 접속자가 서로 다른 좌표로 동시에 보내면 두 번째는 429. 다른 접속자는 전역 한도 안에서 그대로 만든다."""
+    app, release = held_app()
+
+    async def go():
+        transport = httpx.ASGITransport(app=app)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+                a = {"X-Real-IP": "203.0.113.7"}
+                first = asyncio.create_task(c.get("/v1/courses?lat=35.231&lon=129.084&level=1", headers=a))
+                await asyncio.sleep(0.05)
+                second = await c.get("/v1/courses?lat=35.300&lon=129.084&level=1", headers=a)
+                same_key = asyncio.create_task(c.get("/v1/courses?lat=35.231&lon=129.084&level=1&count=1", headers=a))
+                other = asyncio.create_task(c.get("/v1/courses?lat=35.300&lon=129.084&level=1", headers={"X-Real-IP": "198.51.100.9"}))
+                await asyncio.sleep(0.05)
+                release.set()
+                return await first, second, await same_key, await other
+
+    first, second, same_key, other = asyncio.run(go())
+    assert first.status_code == 200 and same_key.status_code == 200  # 같은 키 합류는 새 생성이 아니다
+    assert_error(second, 429, "RATE_LIMITED")
+    assert int(second.headers["retry-after"]) >= 1
+    assert other.status_code == 200
+
+
+def test_client_request_window_limit():
+    client, _ = make_client(ok_handler, client_max_requests=3, client_window_s=60)
+    h = {"X-Real-IP": "203.0.113.7"}
+    with client:
+        codes = [client.get(URL, headers=h).status_code for _ in range(3)]
+        limited = client.get(URL, headers=h)
+        other = client.get(URL, headers={"X-Real-IP": "198.51.100.9"})
+        direct = [client.get(URL).status_code for _ in range(5)]  # 프록시를 거치지 않은 호출(헤더 없음)은 기존 동작
+    assert codes == [200, 200, 200] and other.status_code == 200 and direct == [200] * 5
+    assert_error(limited, 429, "RATE_LIMITED")
+    assert 1 <= int(limited.headers["retry-after"]) <= 60
+
+
+def test_client_table_is_bounded_and_ip_is_not_logged(caplog):
+    import logging
+
+    client, _ = make_client(ok_handler, client_max_requests=1, client_table_max=5)
+    with client, caplog.at_level(logging.INFO, logger="tarang_course"):
+        for i in range(20):
+            client.get(URL, headers={"X-Real-IP": f"203.0.113.{i}"})
+        assert len(client.app.state.clients) <= 5
+        client.get(URL, headers={"X-Real-IP": "203.0.113.19"})  # 한도 걸림
+    text = " ".join(f"{r.getMessage()} {getattr(r, 'fields', '')}" for r in caplog.records)
+    assert "203.0.113" not in text
+    assert any(r.getMessage() == "client_limited" for r in caplog.records)
+
+
+def test_spoofed_client_header_list_uses_only_the_proxy_value():
+    """X-Real-IP는 Caddy가 덮어쓴다. 값이 여러 개(쉼표)면 이상한 요청이라 마지막 값만 쓴다."""
+    client, _ = make_client(ok_handler, client_max_requests=1)
+    with client:
+        assert client.get(URL, headers={"X-Real-IP": "1.1.1.1, 203.0.113.7"}).status_code == 200
+        assert client.get(URL, headers={"X-Real-IP": "9.9.9.9, 203.0.113.7"}).status_code == 429
+
+
+# --- 타일 Range 규칙(M3) ---
+
+
+def test_tiles_get_requires_one_bounded_range(tmp_path):
+    client, data = tiles_client(tmp_path, data=b"PMTiles" + bytes(3000))
+    with client:
+        assert client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=0-6"}).status_code == 206  # 앱 probe
+        assert client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=0-16383"}).status_code == 206  # 헤더+루트(끝을 넘으면 파일 끝까지)
+        whole = client.get("/tiles/korea.pmtiles")
+        assert whole.status_code == 416 and whole.headers["content-range"] == f"bytes */{len(data)}"
+        for bad in ("bytes=0-6,10-20", "bytes=-100", "bytes=abc", "items=0-6", "bytes=5-2"):
+            assert client.get("/tiles/korea.pmtiles", headers={"Range": bad}).status_code == 416, bad
+        assert client.head("/tiles/korea.pmtiles").status_code == 200
+
+
+def test_tiles_range_size_cap(tmp_path, monkeypatch):
+    from tarang_course import server
+
+    monkeypatch.setattr(server, "TILES_MAX_RANGE_BYTES", 1000)
+    client, _ = tiles_client(tmp_path, data=b"PMTiles" + bytes(5000))
+    with client:
+        assert client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=0-999"}).status_code == 206
+        assert client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=0-1000"}).status_code == 416
+        assert client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=100-"}).status_code == 416  # 끝까지 4,907바이트
+        assert client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=4500-"}).status_code == 206
+
+
+def test_tile_requests_are_logged_as_one_line_per_minute(tmp_path, caplog, monkeypatch):
+    import logging
+
+    from tarang_course import server
+
+    client, _ = tiles_client(tmp_path)
+    with client, caplog.at_level(logging.INFO, logger="tarang_course"):
+        for _ in range(3):
+            client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=0-9"})
+        stats = client.app.state.tile_stats
+        stats["since"] -= server.TILES_LOG_WINDOW_S + 1  # 1분이 지난 것으로
+        client.get("/tiles/korea.pmtiles", headers={"Range": "bytes=0-9"})
+    (line,) = [r for r in caplog.records if r.getMessage() == "tiles"]
+    assert line.fields["requests"] == 3 and line.fields["bytes"] == 30
+    assert not any(r.getMessage() == "request" and r.fields["path"] == "/tiles/korea.pmtiles" for r in caplog.records)
+
+
+# --- 로그의 좌표는 소수 2자리(L1), healthz 캐시(L9) ---
+
+
+def test_route_logs_round_coordinates_to_two_decimals(caplog):
+    import logging
+
+    client, _ = make_client(ok_handler)
+    with client, caplog.at_level(logging.INFO, logger="tarang_course"):
+        client.get("/v1/goal-course?fromLat=35.2314&fromLon=129.0846&toLat=35.2207&toLon=129.0868")
+        client.get("/v1/goal-course?fromLat=35.2314&fromLon=129.0846&toLat=35.2207&toLon=129.0868")
+        client.get("/v1/courses?lat=35.2314&lon=129.0846&level=1")
+    logged = [getattr(r, "fields", {}) for r in caplog.records]
+    coords = [v for f in logged for k, v in f.items() if k in ("from", "to", "lat", "lon")]
+    assert coords and all(round(x, 2) == x for c in coords for x in (c if isinstance(c, list) else [c]))
+    assert "35.231" not in " ".join(str(f) for f in logged)
+
+
+def test_healthz_caches_the_graphhopper_check():
+    calls = {"n": 0}
+
+    def handler(request):
+        if request.url.path == "/health":
+            calls["n"] += 1
+        return ok_handler(request)
+
+    client, _ = make_client(handler)
+    with client:
+        for _ in range(5):
+            assert client.get("/healthz").json() == {"status": "ok", "graphhopper": "ok"}
+    assert calls["n"] == 1

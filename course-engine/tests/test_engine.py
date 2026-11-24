@@ -1,5 +1,6 @@
 import asyncio
 import re
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -42,7 +43,7 @@ def run(by_seed: dict, level: int = 1, count: int = 3, signals: SignalIndex | No
 
 def test_response_matches_course_contract():
     body = run({0: make_gh_path([2, 2, 3], distance=1800)}, count=1)
-    assert set(body) == {"schemaVersion", "origin", "generatedAt", "dataNotes", "courses"}
+    assert set(body) == {"schemaVersion", "origin", "generatedAt", "dataNotes", "attributions", "courses"}
     assert body["schemaVersion"] == 1
     assert body["origin"] == {"lat": 35.2310, "lon": 129.0840}
     assert body["generatedAt"] == "2026-10-22T08:00:00Z"
@@ -59,7 +60,8 @@ def test_response_matches_course_contract():
     assert c["warnings"] == []
     assert c["debug"] == {"seed": 0, "penalty": 0, "violations": [], "navMatch": None}
     assert c["title"]
-    assert engine.NOTE_OSM in body["dataNotes"]
+    # 출처 표기는 사용자 안내(dataNotes)와 나눠 attributions에 둔다
+    assert body["attributions"] == [engine.NOTE_OSM] and engine.NOTE_OSM not in body["dataNotes"]
 
 
 def test_strict_candidate_wins_and_no_fallback_note():
@@ -80,7 +82,7 @@ def test_strict_candidate_wins_and_no_fallback_note():
 def test_strict_courses_sorted_shortest_first():
     body = run({0: make_gh_path([2, 2], distance=2600), 1: make_gh_path([2], distance=1500), 2: make_gh_path([3, 3, 3], distance=2000)})
     assert [c["distanceM"] for c in body["courses"]] == [1500, 2000, 2600]
-    assert len(body["dataNotes"]) == 2  # 비보호 간주 + 출처
+    assert body["dataNotes"] == [engine.NOTE_UNKNOWN_LEFT] and body["attributions"] == [engine.NOTE_OSM]
 
 
 def test_fallback_when_nothing_is_strict_ranks_by_fewest_violations():
@@ -110,12 +112,11 @@ def test_fallback_when_nothing_is_strict_ranks_by_fewest_violations():
     assert body["dataNotes"] == [
         "신호등 정보가 없는 좌회전은 어려운 쪽으로 보고 골랐어요",
         "1단계 조건에 딱 맞는 코스가 없어 가장 가까운 코스를 골랐어요",
-        engine.NOTE_OSM,
     ]
     for c in body["courses"]:
         for text in c["warnings"]:
             assert not JARGON.search(text), text
-    for text in body["dataNotes"][:-1]:
+    for text in body["dataNotes"]:
         assert not JARGON.search(text), text
 
 
@@ -188,7 +189,8 @@ def test_title_uses_street_names():
 
 def test_signal_data_attribution_goes_before_osm():
     body = run({0: make_gh_path([2], distance=2000)}, signals=SignalIndex([], ["신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)"]))
-    assert body["dataNotes"][-2:] == ["신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)", engine.NOTE_OSM]
+    assert body["attributions"] == ["신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)", engine.NOTE_OSM]
+    assert not any("공공데이터" in n for n in body["dataNotes"])
 
 
 def test_course_id_changes_when_path_changes():
@@ -268,12 +270,12 @@ def test_route_skills_breaks_down_a_point_to_point_route():
     body = asyncio.run(
         engine.route_skills(RouteClient({}), SignalIndex([[lat, lon]]), (35.0, 129.0), (35.05, 129.0))
     )
-    assert set(body) == {"schemaVersion", "distanceM", "skillCounts", "maneuvers", "warnings", "dataNotes"}
+    assert set(body) == {"schemaVersion", "distanceM", "skillCounts", "maneuvers", "warnings", "dataNotes", "attributions"}
     assert body["distanceM"] == 4200
     assert body["skillCounts"] == {"LEFT_TURN_SIGNALIZED": 1, "LEFT_TURN_UNKNOWN": 1, "RIGHT_TURN": 1}
     assert all(set(m) == MANEUVER_KEYS for m in body["maneuvers"])
     assert body["warnings"] == ["신호등 정보가 없는 좌회전 1곳 — 출발 전에 지도에서 확인해 주세요"]
-    assert body["dataNotes"][-1] == engine.NOTE_OSM
+    assert body["dataNotes"] == [engine.NOTE_UNKNOWN_LEFT] and body["attributions"] == [engine.NOTE_OSM]
 
 
 def test_route_skills_without_route_is_no_course():
@@ -365,3 +367,177 @@ def test_passed_nav_deadline_sends_no_nav_requests():
     p = asyncio.run(go())
     assert client.nav_calls == 0
     assert [p.nav[c.seed][1] for c in p.chosen] == [None]
+
+
+class LowThenHangClient(FakeClient):
+    """내비 확인 첫 NAV_BATCH개는 코스와 딴판인 경로를 바로(block_s만큼 이벤트 루프를 막고) 주고, 그다음은 끝없이 기다린다."""
+
+    def __init__(self, block_s=0.0):
+        super().__init__({})
+        self.block_s = block_s
+        self.nav_calls = 0
+
+    async def route(self, points, custom_model=None):
+        self.nav_calls += 1
+        if self.nav_calls > engine.NAV_BATCH:
+            await asyncio.sleep(10)
+        time.sleep(self.block_s)  # 응답은 왔지만 그사이 마감이 지나간 경우
+        lat, lon = points[0]
+        return {"points": {"coordinates": [[lon, lat], [lon + 0.01, lat], [lon, lat]]}}
+
+
+@pytest.mark.parametrize("block_s, deadline_s", [(0.0, 0.2), (0.15, 0.1)])
+def test_nav_deadline_keeps_the_low_match_it_already_measured(block_s, deadline_s):
+    """마감에 걸려도(다음 묶음이 안 끝남 / 다음 묶음 전에 마감) 이미 잰 낮은 일치도를 버리고 None(통과)으로 주지 않는다."""
+    a = engine.analyze(make_gh_path([2, 2, 2, 2, 2], distance=1400), SignalIndex([]))
+
+    async def go():
+        deadline = asyncio.get_running_loop().time() + deadline_s
+        return await engine.nav_waypoints(LowThenHangClient(block_s), 35.0, 129.0, a, deadline)
+
+    _, match = asyncio.run(go())
+    assert match is not None and match < engine.NAV_MIN_MATCH
+
+
+def test_fallback_when_no_course_passes_nav_prefers_fewer_violations(monkeypatch):
+    """통과 코스가 없을 때 대체 1개: 단계 조건 위반이 적은 쪽이 먼저, 그 안에서 일치도가 높은 쪽."""
+    strict = engine.score(engine.LEVELS[1], 0, engine.analyze(make_gh_path([2, 2], distance=1500), SignalIndex([])))
+    off = engine.score(engine.LEVELS[1], 1, engine.analyze(make_gh_path([-2] * 5, distance=1600), SignalIndex([])))
+    strict2 = engine.score(engine.LEVELS[1], 2, engine.analyze(make_gh_path([2, 2, 2], distance=1700), SignalIndex([])))
+    assert strict.penalty == strict2.penalty == 0 and off.penalty == 5
+    match = {1500: 0.93, 1600: 0.945, 1700: 0.94}
+
+    async def fake_nav(client, lat, lon, a, deadline=None):
+        return [], match[a.distance_m]
+
+    monkeypatch.setattr(engine, "nav_waypoints", fake_nav)
+    chosen, _ = asyncio.run(
+        engine.choose_navigable(FakeClient({}), engine.LEVELS[1], [off, strict, strict2], 3, 35.0, 129.0, frozenset())
+    )
+    assert [c.seed for c in chosen] == [2]
+
+
+def test_nav_deadline_log_tells_unverified_from_measured_low(caplog):
+    """마감 때 확인 없이 나간 코스(seed)와 일부만 재서 낮게 나와 빠진 코스 수를 로그에서 가를 수 있다."""
+    by_seed = {s: make_gh_path([2] * (s + 1), distance=1500 + 100 * s) for s in range(3)}
+    client = LowThenHangClient()
+    client.by_seed = by_seed
+
+    async def go():
+        deadline = asyncio.get_running_loop().time() + 0.2
+        return await engine.plan(client, SignalIndex([]), 35.0, 129.0, 1, 3, seeds=3, now=NOW, nav_deadline=deadline)
+
+    with caplog.at_level("INFO", logger="tarang_course.engine"):
+        p = asyncio.run(go())
+    (rec,) = [r for r in caplog.records if r.getMessage() == "courses_generated"]
+    f = rec.fields
+    assert f["nav_cut"] is True and f["nav_dropped_low"] == 1
+    assert sorted(f["nav_unverified_seeds"]) == sorted(c.seed for c in p.chosen) and len(p.chosen) == 2
+
+
+def one_way(signs: list[int]) -> dict:
+    """make_gh_path에서 출발점으로 돌아오는 마지막 점을 뺀 편도 경로(정북 100m 간격)."""
+    p = make_gh_path(signs, distance=100.0 * (len(signs) + 1))
+    p["points"]["coordinates"] = p["points"]["coordinates"][:-1]
+    p["instructions"][-1]["interval"] = [len(signs) + 1, len(signs) + 1]
+    return p
+
+
+class GoalClient(FakeClient):
+    """점 대 점 경로는 항상 gh_path. 내비 확인 요청 점을 기록한다. nav_path가 있으면 내비 확인에는 그것을 준다."""
+
+    def __init__(self, gh_path, nav_path=None):
+        super().__init__({})
+        self.gh_path, self.nav_path = gh_path, nav_path
+        self.route_calls = []
+
+    async def route(self, points, custom_model=None):
+        self.route_calls.append(points)
+        if len(points) == 2 or self.nav_path is None:
+            return self.gh_path
+        return self.nav_path
+
+
+ORIGIN, DEST = (35.0, 129.0), (35.0072, 129.0)
+
+
+def test_goal_course_waypoints_sit_just_after_the_practice_turns():
+    from tarang_course.geo import cumulative, haversine, point_at
+
+    client = GoalClient(one_way([0, -2, 0, 0, -2, 0, 0]))  # 좌회전 200m·500m, 전체 800m
+    body = asyncio.run(engine.goal_course(client, SignalIndex([]), ORIGIN, DEST, now=NOW))
+    (c,) = body["courses"]
+    assert c["level"] == 4 and c["id"] == f"L4-G-35.000-129.000-35.007-129.000-{engine.path_hash(c['path'])}"
+    assert c["debug"]["navMatch"] == 1.0 and engine.WARN_NAV_DIFFERS not in c["warnings"]
+    cum = cumulative(c["path"])
+    expected = [point_at(c["path"], cum, s)[:2] for s in (230, 530)]  # 연습 회전 30m 뒤
+    assert len(c["waypoints"]) == 2
+    for w, (lat, lon) in zip(c["waypoints"], expected):
+        assert haversine(*w, lat, lon) < 1
+    # 편도 확인: 출발 → 경유지 2개 → 도착
+    nav = client.route_calls[1]
+    assert nav[0] == ORIGIN and nav[-1] == DEST and len(nav) == 4
+    assert c["destination"] == {"lat": c["path"][-1][0], "lon": c["path"][-1][1]}
+    assert c["skillCounts"] == {"LEFT_TURN_UNKNOWN": 2} and body["attributions"] == [engine.NOTE_OSM]
+    # 목표 경로: 순환 코스의 "골랐어요" 문장 대신, 신호 정보 없는 좌회전이 있을 때만 목표 경로 문장
+    assert body["dataNotes"] == [engine.NOTE_GOAL_UNKNOWN_LEFT]
+
+
+def test_goal_course_drops_waypoints_when_no_pair_makes_the_nav_follow():
+    detour = {"points": {"coordinates": [[129.0, 35.0], [129.01, 35.0], [129.0, 35.0072]]}}
+    client = GoalClient(one_way([0, -2, 0, 0, -2, 0, 0]), nav_path=detour)
+    (c,) = asyncio.run(engine.goal_course(client, SignalIndex([]), ORIGIN, DEST, now=NOW))["courses"]
+    assert c["waypoints"] == [] and c["debug"]["navMatch"] < engine.NAV_MIN_MATCH
+    assert c["warnings"][-1] == engine.WARN_NAV_DIFFERS
+    assert len(client.route_calls) == 1 + engine.NAV_MAX_PAIRS  # 후보를 모두 시험했다
+
+
+def test_goal_course_unverified_keeps_turn_waypoints():
+    class NoNav(GoalClient):
+        async def route(self, points, custom_model=None):
+            if len(points) > 2:
+                raise UpstreamUnavailable("down")
+            return self.gh_path
+
+    (c,) = asyncio.run(engine.goal_course(NoNav(one_way([0, -2, 0, 0, -2, 0, 0])), SignalIndex([]), ORIGIN, DEST, now=NOW))["courses"]
+    assert len(c["waypoints"]) == 2 and c["debug"]["navMatch"] is None and engine.WARN_NAV_DIFFERS not in c["warnings"]
+
+
+def test_nav_waypoints_default_is_still_a_loop_back_to_the_origin():
+    calls = []
+
+    class Rec(FakeClient):
+        async def route(self, points, custom_model=None):
+            calls.append(points)
+            return nav_300m_north(points)
+
+    a = engine.analyze(make_gh_path([2, 2], distance=1500), SignalIndex([]))
+    asyncio.run(engine.nav_waypoints(Rec({}), 35.0, 129.0, a))
+    assert calls and all(p[0] == (35.0, 129.0) and p[-1] == (35.0, 129.0) and len(p) == 4 for p in calls)
+
+
+def test_long_goal_path_is_capped_and_turn_distances_stay_on_the_original_path():
+    from tarang_course.geo import haversine
+
+    # 6,000점(1m 간격, 좌우 0.3m 흔들림) 경로 → 4,000점 이하
+    n = 6000
+    coords = [[129.0 + (0.000003 if k % 2 else 0.0), 35.0 + k * 0.000009] for k in range(n)]
+    gh = {"distance": 5400.0, "points": {"type": "LineString", "coordinates": coords},
+          "instructions": [{"sign": 0, "street_name": "a", "interval": [0, 3000], "distance": 2700.0},
+                           {"sign": -2, "street_name": "b", "interval": [3000, n - 1], "distance": 2700.0},
+                           {"sign": 4, "street_name": "", "interval": [n - 1, n - 1], "distance": 0.0}]}
+    a = engine.analyze(gh, SignalIndex([]))
+    (c,) = asyncio.run(engine.goal_course(GoalClient(gh), SignalIndex([]), (35.0, 129.0), (35.054, 129.0), now=NOW))["courses"]
+    assert len(a.path) == n and len(c["path"]) <= engine.MAX_PATH_POINTS
+    assert c["path"][0] == a.path[0] and haversine(*c["path"][-1], *a.path[-1]) < 0.2
+    assert [m["distanceFromStartM"] for m in c["maneuvers"]] == [m.distance_from_start_m for m in a.maneuvers]
+    assert c["id"].endswith(engine.path_hash(c["path"]))
+    short = engine.cap_path([[35.0, 129.0], [35.001, 129.0]])
+    assert short == [[35.0, 129.0], [35.001, 129.0]]
+
+
+def test_goal_course_without_unknown_left_has_no_left_note():
+    client = GoalClient(one_way([0, 2, 0, 0, 2, 0, 0]))
+    body = asyncio.run(engine.goal_course(client, SignalIndex([]), ORIGIN, DEST, now=NOW))
+    assert body["dataNotes"] == [] and body["attributions"] == [engine.NOTE_OSM]
+    assert engine.NOTE_UNKNOWN_LEFT not in body["dataNotes"]

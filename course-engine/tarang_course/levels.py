@@ -20,7 +20,7 @@ from .analysis import (
     SCHOOL_ZONE,
     U_TURN,
 )
-from .roads import FAST_ROAD, WIDE_ROAD
+from .roads import FAST_ROAD, MAJOR_ROAD, WIDE_ROAD
 from .zones import ACCIDENT_HOTSPOTS, ELDERLY_ZONES, SCHOOL_ZONES
 
 BLOCK_MOTORWAY_TRUNK = {"if": "road_class == MOTORWAY || road_class == TRUNK || road_class_link", "multiply_by": "0"}
@@ -65,7 +65,8 @@ LEVELS: dict[int, LevelSpec] = {
         },
         max_counts={LEFT_TURN_UNKNOWN: 0, LEFT_TURN_SIGNALIZED: 2, U_TURN: 0, ROUNDABOUT: 0},
         zone_factors=AVOID_ZONES,
-        max_road_stretches={FAST_ROAD: 0, WIDE_ROAD: 0},
+        # MAJOR_ROAD: 제한속도를 모르는 간선. 금정구 레이어에는 없는 값이라 부산 결과는 그대로다
+        max_road_stretches={FAST_ROAD: 0, WIDE_ROAD: 0, MAJOR_ROAD: 0},
     ),
     2: LevelSpec(
         level=2,
@@ -170,4 +171,5 @@ MORE_THAN_LEVEL = {
     ROUNDABOUT: "회전교차로가 {n}곳 있어요",
     FAST_ROAD: "제한속도 50km/h보다 빠른 길이 {n}구간 있어요",
     WIDE_ROAD: "편도 3차로 이상 큰길이 {n}구간 있어요",
+    MAJOR_ROAD: "제한속도 정보가 없는 큰길이 {n}구간 있어요",
 }

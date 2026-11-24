@@ -23,9 +23,11 @@ from shapely.ops import unary_union
 from .geo import cumulative, haversine
 
 ZONES_DIR = Path(__file__).resolve().parent.parent / "data" / "public" / "zones"
+# 파일 이름은 {범위}_{종류}.geojson(scripts/collect_zones.py build --region busan|korea). 서버 기본은 korea, 없으면 busan
 SCHOOL_FILE = "busan_school_zones.geojson"
 ELDERLY_FILE = "busan_elderly_zones.geojson"
 HOTSPOT_FILE = "busan_accident_hotspots.geojson"
+REGIONS = ("korea", "busan")
 
 SCHOOL_ZONES = "school_zones"
 ELDERLY_ZONES = "elderly_zones"
@@ -97,7 +99,12 @@ class ZoneLayer:
         self._school_lon = np.array([f.lon for f in school])
         self._school_kmh = np.array([f.speed_limit_kmh for f in school])
         self.elderly = elderly
+        self._elderly_lat = np.array([f.lat for f in elderly])
+        self._elderly_lon = np.array([f.lon for f in elderly])
         self.hotspots = hotspots  # shapely Polygon (lon, lat)
+        centroids = [h.centroid for h in hotspots]
+        self._hot_lat = np.array([c.y for c in centroids])
+        self._hot_lon = np.array([c.x for c in centroids])
         self.buffer_m = buffer_m
         self.attribution = [ATTRIBUTION] if attribution is None else attribution
 
@@ -130,17 +137,19 @@ class ZoneLayer:
     def _area(self, area_id: str, frame: LocalFrame, radius_m: float, clear_origin: bool):
         """반경 안 구역을 합치고 단순화한 (lon, lat) 도형. 없으면 None."""
         reach = radius_m + self.buffer_m
+        # 한국 전체 레이어는 시설 수만 개라 위경도 사각형으로 먼저 거르고(numpy) 남은 것만 거리를 잰다
         if area_id == ACCIDENT_HOTSPOTS:
-            parts = []
-            for poly in self.hotspots:
-                c = poly.centroid
-                if haversine(frame.lat0, frame.lon0, c.y, c.x) <= reach + 500:
-                    parts.append(frame.to_local(poly))
+            parts = [
+                frame.to_local(self.hotspots[i])
+                for i in self._near(self._hot_lat, self._hot_lon, frame, reach + 500)
+                if haversine(frame.lat0, frame.lon0, self._hot_lat[i], self._hot_lon[i]) <= reach + 500
+            ]
         else:
             facilities = self.school if area_id == SCHOOL_ZONES else self.elderly
+            lat, lon = (self._school_lat, self._school_lon) if area_id == SCHOOL_ZONES else (self._elderly_lat, self._elderly_lon)
             parts = [
                 Point(frame.xy(f.lat, f.lon)).buffer(self.buffer_m, quad_segs=CIRCLE_QUAD_SEGS)
-                for f in facilities
+                for f in (facilities[i] for i in self._near(lat, lon, frame, reach))
                 if haversine(frame.lat0, frame.lon0, f.lat, f.lon) <= reach
             ]
         if clear_origin:
@@ -152,6 +161,15 @@ class ZoneLayer:
         if merged.is_empty:
             return None
         return shapely.set_precision(frame.to_lonlat(merged), 1e-5)  # 약 1m. 요청 본문을 줄인다
+
+    @staticmethod
+    def _near(lat: np.ndarray, lon: np.ndarray, frame: "LocalFrame", reach_m: float) -> np.ndarray:
+        """frame 중심에서 reach_m 사각형 안 인덱스(원래 순서). 거리 판정은 부르는 쪽이 한다."""
+        if len(lat) == 0:
+            return np.zeros(0, dtype=int)
+        dlat = reach_m / M_PER_DEG_LAT * 1.01
+        dlon = reach_m / frame.kx * 1.01
+        return np.flatnonzero((np.abs(lat - frame.lat0) <= dlat) & (np.abs(lon - frame.lon0) <= dlon))
 
     def school_entries(self, path: list[list[float]]) -> list[SchoolEntry]:
         """경로가 어린이보호구역(시설 중심 buffer_m 원)에 들어가는 지점. 출발지가 구역 안이면 0m 지점.
@@ -201,13 +219,15 @@ def _facilities(path: Path, default_kmh: int) -> list[Facility]:
     return out
 
 
-def load_zone_layer(directory: Path = ZONES_DIR, buffer_m: float = DEFAULT_BUFFER_M) -> ZoneLayer:
-    """부산 GeoJSON 3종을 읽는다. 파일이 없으면 FileNotFoundError."""
-    school = _facilities(directory / SCHOOL_FILE, SCHOOL_DEFAULT_KMH)
-    elderly = _facilities(directory / ELDERLY_FILE, SCHOOL_DEFAULT_KMH)
+def load_zone_layer(directory: Path = ZONES_DIR, buffer_m: float = DEFAULT_BUFFER_M, region: str = "busan") -> ZoneLayer:
+    """{region}_*.geojson 3종을 읽는다(busan: 부산, korea: 한국 전체). 파일이 없으면 FileNotFoundError."""
+    if region not in REGIONS:
+        raise ValueError(f"region: {region}")
+    school = _facilities(directory / f"{region}_school_zones.geojson", SCHOOL_DEFAULT_KMH)
+    elderly = _facilities(directory / f"{region}_elderly_zones.geojson", SCHOOL_DEFAULT_KMH)
     hotspots = [
         shape(f["geometry"])
-        for f in json.loads((directory / HOTSPOT_FILE).read_text())["features"]
+        for f in json.loads((directory / f"{region}_accident_hotspots.geojson").read_text())["features"]
         if (f["properties"].get("year") or 0) >= HOTSPOT_MIN_YEAR
     ]
     return ZoneLayer(school, elderly, hotspots, buffer_m)

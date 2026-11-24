@@ -16,6 +16,7 @@ from .geo import SignalIndex, haversine
 DATA = Path(__file__).resolve().parent.parent / "data"
 MERGED_FILE = DATA / "signals_busan_merged.json"
 OSM_ONLY_FILE = DATA / "signals_busan.json"
+KOREA_FILE = DATA / "signals_korea.json"  # 한국 전체(scripts/build_signal_layer.py --region korea). 서버 기본값
 
 # 차량 신호제어기로 쓰는 공공 데이터 종류. midblock(단일로, 대부분 보행 신호)·pedestrian_crossing·unknown은 뺀다
 VEHICLE_KINDS = {"intersection", "reversible_lane"}
@@ -26,8 +27,13 @@ ATTRIBUTION_BUSAN = "신호 데이터: 부산광역시, 공공데이터포털(da
 
 
 def default_signals_file() -> Path:
-    """합친 레이어가 있으면 그것, 없으면 OSM 신호만."""
+    """부산 레이어: 합친 레이어가 있으면 그것, 없으면 OSM 신호만."""
     return MERGED_FILE if MERGED_FILE.exists() else OSM_ONLY_FILE
+
+
+def server_signals_file() -> Path:
+    """서버 기본값: 한국 전체 레이어가 있으면 그것, 없으면 부산 레이어."""
+    return KOREA_FILE if KOREA_FILE.exists() else default_signals_file()
 
 
 class GridIndex:
@@ -109,4 +115,5 @@ def load_signal_index(path: Path) -> SignalIndex:
     raw = json.loads(path.read_text())
     if isinstance(raw, list):
         return SignalIndex(raw)
-    return SignalIndex([[p["lat"], p["lon"]] for p in raw["points"]], list(raw.get("attribution", [])))
+    areas = [(a["text"], tuple(a["bbox"])) for a in raw.get("attributionAreas", [])]
+    return SignalIndex([[p["lat"], p["lon"]] for p in raw["points"]], list(raw.get("attribution", [])), areas)
