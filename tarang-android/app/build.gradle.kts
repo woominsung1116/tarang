@@ -16,19 +16,22 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        // 지도 엔진(MapLibre) 네이티브 코드가 ABI마다 약 11MB라 차량·에뮬레이터 ABI(arm64)만 담는다.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     // 공모전 제출용 release APK는 실행 가능해야 하므로 debug 키로 서명한다. 실제 배포 시 교체.
-    // 코스 서버 기본 주소. debug는 에뮬레이터→호스트 개발 서버(평문, src/debug 네트워크 설정에서만 허용),
-    // release는 비워 서버를 쓰지 않는다(저장·번들 코스만). 평문 허용 여부는 BuildConfig.DEBUG로 판단한다.
+    // 코스 서버 기본 주소(앱 안에서 이 주소가 나오는 곳은 BuildConfig.COURSE_SERVER_URL 하나). 두 빌드 모두 공개 HTTPS 서버.
+    // debug만 설정 화면에서 주소를 바꿀 수 있고, 노트북 개발 서버(http://10.0.2.2:8000)는 debug에서 평문으로 허용한다.
+    val courseServerUrl = "https://tarang.168.138.36.235.sslip.io"
     buildTypes {
         debug {
-            buildConfigField("String", "COURSE_SERVER_URL", "\"http://10.0.2.2:8000\"")
+            buildConfigField("String", "COURSE_SERVER_URL", "\"$courseServerUrl\"")
         }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("debug")
-            buildConfigField("String", "COURSE_SERVER_URL", "\"\"")
+            buildConfigField("String", "COURSE_SERVER_URL", "\"$courseServerUrl\"")
         }
     }
 
@@ -44,6 +47,16 @@ android {
         buildConfig = true
     }
     useLibrary("android.car")
+    androidResources {
+        // 지도(pmtiles://asset://)는 APK 안의 파일을 범위로 읽으므로 압축하지 않고 담는다.
+        noCompress += "pmtiles"
+    }
+    packaging {
+        // dex·네이티브 라이브러리를 APK 안에서 압축해 담는다. 압축하지 않으면 release APK가 약 110MB라
+        // GitHub의 파일당 100MB 한도를 넘어 제출 폴더(apk/)에 올릴 수 없다. 동작은 같고 설치 때 한 번 푼다.
+        dex { useLegacyPackaging = true }
+        jniLibs { useLegacyPackaging = true }
+    }
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -74,9 +87,11 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
-    implementation(libs.osmdroid)
+    implementation(libs.maplibre)
     implementation(libs.pleos.vehicle)
     implementation(libs.pleos.navi)
+    implementation(libs.pleos.tts)
+    implementation(libs.pleos.fusedlocation)
 
     debugImplementation(libs.androidx.ui.tooling)
 
