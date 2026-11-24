@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * 코스를 차량 내비로 넘긴다(requestRouteWithWaypoints). 출발지로 돌아오는 순환 코스라 목적지는 origin이다.
+ * 코스를 차량 내비로 넘긴다(requestRouteWithWaypoints). 목적지는 `Course.destination`(순환 코스는 출발지, 4단계 목표 코스는 도착지).
  *
  * - NaviHelper SDK 3.0.5의 [WaypointIndex]는 FIRST/SECOND뿐이라 경유지는 최대 2개다. 더 많으면 처음과 마지막을 쓴다.
  * - 요청은 응답 없는 IPC다. onRoutingCompleted/onRouteStarted면 성공, onError면 실패로 본다.
@@ -40,14 +40,14 @@ class PleosNavigationLauncher(
 
     private val appContext = context.applicationContext
 
-    override suspend fun startCourse(origin: LatLng, waypoints: List<LatLng>, title: String): AppResult<NaviStart> {
-        if (!Geo.isInKorea(origin) || waypoints.any { !Geo.isInKorea(it) }) {
+    override suspend fun startCourse(destination: LatLng, waypoints: List<LatLng>, title: String): AppResult<NaviStart> {
+        if (!Geo.isInKorea(destination) || waypoints.any { !Geo.isInKorea(it) }) {
             return AppResult.Err(AppError.InvalidInput("경로 좌표가 한국 범위 밖"))
         }
-        return withContext(Dispatchers.Main.immediate) { send(origin, pickWaypoints(waypoints), title) }
+        return withContext(Dispatchers.Main.immediate) { send(destination, pickWaypoints(waypoints), title) }
     }
 
-    private suspend fun send(origin: LatLng, waypoints: List<LatLng>, title: String): AppResult<NaviStart> {
+    private suspend fun send(destination: LatLng, waypoints: List<LatLng>, title: String): AppResult<NaviStart> {
         val helper = when (val connected = connectNaviHelper(appContext, connectTimeoutMs)) {
             is SdkOutcome.Ok -> connected.value
             is SdkOutcome.Failed -> return AppResult.Err(AppError.Navigation("CONNECT_FAILED", connected.error.javaClass.simpleName))
@@ -78,7 +78,7 @@ class PleosNavigationLauncher(
             // 출발점과 너무 먼지 알리려고 현재 위치를 먼저 짧게 받아 본다. 못 받아도 경로 요청은 그대로 보낸다.
             runCatching { helper.getCurrentLocationInfo() }.onFailure { logger.w(TAG, "현재 위치 요청 실패", it) }
             val position = withTimeoutOrNull(locationWaitMs) { here.await() }
-            helper.requestRouteWithWaypoints(buildRequest(origin, waypoints, title))
+            helper.requestRouteWithWaypoints(buildRequest(destination, waypoints, title))
             when (val r = withTimeoutOrNull(resultTimeoutMs) { result.await() }) {
                 null -> {
                     logger.w(TAG, "경로 요청 응답 없음(${resultTimeoutMs}ms)")
@@ -107,10 +107,10 @@ class PleosNavigationLauncher(
             if (all.size <= MAX_WAYPOINTS) all else listOf(all.first(), all.last())
 
         /** poiId·poiSubId·address는 필수 필드라 앱 고유의 합성 값을 넣는다. */
-        fun buildRequest(origin: LatLng, waypoints: List<LatLng>, title: String) = RouteWithWaypointsRequest(
+        fun buildRequest(destination: LatLng, waypoints: List<LatLng>, title: String) = RouteWithWaypointsRequest(
             destination = RouteInfo(
-                latitude = origin.lat,
-                longitude = origin.lon,
+                latitude = destination.lat,
+                longitude = destination.lon,
                 poiName = title.take(40),
                 poiId = "taraang-dest",
                 address = "",

@@ -94,6 +94,7 @@ internal class SafetyWarnings(
     }
 
     private fun inputs(): List<Input> = listOf(seatBelt(), engineOil(), brakeFluid(), powerDown(), washerFluid())
+        .also { check(it.map(Input::type).toSet() == LIVE_TYPES) { "LIVE_TYPES와 입력 목록이 다름" } }
 
     private fun seatBelt(): Input {
         var driverSeat: SeatArea? = null
@@ -179,7 +180,16 @@ internal class SafetyWarnings(
         override fun onFailed(e: Exception) = onFailed(e)
     }
 
-    private companion object {
-        const val TAG = "SafetyWarnings"
+    internal companion object {
+        private const val TAG = "SafetyWarnings"
+
+        /** 실차가 실제로 줄 수 있는 경고 종류(입력 목록 [inputs]와 같다). 시연 리플레이의 경고도 이 안에서 고른다. */
+        val LIVE_TYPES: Set<WarningType> = setOf(
+            WarningType.SEAT_BELT,
+            WarningType.ENGINE_OIL_LEVEL,
+            WarningType.BRAKE_SYSTEM,
+            WarningType.ENGINE,
+            WarningType.LOW_WASHER_FLUID,
+        )
     }
 }
