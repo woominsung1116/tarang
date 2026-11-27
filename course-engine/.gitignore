@@ -21,6 +21,9 @@ data/public/signals/*
 data/public/roadnet/*
 !data/public/roadnet/PROVENANCE.md
 !data/public/roadnet/README.md
+!data/public/facilities/
+data/public/facilities/*
+!data/public/facilities/PROVENANCE.md
 out/
 .venv/
 __pycache__/

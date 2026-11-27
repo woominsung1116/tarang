@@ -60,9 +60,17 @@ DERIVED = [
     "data/public/zones/korea_elderly_zones.geojson",
     "data/public/zones/korea_accident_hotspots.geojson",
     "data/roads_korea/index.json",
+    # 표준노드링크 전국 결합 타일·회전 규칙·시설 레이어(git 제외). 만들기는 README 6장 "추가 레이어"(BUILD 단계에는 아직 넣지 않았다)
+    "data/roads_korea_v2/index.json",
+    "data/roads_korea_v3/index.json",
+    "data/turn_restrictions_korea.json",
+    *(f"data/facilities_korea/{name}.json" for name in (
+        "speed_bumps", "crossings", "cameras", "parking", "signs", "public_signals", "oneway_roads",
+        "stop_give_way", "roundabouts", "schools", "barriers",
+    )),
 ]
 # 폴더 파생물: 파일 이름순 (이름, sha256)을 이어 붙인 해시
-DERIVED_DIRS = ["data/roads_korea/tiles"]
+DERIVED_DIRS = ["data/roads_korea/tiles", "data/roads_korea_v2/tiles", "data/roads_korea_v3/tiles"]
 
 
 def sha256(path: Path) -> str:

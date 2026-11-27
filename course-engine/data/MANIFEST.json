@@ -1,5 +1,5 @@
 {
- "generated": "2026-11-24T04:45:30Z",
+ "generated": "2026-11-26T04:15:45Z",
  "osm": {
   "file": "data/south-korea-latest.osm.pbf",
   "source": "Geofabrik south-korea-latest.osm.pbf",
@@ -55,6 +55,62 @@
   "data/roads_korea/index.json": {
    "bytes": 51185,
    "sha256": "52bf4a89942579988cffa5ecf07ec0d93fc62afbbe81777497710382f4a4eff1"
+  },
+  "data/roads_korea_v2/index.json": {
+   "bytes": 51262,
+   "sha256": "93ff1c51f51c83bc119ba387128ca926b4f826c5b72e7e5378117acc0e70572c"
+  },
+  "data/roads_korea_v3/index.json": {
+   "bytes": 51339,
+   "sha256": "06a84b19cd468d52b9e36310ccaf1f54cdd6786550387ff486d2b7b6f6ba45ce"
+  },
+  "data/turn_restrictions_korea.json": {
+   "bytes": 9954656,
+   "sha256": "035f96bf08ff80489e45e217ef742db1c8ca7498464644ae460c57cc483f55da"
+  },
+  "data/facilities_korea/speed_bumps.json": {
+   "bytes": 4368195,
+   "sha256": "143fe1d8c66de255d73d3ad8059fb0d7f8760a54095ee2956bd34d9dbcce7c07"
+  },
+  "data/facilities_korea/crossings.json": {
+   "bytes": 5170871,
+   "sha256": "318674b2da976b6a2a9e5c282e50781b438ceed1dddd05b74f59029e08c22846"
+  },
+  "data/facilities_korea/cameras.json": {
+   "bytes": 4336174,
+   "sha256": "cdbd67a0c213f67c6a40e313a5fb8072f95a9151b5ec912b1f46d7381f4e9295"
+  },
+  "data/facilities_korea/parking.json": {
+   "bytes": 5663363,
+   "sha256": "81e3e5266fcec56995eefb688c32015db1902e8f1d73e5b50f0135add462f5e1"
+  },
+  "data/facilities_korea/signs.json": {
+   "bytes": 3884385,
+   "sha256": "567c8ae6ffaa12f20ab209fa4ef92b9bbdbb85e7aac9fede543c029909188670"
+  },
+  "data/facilities_korea/public_signals.json": {
+   "bytes": 12344214,
+   "sha256": "28338501c4375e1331a1659ce83c53443a174340d43d43028f172cf3c86297f3"
+  },
+  "data/facilities_korea/oneway_roads.json": {
+   "bytes": 184062,
+   "sha256": "17c0f2a0ffd311e8cbe9f8e74a22e872d986cc64307d161c843d6c563aa753b0"
+  },
+  "data/facilities_korea/stop_give_way.json": {
+   "bytes": 36799,
+   "sha256": "43f03bcd72a333a5ca36fb9e7721be1b69732106ab4cea8b88675ece9026f687"
+  },
+  "data/facilities_korea/roundabouts.json": {
+   "bytes": 90957,
+   "sha256": "caf5df84afcbc0e5851931ddbb53fea46a3f4894aa39d61cff528a7d67653125"
+  },
+  "data/facilities_korea/schools.json": {
+   "bytes": 967721,
+   "sha256": "a63433fab3fd1eb6e17b7d12160e9cea76f8bf266bef3d5c8d15a9e88374ff50"
+  },
+  "data/facilities_korea/barriers.json": {
+   "bytes": 308587,
+   "sha256": "11a4bd0c08b95a6ab880919b0be69088d399e2fa03e2382cdc4354b56e48dc83"
   }
  },
  "derivedDirs": {
@@ -62,6 +118,16 @@
    "files": 4588,
    "bytes": 337995792,
    "sha256": "c51349e35309bf5bec17aaace1c30384d799f5dc9727e280eef143246470e6d7"
+  },
+  "data/roads_korea_v2/tiles": {
+   "files": 4588,
+   "bytes": 350836898,
+   "sha256": "b50c10619d31684519190a38efccf95b5e62a29833b6e3b0b641a35d959ea8a8"
+  },
+  "data/roads_korea_v3/tiles": {
+   "files": 4588,
+   "bytes": 350893030,
+   "sha256": "478f947356f9b7f518c432395c3804aaf6d98e00273ab7de0e85cb68d988c8a7"
   }
  },
  "rebuild": "uv run python scripts/build_all.py [--collect]"

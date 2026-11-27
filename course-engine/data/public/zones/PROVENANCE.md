@@ -47,7 +47,7 @@
 
 - **도로교통공단 TAAS 오픈API** (opendata.koroad.or.kr): 운전자 관점 다발지역이 여기 있다. 지자체별·법규위반별·결빙·이륜차·보행자·음주운전·화물차·연휴기간 교통사고 다발지역, 링크기반 교통사고 위험지역, 세부링크 도로위험지수. 절차: 사이트 회원가입 → 로그인 → "API 인증키 발급" 신청 → 받은 키를 `.env`의 `TAAS_API_KEY`처럼 커밋하지 않는 곳에 둔다. 이용조건은 키 발급 화면에서 확인할 것(미확인).
 - **부산광역시_교통사고 다발지역 정보** OpenAPI [15164340](https://www.data.go.kr/data/15164340/openapi.do): 이용허락범위 제한 없음, 개발·운영 자동승인, 개발계정 1,000건/일. 절차: data.go.kr 로그인 → "활용신청" → 마이페이지의 일반 인증키(Decoding) 확인. 응답 필드(폴리곤 여부)는 키 발급 후 확인해야 한다.
-- 실제 보호구역 구간(도로 선형)이나 탄력 운영시간은 부산 데이터로는 찾지 못했다. 경기도 광주시처럼 보호구역 경계 공간정보를 공개한 지자체 사례는 있다(15120717).
+- 실제 보호구역 경계는 경찰청 데이터에 있다(아래 "실제 경계"). 탄력 운영시간은 여전히 찾지 못했다. 경기도 광주시처럼 보호구역 경계 공간정보를 따로 공개한 지자체 사례도 있다(15120717).
 
 ## 코스 서버에서 쓰는 방식 (`tarang_course/zones.py`)
 
@@ -63,3 +63,21 @@
 - 같은 원문(`raw/*/20261022`, 전국 표준데이터 3종)을 `scripts/collect_zones.py build --region korea`로 가공한다. 부산 파일과 규칙이 같고 주소(시·도 이름) 필터만 없다. 좌표가 한국 범위(경도 124–132, 위도 33–39) 밖인 행은 버린다(이번 원문에서는 0행).
 - 결과: 어린이보호구역 14,611곳(지정 해제 1·중복 28행 제외), 노인·장애인보호구역 4,179곳(중복 5행 제외), 사고다발지역 12,780곳(서버는 2020년 이후 3,406곳만 쓴다). 크기 20MB / 5.7MB / 29MB라 git에 넣지 않는다. 집계는 `build_report_korea.json`.
 - 금정구 GraphHopper areas 파일(`graphhopper_areas_geumjeong.json`)은 부산 빌드에서만 만든다. 서버는 요청마다 출발지 근처 구역만 모아 custom_model을 만든다(`zones.ZoneLayer`, 위경도 사각형으로 먼저 거른다). 강남역 1–3단계 본문 13–44KB, 만드는 데 3–9ms.
+
+
+## 실제 경계 (2026-11-26, 아직 받지 못함)
+
+"실제 구간 데이터가 없다"는 위 서술은 틀렸다. 경찰청이 두 가지를 공개한다. 둘 다 서비스키가 필요하고, 이 날짜에는 받지 못했다.
+
+| 데이터 | 포털 | 내용(포털 명세 기준) | 받는 방법 | 2026-11-26 상태 |
+| --- | --- | --- | --- | --- |
+| 경찰청_전국 보호구역 시설물 현황 | [15142023](https://www.data.go.kr/data/15142023/openapi.do) | 보호구역 영역(M1S1–M2S3) Polygon, 횡단보도·과속방지턱·미끄럼 방지시설(polygonlist), 주차금지선·지그재그선 등(linelist), CCTV·신호기·안전표지·노면표시 등(pointlist). 응답 필드: `ptznMngNo`(보호구역관리번호), `lyrNm`(계층명), `fturGeomVl`(형상 지오메트리 값), `ptznFcltySeCd`(시설물 구분 코드), `ptznFcltySttsCd`, 승인·등록·수정일 | `apis.data.go.kr/1320000/safetyzonefcltyinfo/{pointlist,linelist,polygonlist}`. **`ptznMngNo`가 필수 파라미터**라 구역 하나에 3회 호출. 개발계정 300건/일, 개발·운영 모두 심의승인 | `.env`의 키로 403 `SERVICE_KEY_IS_NOT_REGISTERED_ERROR`(등록되지 않은 서비스키) |
+| 경찰청_전국 보호구역정보 | [15118616](https://www.data.go.kr/data/15118616/openapi.do) | 지자체가 입력한 위치 정보(지오메트리)를 포함하는 어린이·노인·장애인 보호구역 정보 | LINK형: 포털 페이지에 호출 주소가 없다(활용신청 뒤 안내). 개발 자동승인 | 호출 주소를 몰라 시도하지 못함 |
+
+확인하지 못한 것: 지오메트리 값의 형식(WKT인지, 좌표계), 보호구역관리번호 목록을 어디서 받는지(15118616이 그 목록일 가능성), 구역 종류·제한속도·운영시간 필드 유무, 지자체 입력률.
+한도 계산: 300건/일이면 하루 100구역이다. 전국 어린이·노인보호구역 약 1.9만 곳을 다 받으려면 반년이 넘으므로 시연·우선 지역만 받는다.
+
+준비해 둔 것
+- 받기: `uv run python scripts/collect_facilities.py zone-fclty --zones <관리번호 목록 파일> --max-calls 290`. 응답을 `data/public/facilities/raw/zone_facilities/<날짜>/<관리번호>_<op>.json.gz`로 그대로 둔다(받은 것은 다시 부르지 않는다).
+- 읽기: `tarang_course/zone_boundaries.py`. `korea_zone_boundaries.geojson`(폴리곤, properties `zoneKind`·`speedLimitKmh`·`zoneId`·`source`)이 있으면 `BoundaryLayer.school_entries`가 실제 경계 진입 지점을 주고, `entries_with_fallback`이 경계가 있는 구역은 `VERIFIED`, 없는 곳은 지금의 원 어림(`ESTIMATED`)으로 합친다. `zones.py`는 바꾸지 않았고 서버에는 아직 연결하지 않았다.
+- **원문 → `korea_zone_boundaries.geojson` 변환은 아직 없다.** 응답을 실제로 받아 형식을 본 뒤에 쓴다.
