@@ -226,7 +226,8 @@ def test_healthz_ok():
     with client:
         resp = client.get("/healthz")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "graphhopper": "ok"}
+    body = resp.json()
+    assert body == {"status": "ok", "graphhopper": "ok"}  # 공개 /healthz는 상태만(레이어 크기는 /internal/status)
 
 
 def test_unknown_route_uses_error_envelope():
@@ -412,7 +413,7 @@ def test_count_is_not_part_of_the_cache_key():
     assert [len(b["courses"]) for b in (one, three, five)] == [1, 3, 4]
     assert one["courses"][0] == three["courses"][0]
     # 대체 안내는 잘라낸 코스 기준: 1개만 주면 그 코스가 조건에 맞아 대체 안내가 없다
-    assert not any("가장 가까운" in n for n in one["dataNotes"])
+    assert not any("가장 가까운" in n for n in one["courses"][0]["debug"]["notes"])
 
 
 def test_too_many_distinct_generations_is_503_but_same_key_joins():
@@ -814,5 +815,29 @@ def test_healthz_caches_the_graphhopper_check():
     client, _ = make_client(handler)
     with client:
         for _ in range(5):
-            assert client.get("/healthz").json() == {"status": "ok", "graphhopper": "ok"}
+            assert client.get("/healthz").json()["graphhopper"] == "ok"
     assert calls["n"] == 1
+
+
+def test_warmup_builds_courses_once_in_the_background_and_reports_warm():
+    """TARAANG_WARMUP: 기동 뒤 뒤에서 그 지점의 1·2·3단계 코스를 만들어 경로 엔진을 데운다. 끝나면 warm(/internal/status)이 True.
+    데운 결과는 캐시에 넣지 않는다(첫 실제 요청도 새로 만든다)."""
+    client, calls = make_client(ok_handler, warmup="35.231,129.084")
+    with client:
+        deadline = time.monotonic() + 5
+        while not client.app.state.warm and time.monotonic() < deadline:
+            client.get("/healthz")  # 이벤트 루프를 돌려 데우기가 나아가게 한다
+            time.sleep(0.02)
+        assert client.app.state.warm is True
+        warmed = calls["route"]
+        assert warmed >= 3 * 4  # 세 단계 × seed 4
+        assert client.get(URL).status_code == 200 and calls["route"] > warmed
+
+
+def test_warmup_is_off_by_default_and_rejects_bad_points():
+    client, calls = make_client(ok_handler)
+    with client:
+        assert client.app.state.warm is True and calls["route"] == 0
+    for bad in ("35.2", "abc,def", "10,10"):
+        with pytest.raises(ValueError):
+            Settings(warmup=bad)

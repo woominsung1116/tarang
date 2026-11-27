@@ -28,6 +28,7 @@ from . import engine
 from .geo import SignalIndex, haversine
 from .graphhopper import GraphHopperClient, UpstreamUnavailable
 from .signal_layer import load_signal_index, server_signals_file
+from . import roads as roads_module
 from .roads import ROAD_FILE, ROADS_DIR, RoadLayer, TiledRoadLayer, load_road_layer
 from .zones import DEFAULT_BUFFER_M, ZONES_DIR, ZoneLayer, load_zone_layer
 
@@ -46,7 +47,12 @@ MAX_ROUTE_M = 40_000  # 직선거리. 부산 끝에서 끝 정도. GraphHopper n
 MAX_QUERY_CHARS = 200  # 정상 요청은 60자 안팎
 MAX_BODY_BYTES = 1024  # GET만 받으므로 본문이 필요 없다
 TILES_PATH = "/tiles/korea.pmtiles"
-TILES_FILE = Path(__file__).resolve().parent.parent / "data" / "tiles" / "korea.pmtiles"
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = PROJECT_DIR / "data"  # 선택 레이어 설정(금지 회전·공공 신호등·시설)은 이 폴더 아래 경로만 받는다
+TILES_FILE = DATA_DIR / "tiles" / "korea.pmtiles"
+WARMUP_YIELD_S = 0.2  # 데우기가 실제 요청을 기다리며 다시 보는 간격
+WARMUP_MAX_POINTS = 8  # 데우기 지점 수 상한(지점마다 1·2·3단계 코스를 만든다)
+LEFT_PENALTY_MAX_S = 600.0
 TILES_MEDIA_TYPE = "application/vnd.pmtiles"
 TILES_CACHE = "public, max-age=86400"  # 파일은 날짜별로 바꿔 끼운다. 하루면 갱신이 퍼진다
 # GET은 단일 Range만, 구간은 이 크기까지. 한국 전체 파일(2026-11-23 빌드) 실측: 헤더+루트 디렉터리 424B(클라이언트는 첫 요청에
@@ -79,6 +85,33 @@ class Settings:
     zones_dir: Path = field(default_factory=lambda: ZONES_DIR)  # 보호구역·사고다발지역 GeoJSON, 없으면 구역 반영 안 함
     # 차로 수·제한속도: 한국 전체 타일 폴더(roads_korea/)가 있으면 그것, 없으면 금정구 파일. 둘 다 없으면 도로 조건을 보지 않음
     roads_file: Path = field(default_factory=lambda: ROADS_DIR if (ROADS_DIR / "index.json").exists() else ROAD_FILE)
+    # 금지 회전 레이어(data/turn_restrictions_korea.json, facilities.TurnRules). 빈 값(기본)이면 쓰지 않는다. 주면 확인된(OSM) 금지
+    # 회전을 하는 코스를 내지 않는다(engine.plan turn_rules)
+    turns_file: str = ""
+    # 공공 신호등 레이어(data/facilities_korea/public_signals.json). 빈 값(기본)이면 쓰지 않는다. 주면 그 차량 신호등 점을 신호
+    # 레이어에 더해 "신호 있는 좌회전" 판정(30m 안 신호 점)에 쓴다
+    extra_signals_file: str = ""
+    # 시설 레이어 폴더(data/facilities_korea). 빈 값(기본)이면 쓰지 않는다. 주면 코스에 선택 필드 facilities(과속방지턱·속도 단속
+    # 카메라·신호 없는 횡단보도)를 싣는다
+    facilities_dir: str = ""
+    # 차량 내비에 코스를 넘기는 흐름인지. required(기본): 내비 일치도를 재서 고르고 경고한다. off: 타랑이 길 안내를 직접 하므로
+    # 내비 일치를 보지 않는다(확인 요청 없음, "내비 안내가 코스와 다를 수 있어요" 경고 없음)
+    nav_follow: str = "required"
+    # 기동 직후 데우기 지점("위도,경도;위도,경도"). 빈 값(기본)이면 하지 않는다. 주면 서버가 뜬 뒤 뒤에서 그 지점의 1·2·3단계 코스를
+    # 한 번씩 만들어 버린다: 갓 뜬 경로 엔진(JVM)은 처음 수십 요청이 몇 배 느려 기동 직후 첫 코스 요청이 마감을 넘겼다(README 2장)
+    warmup: str = ""
+    # 조건 기반 코스 구성(composer)을 쓰는 단계("1,2,3", 빈 값이면 끔). 근거는 README 3장
+    compose_levels: str = "1,2,3"
+    # 1단계 round_trip의 좌회전 벌점(초). 회전 비용을 아는 GraphHopper 그래프에서만: 다른 그래프는 요청을 거부한다
+    left_penalty_s: float = 0.0
+    # 좁은 길 규칙(roads.NARROW_ROAD_RULES). 차로·제한속도가 채워진 도로 타일용, 아직 채택하지 않았다
+    narrow_road_rules: bool = False
+    # 코스에 구간별 제한속도(선택 필드 speedLimits)를 싣는다. 차량 내비가 제한속도를 주지 않는 흐름에서 앱이 과속·보호구역
+    # 속도 코칭에 쓴다. 도로·구역 레이어가 있을 때만 값이 생긴다
+    speed_limits: bool = True
+    # 제한속도(speedLimits)에만 쓰는 도로 타일 폴더. 빈 값(기본)이면 코스 선택에 쓰는 도로 레이어(roads_file)로 만든다.
+    # 관측 제한속도가 더 많이 채워진 타일을 코스 선택에는 영향 없이 쓸 때 준다
+    speed_roads_file: str = ""
     school_zone_buffer_m: float = float(DEFAULT_BUFFER_M)  # 시설 중심 원 반경. 300이면 부산대 앞 순환 코스가 막힌다
     # 동시에 만드는 서로 다른 (출발지, 단계) 수. 넘치면 바로 503으로 돌려보낸다. 생성 1건이 GraphHopper 요청
     # 24–48개 + 내비 확인 최대 240개이고 모든 생성이 GraphHopper 동시 요청 8개를 나눠 쓴다. 근거는 README 2장 부하 상한
@@ -116,6 +149,26 @@ class Settings:
         for name in positive:
             if getattr(self, name) <= 0:
                 raise ValueError(f"TARAANG_{name.upper()}는 0보다 커야 합니다")
+        try:
+            points = warmup_points(self.warmup)
+        except ValueError as e:
+            raise ValueError('TARAANG_WARMUP은 "위도,경도;위도,경도" 꼴') from e
+        if not all(33 <= lat <= 39 and 124 <= lon <= 132 for lat, lon in points):
+            raise ValueError("TARAANG_WARMUP 좌표가 한국 범위 밖")
+        if len(points) > WARMUP_MAX_POINTS:
+            raise ValueError(f"TARAANG_WARMUP 지점은 {WARMUP_MAX_POINTS}개까지")
+        try:
+            levels = compose_levels(self.compose_levels)
+        except ValueError as e:
+            raise ValueError('TARAANG_COMPOSE_LEVELS는 "1,2,3" 꼴(1–3)') from e
+        if not levels <= {1, 2, 3}:
+            raise ValueError("TARAANG_COMPOSE_LEVELS는 1–3단계만")
+        if not 0 <= self.left_penalty_s <= LEFT_PENALTY_MAX_S:
+            raise ValueError(f"TARAANG_LEFT_PENALTY_S는 0–{LEFT_PENALTY_MAX_S:g}")
+        for name in ("turns_file", "extra_signals_file", "facilities_dir", "speed_roads_file"):
+            data_path(getattr(self, name), name)  # 데이터 폴더 밖이면 ValueError
+        if self.nav_follow not in ("required", "off"):
+            raise ValueError("TARAANG_NAV_FOLLOW는 required 또는 off")
         if not 1 <= self.seeds <= 64:
             raise ValueError("TARAANG_SEEDS는 1–64")
         if not 30 <= self.school_zone_buffer_m <= 500:
@@ -136,7 +189,7 @@ class Settings:
                 continue
             kind = Path if f.default is MISSING else type(f.default)
             try:
-                values[f.name] = kind(raw)
+                values[f.name] = parse_bool(raw) if kind is bool else kind(raw)
             except ValueError as e:
                 raise ValueError(f"TARAANG_{f.name.upper()} 값이 {kind.__name__}가 아닙니다: {raw!r}") from e
         return cls(**values)
@@ -274,12 +327,29 @@ def url_host(url: str) -> str:
     return f"{parts.hostname}:{port}"
 
 
-def load_signals(path: Path) -> SignalIndex:
+def load_signals(path: Path, extra: Path | None = None) -> SignalIndex:
+    """신호 레이어. extra(공공 신호등 레이어 public_signals.json, 설정 TARAANG_EXTRA_SIGNALS_FILE)를 주면 그 차량 신호등 점을 더한다.
+    extra를 줬는데 파일이 없거나 깨졌으면 예외(기동 실패): 지정한 레이어가 조용히 꺼진 채 돌지 않게."""
     try:
-        return load_signal_index(path)
+        index = load_signal_index(path)
     except FileNotFoundError:
         log.warning("signals_missing", extra={"fields": {"path": str(path)}})
-        return SignalIndex([])
+        index = SignalIndex([])
+    if extra is None:
+        return index
+    points, attribution = vehicle_signal_points(extra)
+    return SignalIndex(
+        [list(p) for p in index.points] + points, index.attribution + [a for a in attribution if a not in index.attribution], index.attribution_areas
+    )
+
+
+def vehicle_signal_points(path: Path) -> tuple[list[list[float]], list[str]]:
+    """공공 신호등 레이어(신호등 한 개가 한 행)에서 차량 신호등 점만: leftArrow가 True·False인 행(3색·4색 차량등, 등화 순서를 아는 등).
+    보행등·경보등·종류를 모르는 행(leftArrow null)은 "신호 있는 교차로"의 근거가 아니라 뺀다."""
+    raw = json.loads(path.read_text())
+    lat, lon, arrow = (raw["fields"].index(k) for k in ("lat", "lon", "leftArrow"))
+    points = [[row[lat], row[lon]] for row in raw["rows"] if row[arrow] is not None]
+    return points, [str(a) for a in raw.get("attribution", [])]
 
 
 def load_zones(directory: Path, buffer_m: float) -> ZoneLayer | None:
@@ -303,15 +373,128 @@ def load_roads(path: Path) -> RoadLayer | TiledRoadLayer | None:
         return None
 
 
+def parse_bool(raw: str) -> bool:
+    if raw.strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    if raw.strip().lower() in ("", "0", "false", "no", "off"):
+        return False
+    raise ValueError(raw)
+
+
+def compose_levels(text: str) -> frozenset[int]:
+    """ "1,2,3" → {1, 2, 3}. 빈 값은 빈 집합(구성 끔). 형식이 틀리면 ValueError."""
+    return frozenset(int(x) for x in text.split(",") if x.strip())
+
+
+def data_path(value: str, name: str) -> Path | None:
+    """선택 레이어 설정 값 → 경로(빈 값이면 None). 상대 경로는 프로젝트 폴더 기준. 데이터 폴더(DATA_DIR) 밖을 가리키면 ValueError:
+    설정으로 서버가 아무 파일이나 읽게 하지 않는다."""
+    if not value:
+        return None
+    path = (Path(value) if Path(value).is_absolute() else PROJECT_DIR / value).resolve()
+    if not path.is_relative_to(DATA_DIR.resolve()):
+        raise ValueError(f"TARAANG_{name.upper()}는 데이터 폴더({DATA_DIR.name}/) 아래 경로여야 합니다")
+    return path
+
+
+def warmup_points(text: str) -> list[tuple[float, float]]:
+    """ "35.231,129.084;37.498,127.028" → [(35.231, 129.084), (37.498, 127.028)]. 형식이 틀리면 ValueError."""
+    points = []
+    for part in filter(None, (p.strip() for p in text.split(";"))):
+        lat, lon = part.split(",")
+        points.append((float(lat), float(lon)))
+    return points
+
+
+def plan_kwargs(state, settings: "Settings") -> dict:
+    """engine.plan에 넘기는 레이어·설정 인자(출발지·단계·마감·focus 밖). 데우기와 실제 요청이 같이 쓴다: 둘이 다르면 데우기가
+    실제 요청이 읽을 타일·레이어를 데우지 못한다."""
+    return {
+        "zones": state.zones, "roads": state.roads, "turn_rules": state.turn_rules, "nav_follow": settings.nav_follow != "off",
+        "facilities": state.facilities, "compose_levels": compose_levels(settings.compose_levels),
+        "left_penalty_s": settings.left_penalty_s, "with_speed_limits": settings.speed_limits, "speed_roads": state.speed_roads,
+    }  # fmt: skip
+
+
+async def warm_up(app: FastAPI, settings: "Settings") -> None:
+    """데우기: 지점마다 1·2·3단계 코스를 한 번씩 만들어 버린다(캐시에 넣지 않는다). 실패해도 서버는 그대로 돈다.
+    건마다 실제 요청과 같은 인자(plan_kwargs)와 마감(내비 확인 마감, 전체 상한)을 건다. 양보는 계획 사이에서만 한다: 다음 계획을
+    시작하기 전에 실제 코스 요청이 만들어지는 중이면 끝날 때까지 기다린다(이미 시작한 계획은 끝까지 돈다)."""
+    state = app.state
+    started = time.monotonic()
+    done = failed = 0
+    for lat, lon in warmup_points(settings.warmup):
+        for level in (1, 2, 3):
+            while state.inflight:  # 실제 요청이 먼저다
+                await asyncio.sleep(WARMUP_YIELD_S)
+            try:
+                await asyncio.wait_for(
+                    engine.plan(
+                        state.client, state.signals, lat, lon, level, engine.MAX_COUNT, settings.seeds,
+                        nav_deadline=asyncio.get_running_loop().time() + settings.nav_deadline_s, **plan_kwargs(state, settings),
+                    ),
+                    timeout=settings.deadline_s,
+                )
+                done += 1
+            except Exception:  # noqa: BLE001 (데우기는 어떤 실패에도 서버를 멈추지 않는다)
+                failed += 1
+    state.warm = True
+    log.info("warmup_done", extra={"fields": {"plans": done, "failed": failed, "seconds": round(time.monotonic() - started, 1)}})
+
+
+FACILITY_LAYERS = ("speed_bumps", "cameras", "crossings")  # 코스 facilities에 쓰는 레이어(facilities.py의 이름)
+
+
+def load_facilities(directory: Path | None):
+    """시설 레이어(코스 facilities용 레이어를 미리 읽는다). 설정이 비었으면 None. 지정한 폴더가 없으면 FileNotFoundError(기동 실패)."""
+    if directory is None:
+        return None
+    from .facilities import FacilityStore
+
+    if not directory.is_dir():
+        raise FileNotFoundError(str(directory))
+    store = FacilityStore(directory, directory / "no-turns-here.json")
+    for name in FACILITY_LAYERS:
+        store.layer(name)
+    return store
+
+
+def load_turn_rules(path: Path | None):
+    """금지 회전 레이어. 설정이 비었으면 None(걸러내지 않는다). 지정한 파일이 없으면 FileNotFoundError(기동 실패)."""
+    if path is None:
+        return None
+    from .facilities import TurnRules
+
+    return TurnRules.load(path)
+
+
+def layer_sizes(state) -> dict[str, int]:
+    """읽어 둔 레이어 크기(기동 로그와 /internal/status). 0이면 그 레이어가 실리지 않은 것이다."""
+    return {
+        "signals": len(state.signals),
+        "road_ways": len(state.roads) if state.roads is not None else 0,
+        "turn_rules": len(state.turn_rules) if state.turn_rules is not None else 0,
+        "facilities": sum(len(state.facilities.layer(name)) for name in FACILITY_LAYERS) if state.facilities is not None else 0,
+        "speed_road_ways": len(state.speed_roads) if state.speed_roads is not None else 0,
+    }
+
+
 def create_app(settings: Settings | None = None, client: GraphHopperClient | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.client = client or GraphHopperClient(settings.gh_url, settings.gh_timeout_s, settings.gh_max_concurrency)
-        app.state.signals = load_signals(settings.signals_file)
+        # 좁은 길 규칙은 도로 레이어를 읽기 전에 정한다(프로세스 전체에 적용되는 값이다)
+        roads_module.NARROW_ROAD_RULES = settings.narrow_road_rules
+        app.state.signals = load_signals(settings.signals_file, data_path(settings.extra_signals_file, "extra_signals_file"))
         app.state.zones = load_zones(settings.zones_dir, settings.school_zone_buffer_m)
         app.state.roads = load_roads(settings.roads_file)
+        # 지정한 선택 레이어가 없거나 깨졌으면 여기서 예외가 나 서버가 뜨지 않는다(조용히 꺼진 채 돌지 않는다)
+        app.state.turn_rules = load_turn_rules(data_path(settings.turns_file, "turns_file"))
+        app.state.facilities = load_facilities(data_path(settings.facilities_dir, "facilities_dir"))
+        speed_roads = data_path(settings.speed_roads_file, "speed_roads_file")
+        app.state.speed_roads = load_road_layer(speed_roads) if speed_roads is not None else None
         app.state.cache = TTLCache(settings.cache_ttl_s, settings.cache_max_entries)
         app.state.failures = TTLCache(settings.negative_ttl_s, settings.cache_max_entries)
         app.state.inflight = {}
@@ -319,20 +502,30 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         app.state.clients = app.state.limiter
         app.state.tile_stats = {"since": time.monotonic(), "requests": 0, "bytes": 0}
         app.state.health = (-math.inf, False)  # (확인 시각, GraphHopper 정상)
+        app.state.warm = not settings.warmup  # 데우기가 끝났는지(/healthz warm). 데우기를 하지 않으면 늘 True
+        warm_task = asyncio.create_task(warm_up(app, settings)) if settings.warmup else None
         log.info(
             "startup",
             extra={
                 "fields": {
-                    "signals": len(app.state.signals),
+                    **layer_sizes(app.state),
                     "signals_file": settings.signals_file.name,
                     "zones": len(app.state.zones) if app.state.zones is not None else 0,
                     "school_zone_buffer_m": settings.school_zone_buffer_m,
-                    "road_ways": len(app.state.roads) if app.state.roads is not None else 0,
+                    "nav_follow": settings.nav_follow,
+                    "compose_levels": settings.compose_levels,
+                    "left_penalty_s": settings.left_penalty_s,
+                    "narrow_road_rules": settings.narrow_road_rules,
+                    "speed_limits": settings.speed_limits,
+                    "warmup_points": len(warmup_points(settings.warmup)),
                     "graphhopper": url_host(settings.gh_url),
                 }
             },
         )
         yield
+        if warm_task is not None:
+            warm_task.cancel()
+            await asyncio.gather(warm_task, return_exceptions=True)
         await app.state.client.aclose()
 
     # 공개 API 문서 화면은 열지 않는다. 계약은 ARCHITECTURE.md가 단일 출처다
@@ -409,7 +602,7 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         return FileResponse(path, media_type=TILES_MEDIA_TYPE, headers={"Cache-Control": TILES_CACHE})
 
     @app.get("/healthz")
-    async def healthz(request: Request) -> dict[str, str]:
+    async def healthz(request: Request) -> dict[str, Any]:
         state = request.app.state
         checked_at, ok = state.health
         now = time.monotonic()
@@ -417,6 +610,23 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
             ok = await state.client.healthy()
             state.health = (now, ok)
         return {"status": "ok", "graphhopper": "ok" if ok else "down"}
+
+    @app.get("/internal/status")
+    async def internal_status(request: Request):
+        """운영 확인용(레이어 크기, 데우기 여부, 켜진 설정). 컨테이너 안(루프백)에서 직접 부를 때만 답한다: 프록시를 거친 요청
+        (접속자 IP 헤더가 있다)과 다른 호스트의 요청에는 없는 경로(404)다. 공개 /healthz에는 상태만 둔다."""
+        host = request.client.host if request.client else ""
+        if host not in ("127.0.0.1", "::1") or request.headers.get(settings.client_ip_header) is not None:
+            return error(404, "NOT_FOUND", "없는 경로입니다")
+        state = request.app.state
+        return {
+            "layers": layer_sizes(state),
+            "warm": state.warm,
+            "settings": {
+                "nav_follow": settings.nav_follow, "compose_levels": settings.compose_levels,
+                "left_penalty_s": settings.left_penalty_s, "narrow_road_rules": settings.narrow_road_rules,
+            },
+        }  # fmt: skip
 
     @app.get("/v1/courses")
     async def courses(
@@ -443,7 +653,7 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
             nav_deadline = asyncio.get_running_loop().time() + settings.nav_deadline_s
             return await engine.plan(
                 state.client, state.signals, lat, lon, level, engine.MAX_COUNT, settings.seeds,
-                zones=state.zones, roads=state.roads, focus=skills, nav_deadline=nav_deadline,
+                focus=skills, nav_deadline=nav_deadline, **plan_kwargs(state, settings),
             )
 
         result = await _serve(request.app.state, key, make, fields_, request.state.client)
@@ -502,7 +712,8 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
             state = request.app.state
             nav_deadline = asyncio.get_running_loop().time() + settings.nav_deadline_s
             return await engine.goal_course(
-                state.client, state.signals, origin, destination, state.zones, state.roads, nav_deadline
+                state.client, state.signals, origin, destination, state.zones, state.roads, nav_deadline,
+                with_speed_limits=settings.speed_limits, speed_roads=state.speed_roads,
             )
 
         return await _serve(request.app.state, key, make, fields_, request.state.client)

@@ -19,13 +19,17 @@ services:
     init: true
     logging: *logging
     environment:
-      # 한국 전체 그래프를 읽기만 할 때 610–700MiB, -Xmx1g로 전국 39요청(동시 2) 최대 980MiB(실측). 그래프를 서버에서 새로 만들 때만 -Xmx4g 이상으로
+      # 한국 전체 그래프를 읽기만 할 때 610–700MiB, -Xmx1g로 전국 39요청(동시 2) 최대 980MiB(실측). 회전 제한 그래프도 이 한도로 돈다
+      # (README "회전 제한 그래프로 바꾸기"의 실측). 그래프를 서버에서 새로 만들 때만 -Xmx4g 이상으로
       JAVA_OPTS: ${GH_JAVA_OPTS:--Xmx1500m -Xms256m}
     volumes:
-      - ../graphhopper/config.yml:/graphhopper/config.yml:ro
+      # 설정과 그래프 폴더는 짝이 맞아야 한다(encoded values가 다르면 그래프를 읽지 못한다).
+      #   기본: config.yml + default-gh / 회전 제한: config.turncosts.yml + gh-turncosts
+      # 고른 폴더를 컨테이너의 고정 경로(/data/default-gh, graphhopper.sh 기본값)에 붙이므로 실행 명령은 그대로다
+      - ../graphhopper/${GH_CONFIG:-config.yml}:/graphhopper/config.yml:ro
       # 그래프 폴더만 붙인다(다른 데이터는 보이지 않는다). 읽기 전용은 안 된다: GraphHopper가 읽을 때도 이 폴더에 gh.lock을 만든다
       # (2026-11-24 로컬 확인: ro면 "To avoid reading partial data we need to obtain the read lock" 오류로 기동 실패)
-      - ${TARANG_DATA:-../data}/default-gh:/data/default-gh
+      - ${TARANG_DATA:-../data}/${GH_GRAPH_DIR:-default-gh}:/data/default-gh
     networks: [tarang-internal]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8989/health"]
@@ -57,6 +61,15 @@ services:
       # 서로 다른 출발지·단계 생성을 동시에 이만큼만(넘치면 바로 503, 앱은 번들·저장 코스로 대체). 생성 1건이 GraphHopper 요청 수십 개
       TARAANG_MAX_INFLIGHT: ${TARANG_MAX_INFLIGHT:-2}
       TARAANG_GH_MAX_CONCURRENCY: ${TARANG_GH_MAX_CONCURRENCY:-4}
+      # 선택 레이어(/app 기준 상대 경로, data/ 아래만. 예: data/turn_restrictions_korea.json). 빈 값이면 끔.
+      # 지정했는데 없거나 깨졌거나 data/ 밖이면 코스 서버가 뜨지 않는다(기동 실패). 뜻은 course-engine/README.md 2장 설정 표
+      TARAANG_TURNS_FILE: ${TARANG_TURNS_FILE:-}
+      # 빈 값이면 끔
+      TARAANG_WARMUP: ${TARANG_WARMUP:-}
+      # 아래 셋도 위 선택 레이어와 같다: 빈 값이면 끔, 지정했는데 없으면 기동 실패
+      TARAANG_EXTRA_SIGNALS_FILE: ${TARANG_EXTRA_SIGNALS_FILE:-}
+      TARAANG_FACILITIES_DIR: ${TARANG_FACILITIES_DIR:-}
+      TARAANG_SPEED_ROADS_FILE: ${TARANG_SPEED_ROADS_FILE:-}
     volumes:
       # 서버가 읽는 레이어(signals_korea.json, public/zones/korea_*, roads_korea/, tiles/korea.pmtiles). 읽기 전용
       - ${TARANG_DATA:-../data}:/app/data:ro

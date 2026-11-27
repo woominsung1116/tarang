@@ -58,7 +58,8 @@ curl -fsS "<기존 서비스 확인 주소>"   # 기존 서비스 정상(그쪽 
 
 판단 기준:
 - **메모리 여유(`free -h`의 available)가 4GiB 이상**이어야 붙인다. 타랑 한도 합계는 GraphHopper 2GiB + 코스 서버 768MiB이고, 실측 최대는 약 1.3GiB다. 2.5GiB 미만이면 붙이지 않는다. 2.5~4GiB면 `.env`에서 `GH_JAVA_OPTS=-Xmx1g`, `GH_MEM_LIMIT=1536m`으로 낮춘다.
-- **디스크 여유가 5GB 이상**이어야 한다. 타랑 데이터 약 1.2GB + 이미지 약 1.3GB(코스 서버 508MB, GraphHopper 약 610MB) + 로그 상한이 든다. 기존 프로젝트가 빌드할 몫도 남겨야 한다.
+  - 제한속도 전용 도로 타일(`TARANG_SPEED_ROADS_FILE=data/roads_korea_v3`)을 켜면 도로 타일 레이어가 두 개가 된다. `.env`의 `COURSE_MEM_LIMIT`를 `1g`로 함께 올리고, 메모리 여유 기준에 약 256MiB를 더한다. 이 Mac 실측(2026-11-26, 컨테이너 밖 한 프로세스, 시설·공공 신호등 레이어 포함, 21곳 × 1–3단계 + 목표 경로 4개 = 67요청 모두 200): 최대 RSS 레이어 하나 516MiB → 두 개 596MiB. 제한속도 레이어의 캐시를 타일 16·묶음 4로 줄여도 573MiB(−23MiB)라 캐시 상한은 두 레이어 같은 값으로 둔다.
+- **디스크 여유가 5GB 이상**이어야 한다(제한속도 전용 타일·시설 레이어까지 올리면 약 0.4GB 더). 타랑 데이터 약 1.2GB + 이미지 약 1.3GB(코스 서버 508MB, GraphHopper 약 610MB) + 로그 상한이 든다. 기존 프로젝트가 빌드할 몫도 남겨야 한다.
 - 4코어 VM이면 타랑 CPU 한도 합계 2.5(GraphHopper 1.5 + 서버 1.0)가 나머지 1.5코어를 기존 서비스에 남긴다. 코어가 2개뿐이면 `GH_CPUS=1`, `COURSE_CPUS=0.5`로 낮춘다.
 
 ### A-2. 파일 올리기 (이 Mac에서)
@@ -73,6 +74,8 @@ curl -fsS "<기존 서비스 확인 주소>"   # 기존 서비스 정상(그쪽 
 | 구역 `public/zones/korea_*.geojson` | 55MB | `course-engine/data/public/zones/` |
 | 도로 `roads_korea/` | 322MB | `course-engine/data/roads_korea` |
 | 지도 타일 `tiles/korea.pmtiles` | 692MB | 아래 "지도 타일 만들기"로 `course-engine/data/tiles/`에 둔다 |
+| (선택) 제한속도 전용 도로 `roads_korea_v3/` | 344MB | `course-engine/data/roads_korea_v3`. `TARANG_SPEED_ROADS_FILE`을 켤 때만(그때 `COURSE_MEM_LIMIT=1g`) |
+| (선택) 시설 `facilities_korea/`의 필요한 파일만 | 약 26MB | `course-engine/data/facilities_korea/`: `TARANG_FACILITIES_DIR`이면 `speed_bumps.json`·`cameras.json`·`crossings.json`, `TARANG_EXTRA_SIGNALS_FILE`이면 `public_signals.json`. 폴더 전체(36MB)는 필요 없다 |
 
 ```bash
 KEY=~/.ssh/<키 파일>; HOST=<사용자>@<공인IP>
@@ -166,6 +169,82 @@ curl -fsS "<기존 서비스 확인 주소>"
    - 오래 쓸 거라면 기존 프로젝트 저장소에 이 블록을 커밋하는 것이 맞다(주소는 `{$TARANG_DOMAIN}`으로, 그쪽 compose의 Caddy `environment`에 `TARANG_DOMAIN` 추가, 그쪽 환경 파일에 값).
 2. (선택) 격리를 늘리려면 기존 compose의 Caddy에 외부 네트워크 `tarang-edge`를 더하고, `compose.attach.yaml`의 `EDGE_NETWORK`를 그 이름으로 바꾼다. 그러면 타랑 코스 서버가 기존 내부망에 들어가지 않는다.
 3. (선택) 프록시 단계의 IP별 요청 한도가 필요하면 기존 Caddy 이미지를 `caddy/Dockerfile`처럼 rate_limit 모듈을 넣어 빌드한다.
+
+
+### A-8. 회전 제한 그래프로 바꾸기 (+ 금지 회전 걸러내기)
+
+회전 제한(OSM 회전 제한 관계)을 지키는 그래프와, 확인된 금지 회전을 하는 코스를 내지 않는 레이어를 켠다. 근거와 효과는 상위 `README.md`의 `TARAANG_TURNS_FILE` 설명과 측정 절에 있다.
+- 설정과 그래프 폴더는 짝이다. `config.turncosts.yml`(car 프로필 `turn_costs` + `orientation`)은 `gh-turncosts`로만 읽을 수 있다. 둘 중 하나만 바꾸면 GraphHopper가 뜨지 않는다.
+- 기존 그래프(`default-gh`)는 지우지 않고 그대로 둔다. 되돌리기용이다.
+
+| 올릴 것 | 크기 | 이 Mac 위치 |
+| --- | --- | --- |
+| 회전 제한 그래프 `gh-turncosts/` | 120MB | `course-engine/data/gh-turncosts` |
+| 금지 회전 레이어 `turn_restrictions_korea.json` | 9.5MB | `course-engine/data/` |
+| 설정 `graphhopper/config.turncosts.yml` | 1KB대 | 코드 rsync(A-2)에 들어 있다 |
+
+```bash
+# 1) 이 Mac(course-engine/에서): 코드 rsync는 A-2 그대로, 데이터는 두 개만
+KEY=~/.ssh/<키 파일>; HOST=<사용자>@<공인IP>; SSH="ssh -i $KEY -o IdentitiesOnly=yes"
+(cd data && rsync -az --partial --progress -e "$SSH" --relative --exclude gh.lock \
+  gh-turncosts turn_restrictions_korea.json \
+  $HOST:/opt/tarang/course-engine/data/)
+
+# 2) 서버: .env에 세 줄(파일을 열어 편집하거나 아래처럼 덧붙인다. 같은 이름 줄이 이미 있으면 그 줄을 고친다)
+cd /opt/tarang/course-engine/deploy
+cp -p .env .env.before-turncosts
+cat >> .env <<'ENV'
+GH_CONFIG=config.turncosts.yml
+GH_GRAPH_DIR=gh-turncosts
+TARANG_TURNS_FILE=data/turn_restrictions_korea.json
+ENV
+stat -c '%u:%g' ../data/gh-turncosts     # .env의 GH_USER와 같아야 한다(gh.lock을 쓴다)
+
+# 3) 다시 띄우기: GraphHopper(마운트가 바뀜)와 코스 서버(환경변수가 바뀜)가 새로 만들어진다. 그동안 수 초~수십 초 타랑만 503
+F="-f compose.base.yaml -f compose.attach.yaml"
+docker compose $F up -d
+docker compose $F ps                       # graphhopper·course가 healthy
+```
+
+확인:
+
+```bash
+docker compose $F exec graphhopper grep -c turn_costs /graphhopper/config.yml     # 1 이상: 회전 제한 설정이 붙었다
+docker compose $F logs graphhopper | grep -E 'loaded graph|Unrecognized|ERROR' | tail -3   # loaded graph만
+docker compose $F logs course | grep -E '"startup"|_missing'     # startup의 road_ways·turn_rules가 0이 아니고, roads_missing이 없어야 한다
+docker compose $F exec course python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/internal/status').read().decode())"   # layers의 road_ways·turn_rules·signals가 0이 아니고, 데우기를 켰으면 warm이 true가 될 때까지 기다린다
+docker compose $F exec course python -c "from pathlib import Path; from tarang_course.facilities import TurnRules; print(len(TurnRules.load(Path('data/turn_restrictions_korea.json'))))"   # 0이 아닌 행 수(로컬 68,118)
+D=https://<공개 주소>
+curl -fsS $D/healthz
+curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' "$D/v1/courses?lat=35.231&lon=129.084&level=1&count=3"
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Range: bytes=0-6' $D/tiles/korea.pmtiles     # 206
+docker stats --no-stream
+curl -fsS "<기존 서비스 확인 주소>"
+```
+
+- 공개 `/healthz`는 `{"status","graphhopper"}`만 알려 준다. 레이어가 실제로 실렸는지(`layers`), 데우기가 끝났는지(`warm`), 켜진 설정은 컨테이너 안에서만 답하는 `/internal/status`(루프백 전용: 프록시를 거친 요청과 다른 호스트에는 404)와 기동 로그 `startup`으로 확인한다.
+- 선택 레이어(`TARANG_TURNS_FILE`·`TARANG_EXTRA_SIGNALS_FILE`·`TARANG_FACILITIES_DIR`)는 경로가 틀리거나 파일이 깨졌으면 코스 서버가 **뜨지 않는다**(로그에 예외). 데이터 폴더(`data/`) 밖 경로도 기동 실패다. 도로 타일(`roads_missing`)·신호(`signals_missing`)·구역 레이어는 전처럼 경고만 남기고 그 기능 없이 뜨므로 `layers`의 숫자를 꼭 본다.
+
+되돌리기(그래프·레이어 파일은 남겨 둔다):
+
+```bash
+cd /opt/tarang/course-engine/deploy
+cat .env.before-turncosts > .env          # 또는 위 세 줄을 지운다
+docker compose -f compose.base.yaml -f compose.attach.yaml up -d
+docker compose -f compose.base.yaml -f compose.attach.yaml ps
+```
+
+이 Mac에서 확인한 것(2026-11-26, A 구성, 가짜 기존 Caddy, 기본 한도 `-Xmx1500m`·GraphHopper 2GiB·코스 서버 768MiB):
+- 기동 후 `/healthz` 200. 금지 회전 레이어 68,118행이 실렸고 `turns_missing`은 없었다. `road_ways` 763,273.
+- 프록시를 거쳐 부산대·강남역 1단계 200(첫 요청 3.4초·2.6초), 타일 `bytes=0-6` 206.
+- 전국 13곳 × 1~3단계 39요청(동시 2, 컨테이너 안에서 직접 호출): 모두 200, p50 1.6초, 최대 4.1초.
+
+| 컨테이너 | 메모리 최대 | CPU 최대 | 기동 직후 메모리 |
+| --- | --- | --- | --- |
+| GraphHopper | 1.29GiB / 2GiB | 151% | 765MiB |
+| 코스 서버 | 507MiB / 768MiB | 83% | 225MiB |
+
+- 메모리 부족 종료와 재시작은 0회였다. 이전 측정(기존 그래프, `-Xmx1g`, 금지 회전 레이어 없음, 2026-11-24)의 GraphHopper 980MiB, 코스 서버 313MiB보다 늘었다. 코스 서버 여유가 약 260MiB라 메모리가 넉넉한 서버면 `.env`에 `COURSE_MEM_LIMIT=1g`을 권한다.
 
 ---
 
