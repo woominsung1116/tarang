@@ -33,3 +33,6 @@ docs/*접수양식*.docx
 docs/*.docx
 docs/.omc/
 docs/tts-samples/
+
+# 작업 중 화면 캡처(대용량). 문서에 쓸 것만 골라 docs/images/에 둔다
+docs/mockups/current_app/
