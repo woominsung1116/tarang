@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import re
 import time
 from datetime import UTC, datetime
@@ -58,10 +59,10 @@ def test_response_matches_course_contract():
     assert all(set(m) == MANEUVER_KEYS for m in c["maneuvers"])
     assert c["skillCounts"] == {"RIGHT_TURN": 3}
     assert c["warnings"] == []
-    assert c["debug"] == {"seed": 0, "penalty": 0, "violations": [], "navMatch": None}
+    assert c["debug"] == {"seed": 0, "penalty": 0, "violations": [], "navMatch": None, "notes": [engine.NOTE_UNKNOWN_LEFT]}
     assert c["title"]
-    # 출처 표기는 사용자 안내(dataNotes)와 나눠 attributions에 둔다
-    assert body["attributions"] == [engine.NOTE_OSM] and engine.NOTE_OSM not in body["dataNotes"]
+    # 출처 표기는 attributions에, 엔진 사정 설명은 코스 debug.notes에 둔다. dataNotes(운전자에게 필요한 안내)는 비어 있다
+    assert body["attributions"] == [engine.NOTE_OSM] and body["dataNotes"] == []
 
 
 def test_strict_candidate_wins_and_no_fallback_note():
@@ -72,17 +73,23 @@ def test_strict_candidate_wins_and_no_fallback_note():
         }
     )
     ids = [c["id"].rsplit("-", 1)[0] for c in body["courses"]]
-    assert ids == ["L1-35.2310-129.0840-s1", "L1-35.2310-129.0840-s0"]
+    # 조건에 딱 맞는 코스가 있으면 위반 있는 코스로 채우지 않는다(count 2여도 1개). 대체 안내도 없다
+    assert ids == ["L1-35.2310-129.0840-s1"]
     assert body["courses"][0]["warnings"] == []
-    assert body["courses"][1]["warnings"] == ["신호등 정보가 없는 좌회전 1곳 — 출발 전에 지도에서 확인해 주세요"]
-    # 하나라도 조건 밖 코스가 섞이면 밝힌다
-    assert "1단계 조건에 딱 맞는 코스가 1개뿐이라 가장 가까운 코스로 채웠어요" in body["dataNotes"]
+    assert body["dataNotes"] == [] and body["courses"][0]["debug"]["notes"] == [engine.NOTE_UNKNOWN_LEFT]
 
 
-def test_strict_courses_sorted_shortest_first():
-    body = run({0: make_gh_path([2, 2], distance=2600), 1: make_gh_path([2], distance=1500), 2: make_gh_path([3, 3, 3], distance=2000)})
-    assert [c["distanceM"] for c in body["courses"]] == [1500, 2000, 2600]
-    assert body["dataNotes"] == [engine.NOTE_UNKNOWN_LEFT] and body["attributions"] == [engine.NOTE_OSM]
+def test_strict_courses_sorted_by_easy_range_then_fewer_turns_then_shorter():
+    """1단계 조건 충족 코스끼리: 1.0–1.7km(EASY_RANGE_M)가 먼저, 그 밖에서는 회전이 적은 코스, 같으면 짧은 코스."""
+    by_seed = {
+        0: make_gh_path([2, 2], distance=2600),
+        1: make_gh_path([2], distance=1500),
+        2: make_gh_path([3, 3, 3], distance=2000),
+        3: make_gh_path([2, 2, 2, 2], distance=1900),
+    }
+    body = run(by_seed, count=4)
+    assert [c["distanceM"] for c in body["courses"]] == [1500, 2600, 2000, 1900]
+    assert body["dataNotes"] == [] and body["attributions"] == [engine.NOTE_OSM]
 
 
 def test_fallback_when_nothing_is_strict_ranks_by_fewest_violations():
@@ -108,11 +115,13 @@ def test_fallback_when_nothing_is_strict_ranks_by_fewest_violations():
             {"kind": "max", "skill": "U_TURN", "count": 1, "limit": 0},
         ],
         "navMatch": None,
+        # 대체 선택이라는 총평은 사용자 문장이 아니라 측정용으로만 남긴다(무엇이 벗어났는지는 코스 warnings가 알린다)
+        "notes": [
+            "신호등 정보가 없는 좌회전은 어려운 쪽으로 보고 골랐어요",
+            "1단계 조건에 딱 맞는 코스가 없어 가장 가까운 코스를 골랐어요",
+        ],
     }
-    assert body["dataNotes"] == [
-        "신호등 정보가 없는 좌회전은 어려운 쪽으로 보고 골랐어요",
-        "1단계 조건에 딱 맞는 코스가 없어 가장 가까운 코스를 골랐어요",
-    ]
+    assert body["dataNotes"] == []
     for c in body["courses"]:
         for text in c["warnings"]:
             assert not JARGON.search(text), text
@@ -203,7 +212,7 @@ def test_course_id_changes_when_path_changes():
 
 def test_focus_prefers_courses_with_the_goal_skills_after_level_rules():
     by_seed = {
-        0: make_gh_path([2, 2], distance=1500),  # 조건 충족, 짧다
+        0: make_gh_path([-2, 2], distance=1500),  # 비보호 좌회전(1단계 위반), 짧다
         1: make_gh_path([2, -2], distance=2400, streets=["a", "b"]),  # 비보호 좌회전(1단계 위반)
         2: make_gh_path([2, -98], distance=1800),  # 유턴(1단계 위반)
     }
@@ -211,8 +220,9 @@ def test_focus_prefers_courses_with_the_goal_skills_after_level_rules():
     body = asyncio.run(
         engine.generate(client, SignalIndex([]), 35.231, 129.084, 1, 3, seeds=3, now=NOW, focus=frozenset({"U_TURN"}))
     )
-    # 단계 조건이 먼저(s0), 위반이 같으면 focus 기술(유턴)이 있는 코스가 앞선다(s2 > s1)
-    assert [c["debug"]["seed"] for c in body["courses"]] == [0, 2, 1]
+    # 위반이 같으면(셋 다 가중 4) focus 기술(유턴)이 있는 코스가 앞선다(s2), 그다음 짧은 순. 단계 조건이 먼저인 것은
+    # test_strict_candidate_wins_and_no_fallback_note(조건에 맞는 코스가 있으면 그것만 낸다)
+    assert [c["debug"]["seed"] for c in body["courses"]] == [2, 0, 1]
 
 
 class NavClient(FakeClient):
@@ -275,7 +285,7 @@ def test_route_skills_breaks_down_a_point_to_point_route():
     assert body["skillCounts"] == {"LEFT_TURN_SIGNALIZED": 1, "LEFT_TURN_UNKNOWN": 1, "RIGHT_TURN": 1}
     assert all(set(m) == MANEUVER_KEYS for m in body["maneuvers"])
     assert body["warnings"] == ["신호등 정보가 없는 좌회전 1곳 — 출발 전에 지도에서 확인해 주세요"]
-    assert body["dataNotes"] == [engine.NOTE_UNKNOWN_LEFT] and body["attributions"] == [engine.NOTE_OSM]
+    assert body["dataNotes"] == [] and body["attributions"] == [engine.NOTE_OSM]
 
 
 def test_route_skills_without_route_is_no_course():
@@ -400,12 +410,13 @@ def test_nav_deadline_keeps_the_low_match_it_already_measured(block_s, deadline_
 
 
 def test_fallback_when_no_course_passes_nav_prefers_fewer_violations(monkeypatch):
-    """통과 코스가 없을 때 대체 1개: 단계 조건 위반이 적은 쪽이 먼저, 그 안에서 일치도가 높은 쪽."""
+    """통과 코스가 없을 때 대체 1개: 단계 조건 위반이 적은 쪽이 먼저, 그 안에서 일치도가 높은 쪽.
+    (일치 ≥ NAV_FOLLOW_MIN인 조건 충족 코스는 대체가 아니라 경고와 함께 고른다: tests/test_nav_choice.py)"""
     strict = engine.score(engine.LEVELS[1], 0, engine.analyze(make_gh_path([2, 2], distance=1500), SignalIndex([])))
     off = engine.score(engine.LEVELS[1], 1, engine.analyze(make_gh_path([-2] * 5, distance=1600), SignalIndex([])))
     strict2 = engine.score(engine.LEVELS[1], 2, engine.analyze(make_gh_path([2, 2, 2], distance=1700), SignalIndex([])))
     assert strict.penalty == strict2.penalty == 0 and off.penalty == 5
-    match = {1500: 0.93, 1600: 0.945, 1700: 0.94}
+    match = {1500: 0.73, 1600: 0.745, 1700: 0.74}
 
     async def fake_nav(client, lat, lon, a, deadline=None):
         return [], match[a.distance_m]
@@ -480,7 +491,7 @@ def test_goal_course_waypoints_sit_just_after_the_practice_turns():
     assert c["destination"] == {"lat": c["path"][-1][0], "lon": c["path"][-1][1]}
     assert c["skillCounts"] == {"LEFT_TURN_UNKNOWN": 2} and body["attributions"] == [engine.NOTE_OSM]
     # 목표 경로: 순환 코스의 "골랐어요" 문장 대신, 신호 정보 없는 좌회전이 있을 때만 목표 경로 문장
-    assert body["dataNotes"] == [engine.NOTE_GOAL_UNKNOWN_LEFT]
+    assert body["dataNotes"] == [] and c["debug"]["notes"] == [engine.NOTE_GOAL_UNKNOWN_LEFT]
 
 
 def test_goal_course_drops_waypoints_when_no_pair_makes_the_nav_follow():
@@ -541,3 +552,94 @@ def test_goal_course_without_unknown_left_has_no_left_note():
     body = asyncio.run(engine.goal_course(client, SignalIndex([]), ORIGIN, DEST, now=NOW))
     assert body["dataNotes"] == [] and body["attributions"] == [engine.NOTE_OSM]
     assert engine.NOTE_UNKNOWN_LEFT not in body["dataNotes"]
+
+
+def test_data_notes_never_carry_attribution_or_engine_explanations():
+    """dataNotes는 운전자에게 필요한 안내만이다(ARCHITECTURE.md 4.1). 출처는 attributions, 엔진 사정(비보호 간주, 대체 선택,
+    지역 자료 부족, 보호구역 어림)은 코스 debug.notes에만 남는다. 조건 미충족 총평도 warnings에 나오지 않는다."""
+    public = SignalIndex([[35.0, 129.0]], attribution=["신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)"])
+    body = run({0: make_gh_path([-2, -98, 2], distance=1900)}, signals=public)  # 대체 선택(위반)
+    (c,) = body["courses"]
+    assert body["dataNotes"] == []
+    assert engine.fallback_note("1", 0) in c["debug"]["notes"] and engine.NOTE_UNKNOWN_LEFT in c["debug"]["notes"]
+    assert c["warnings"] == ["신호등 정보가 없는 좌회전 1곳 — 출발 전에 지도에서 확인해 주세요", "유턴이 1곳 있어요"]
+    assert body["attributions"][-1] == engine.NOTE_OSM
+    two = run({0: make_gh_path([2, 2], distance=3000)}, level=2)  # 2단계: 신호 좌회전 부족(엔진 사정) → 문장 없음
+    assert two["dataNotes"] == [] and two["courses"][0]["warnings"] == []
+    assert two["courses"][0]["debug"]["violations"] == [{"kind": "min", "skill": "LEFT_TURN_SIGNALIZED", "count": 0, "limit": 2}]
+
+
+def test_nav_follow_off_picks_by_level_rules_without_navi_checks():
+    """nav_follow 끔(실험용): 내비 확인 요청을 하지 않고 내비 경고도 없다. 시작점 안내 문구는 어느 쪽이든 같다."""
+    class Counting(NavClient):
+        routes = 0
+
+        async def route(self, points, custom_model=None):
+            Counting.routes += 1
+            return await super().route(points, custom_model)
+
+    bad = make_gh_path([2, 2, 2, 2, 2], distance=1400)  # 내비(북쪽 300m 왕복)가 따라가지 않는 코스
+    client = Counting({0: bad}, nav_300m_north)
+    off = asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, 1, 2, seeds=1, now=NOW, nav_follow=False))
+    (c,) = off["courses"]
+    assert Counting.routes == 0 and c["debug"]["navMatch"] is None and len(c["waypoints"]) == 2
+    assert engine.WARN_NAV_DIFFERS not in c["warnings"]
+    on = asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, 1, 2, seeds=1, now=NOW))
+    assert Counting.routes > 0 and engine.WARN_NAV_DIFFERS in on["courses"][0]["warnings"]
+    # 떨어진 곳에서 시작하는 코스의 안내
+    a = engine.analyze(make_gh_path([2, 2], distance=1500), SignalIndex([]))
+    far = engine.Candidate(1000, a, [], (35.0, 129.0), 420.0)
+    # 시작점 안내는 내비 흐름과 무관하게 같다(누가 그곳까지 안내하는지는 말하지 않는다)
+    assert engine.course_json(far, 1, 35.0, 129.0, [], None)["warnings"] == ["코스는 지금 위치에서 약 420m 떨어진 곳에서 시작해요"]
+
+
+def test_level3_prefers_courses_with_a_signalized_left_or_big_road_among_strict_ones():
+    """3단계(기술 조합): 조건 충족 코스끼리는 신호 좌회전(이나 큰길 구간)이 든 코스가 우회전 + 한적한 좌회전뿐인 코스보다 먼저다."""
+    signal = SignalIndex([list(turn_point(1))])
+    plain = make_gh_path([2, 2], distance=3000)  # 기술 1종 → 3단계 위반(비교용)
+    with_signal_left = make_gh_path([2, -2, 2], distance=5000)  # 회전 1이 신호 좌회전
+    spec = engine.LEVELS[3]
+    a = engine.score(spec, 0, engine.analyze(with_signal_left, signal))
+    quiet = engine.analyze(make_gh_path([2, -2, 2, 2], distance=3000), SignalIndex([]))
+    quiet = dataclasses.replace(quiet, maneuvers=[dataclasses.replace(m, quiet=True) if m.skill == "LEFT_TURN_UNKNOWN" else m for m in quiet.maneuvers])
+    b = engine.score(spec, 1, quiet)
+    assert not a.violations and not b.violations and engine.score(spec, 2, engine.analyze(plain, signal)).violations
+    assert [c.seed for c in engine.select(spec, [b, a], 2)] == [0, 1]  # 더 길어도 신호 좌회전이 든 코스가 먼저
+
+
+def test_course_carries_facilities_only_when_a_store_is_given():
+    """선택 필드 facilities(4.1): 시설 레이어를 주면 코스가 지나는 과속방지턱·속도 단속 카메라·신호 없는 횡단보도를 진행 거리순으로 싣는다.
+    주소 대표점 좌표(approx)·옆길 위의 점·제한속도 모르는 카메라는 빼고, 하나도 없으면 필드를 싣지 않는다."""
+    from tarang_course.facilities import PointLayer
+
+    gh = make_gh_path([2, 2, 3], distance=1800)
+    pts = [[la, lo] for lo, la in gh["points"]["coordinates"]]
+    (la1, lo1), (la2, lo2) = pts[1], pts[2]
+
+    class Store:
+        layers = {
+            "speed_bumps": [{"lat": la2, "lon": lo2}, {"lat": la1, "lon": lo1, "approx": True}, {"lat": la1, "lon": lo1, "carRoad": False}],
+            "cameras": [{"lat": la1, "lon": lo1, "speedLimitKmh": 30}, {"lat": la2, "lon": lo2, "speedLimitKmh": None}],
+            "crossings": [{"lat": la1, "lon": lo1, "signals": False}, {"lat": la2, "lon": lo2, "signals": True}],
+        }
+
+        def layer(self, name):
+            return PointLayer(self.layers.get(name, []))
+
+    client = FakeClient({0: gh})
+    with_store = asyncio.run(engine.generate(client, SignalIndex([]), 35.2310, 129.0840, 1, 1, seeds=1, now=NOW, facilities=Store()))
+    f = with_store["courses"][0]["facilities"]
+    assert set(f) == {"speedBumps", "speedCameras", "unsignalizedCrossings"}
+    # 시험 경로는 갔다가 같은 길로 돌아오므로 같은 시설을 두 번 지날 수 있다(지날 때마다 한 항목, 진행 거리순)
+    assert f["speedBumps"] and all(set(x) == {"lat", "lon", "alongM"} and (x["lat"], x["lon"]) == (la2, lo2) for x in f["speedBumps"])
+    assert all(x == {"lat": la1, "lon": lo1, "alongM": x["alongM"], "speedLimitKmh": 30} for x in f["speedCameras"]) and f["speedCameras"]
+    assert all((x["lat"], x["lon"]) == (la1, lo1) for x in f["unsignalizedCrossings"])
+    assert f["unsignalizedCrossings"][0]["alongM"] < f["speedBumps"][0]["alongM"]
+    assert [x["alongM"] for x in f["speedBumps"]] == sorted(x["alongM"] for x in f["speedBumps"])
+
+    class Empty:
+        def layer(self, name):
+            return PointLayer([])
+
+    assert "facilities" not in asyncio.run(engine.generate(client, SignalIndex([]), 35.2310, 129.0840, 1, 1, seeds=1, now=NOW, facilities=Empty()))["courses"][0]
+    assert "facilities" not in run({0: gh}, count=1)["courses"][0]

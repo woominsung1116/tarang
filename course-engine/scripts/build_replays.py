@@ -8,14 +8,19 @@
 - 방향지시등: 회전 60m 전부터 회전 후 8m까지 회전 방향(유턴은 LEFT, 회전교차로는 RIGHT)
 - nextTurn: 코스 maneuver까지 남은 거리, 마지막 회전 뒤에는 ARRIVE
 
+길 안내(앱 기본 켬): 회전마다 먼 예고("N미터 앞에서 우회전이에요") + 임박("곧 우회전이에요. 깜빡이를 켜 주세요"),
+그래도 안 켠 채 50m 안에 들면 깜빡이 재안내. 방향지시등은 회전 60m 전에 켜므로(임박 안내 뒤) 보통 회전은 "안내 듣고 켬"이고
+missed_signal 회전만 끝까지 안 켜서 재안내가 나온다(대비 장면).
+
 시나리오
-- demo_l1_signal_miss.json (1단계 코스): 깜빡이 누락 1회, 어린이보호구역 예고·진입·30km/h 초과,
-  제한속도 50에서 66km/h 약 6초
+- demo_l1_signal_miss.json (1단계 s1002, 실제 보호구역이 있는 코스): 첫 직선에서 66km/h 과속 → 첫 회전은 안내 듣고 켬
+  → 보호구역(코스의 SCHOOL_ZONE 지점부터) 38km/h → 마지막 회전에서 깜빡이를 끝까지 안 켬(임박 + 재안내) → 도착
 - demo_l2_warning_brake.json (2단계 코스): 급제동 3회(45→20km/h, 6m/s² = 1초 21.6km/h, brake=true),
   주행 중간에 엔진(동력 저하) 경고(DEMO_WARNING)
 - demo_l4_goal_run1.json (4단계 목표 코스, demo_goal.json): 회전 T에서 깜빡이 누락, 그 밖은 정상
 - demo_l4_goal_run2.json (같은 코스): T에서 깜빡이를 켜고 조금 더 차분하게. 1회차 기록이 2회차 "지난번 놓친 곳" 예고를 만든다
   (2회차 기대 결과는 1회차 시뮬레이션의 past_mistakes를 넣어 만든다. 기대 파일 "historyFrom")
+- demo_pt_highlight.json (1단계 s1002, demo_l1과 같은 코스): 발표 5분용. pt_highlight_scenario 참고
 
 4단계는 앱처럼 목표의 어려운 지점(demoGoal.hardSpots)을 넣어 판정한다(DriveControllerImpl: 4단계 코스만).
 
@@ -41,6 +46,9 @@ COURSES = ASSETS / "courses" / "demo_pnu.json"
 GOAL_COURSES = ASSETS / "courses" / "demo_goal.json"  # 4단계 시연 목표(build_goal_demo_course.py)
 GOAL_LEVEL = 4
 REPLAY_DIR = ASSETS / "replay"
+# 시험 전용 재생(앱 시연 목록 밖): 앱 단위 시험(src/test/resources)과 test_replays.py가 같이 읽는다
+TEST_REPLAY_DIR = ROOT.parent / "tarang-android" / "app" / "src" / "test" / "resources" / "replay"
+COURSE_ONLY_FILE = "demo_pt_highlight_course_only.json"
 
 DT = 0.5
 KMH = 1 / 3.6
@@ -87,12 +95,14 @@ class Scenario:
     hard_brakes: list[float] = field(default_factory=list)
     missed_signal: set[int] = field(default_factory=set)  # 깜빡이를 켜지 않는 maneuver index
     warning_at_fraction: float | None = None  # 전체 주행 시간 중 DEMO_WARNING이 켜지는 비율
+    warning_span_m: tuple[float, float] | None = None  # DEMO_WARNING이 켜져 있는 코스 구간 [켜짐, 꺼짐) m. 위와 함께 쓰지 않는다
     # 약속: 말하는 문장 타입(정확한 순서, 또는 포함만), 기록 이벤트 수(적은 것만 확인)
     expect_spoken: list[str] | None = None
     expect_spoken_includes: list[str] = field(default_factory=list)
     expect_events: dict[str, int] = field(default_factory=dict)
     expect_spot_kinds: list[str] | None = None  # 내 길 지점 예고의 종류 순서(feedback_sim.KnownSpot.kind)
     history_from: str | None = None  # 이 로그를 먼저 돌린 기록을 "지난 주행"으로 넣는다(4단계 2회차)
+    expect_min_near: int = 1  # 길 안내 임박 문장 최소 수(회전 수에 맞춰)
 
 
 @dataclass
@@ -219,7 +229,9 @@ def frames(course: dict, sc: Scenario, ticks: list[Tick]) -> list[dict]:
             elif 0 < zone[0] - s <= CAUTION_LEAD_M:
                 # 올림: 구역 앞에서 0으로 반올림되면 앱이 구역 안(remainM 0)으로 읽는다
                 caution = [{"type": "SCHOOL_ZONE", "remainM": math.ceil(zone[0] - s)}]
-        warn = [DEMO_WARNING] if warn_t is not None and tk.t >= warn_t else []
+        span = sc.warning_span_m
+        on = (warn_t is not None and tk.t >= warn_t) or (span is not None and span[0] <= s < span[1])
+        warn = [DEMO_WARNING] if on else []
         next_turn = (
             {"type": nxt[1], "distanceM": round(nxt[0] - s, 1)}
             if nxt
@@ -261,47 +273,44 @@ def cluster_start(course: dict, i: int) -> float:
     return ts[i]["distanceFromStartM"]
 
 
-def signal_miss_scenario(course: dict) -> Scenario:
-    """보호구역용 직선(≥380m) 뒤에 과속용 직선(≥340m)이 오는 코스.
+L1_DEMO_SEED = "-s1002-"  # 실제 보호구역(SCHOOL_ZONE)이 있는 1단계 코스. 보호구역 속도 장면이 코스 안내와 맞는다
 
-    앱은 발화 사이 20초를 두므로 사건을 한 직선에 몰지 않는다. 순서: 보호구역 예고(300m 전) → 보호구역 안
-    30km/h 초과 → 그 직선 끝 회전에서 깜빡이 누락 → 다음 긴 직선에서 66km/h.
-    - 직선에 들어오기 전 신호 대기 정지: 그 사이 연습 기술 예고(150–50m 전) 구간이 보호구역 예고 뒤 20초 안에 지나간다.
-    - 누락 회전은 앞 회전과 40m 넘게 떨어져야 기록 판정 대상이다(앱 turnSignalMinSpacingM). 직선 길이 조건이 이를 보장한다.
-    - 누락 회전 25m 앞에서 신호 대기: 회전 ±20m 침묵 밖이라 그동안 깜빡이 안내가 나온다.
-    - 앱은 caution의 remainM 0인 동안만 구역 안으로 본다. 구역은 회전 전 90m에서 끝낸다.
-    """
-    gs = gaps(course)
+
+def school_zone_span(course: dict, length_m: float = 200) -> tuple[float, float]:
+    """코스의 보호구역 진입 지점부터 length_m. 다음 회전 90m 전까지만(회전 감속과 겹치지 않게)."""
+    z = next(m for m in course["maneuvers"] if m["skill"] == "SCHOOL_ZONE")
+    start = z["distanceFromStartM"]
+    after = [m["distanceFromStartM"] for m in turns(course) if m["distanceFromStartM"] > start + 40]
+    end = min(start + length_m, (after[0] - 90) if after else start + length_m)
+    return start, end
+
+
+def signal_miss_scenario(course: dict) -> Scenario:
+    """1단계 s1002(회전 424·588·995m, 보호구역 570m~): 첫 직선 66km/h 과속 → 첫 회전은 임박 안내 뒤 켬(재안내 없음)
+    → 둘째 회전 뒤 보호구역 38km/h → 마지막 회전은 끝까지 안 켬(임박 + 재안내) → 도착.
+    과속은 첫 회전 감속(66→15km/h, 1.6m/s²로 약 100m) 전에 끝낸다. 보호구역 안 과속은 3초 넘게."""
+    if L1_DEMO_SEED not in course["id"]:
+        raise SystemExit(f"{course['id']}: 1단계 시연은 {L1_DEMO_SEED} 코스")
     ts = turns(course)
-    for i, (a, b) in enumerate(gs[:-1]):
-        later = [(c, d) for c, d in gs[i + 1 :] if d - c >= 340]
-        missed = ts[i] if i < len(ts) else None
-        if b - a < 380 or not later or missed is None or TURN_TYPE[missed["skill"]] not in ("LEFT", "RIGHT"):
-            continue
-        z0 = a + 55
-        z1 = min(z0 + 320, b - 90)
-        fast, fast_to = later[0]
-        stops = [b - 25]
-        if i > 0:
-            stops.insert(0, cluster_start(course, i - 1) - TURN_ZONE_M - 3)
-        return Scenario(
-            file="demo_l1_signal_miss.json",
-            title="시연: 깜빡이 1회 누락 + 어린이보호구역 + 과속 지속",
-            cruise_kmh=40,
-            stops=stops,
-            speed_ranges=[
-                (z0 - 60, z0 + 60, 38),  # 보호구역에 줄이지 않고 들어가 30km/h 초과
-                (z0 + 60, z1 + 30, 25),
-                (fast + 30, min(fast + 400, fast_to - 80), 66),  # 제한속도 50에서 66km/h. 깜빡이 안내 20초 뒤까지 이어지게
-            ],
-            school_zone=(z0, z1),
-            missed_signal={missed["index"]},
-            # 기본 설정 기준(보호구역 진입 예고는 기본 꺼짐 → 그 자리에 연습 기술 예고).
-            expect_spoken=["SKILL_PREVIEW", "SCHOOL_ZONE_SPEED", "TURN_SIGNAL_MISSING", "SPEED_LIMIT_SUSTAINED"],
-            expect_events={"TURN_SIGNAL_MISSED": 1, "SCHOOL_ZONE_SPEEDING": 1, "SPEEDING": 1, "HARD_BRAKE": 0,
-                           "NEW_WARNING": 0, "OFF_COURSE": 0},
-        )
-    raise SystemExit(f"{course['id']}: 보호구역(380m)·과속(340m) 직선이 순서대로 없습니다")
+    if len(ts) != 3 or not any(m["skill"] == "SCHOOL_ZONE" for m in course["maneuvers"]):
+        raise SystemExit(f"{course['id']}: 회전 3곳·보호구역이 있어야 합니다")
+    z0, z1 = school_zone_span(course)
+    first = ts[0]["distanceFromStartM"]
+    return Scenario(
+        file="demo_l1_signal_miss.json",
+        title="시연: 과속 지속 + 어린이보호구역 + 깜빡이 안내 듣고 켬 / 끝까지 안 켬",
+        cruise_kmh=40,
+        speed_ranges=[
+            (20, first - 200, 66),  # 제한속도 50에서 66km/h. 과속 안내가 첫 회전 임박 안내(약 10초 뒤)와 붙지 않게 일찍 끝낸다
+            (z0 - 10, z1, 38),  # 보호구역에 줄이지 않고 들어가 30km/h 초과
+        ],
+        school_zone=(z0, z1),
+        missed_signal={ts[-1]["index"]},
+        expect_spoken=["SPEED_LIMIT_SUSTAINED", "SCHOOL_ZONE_SPEED", "TURN_SIGNAL_MISSING"],
+        expect_events={"TURN_SIGNAL_MISSED": 1, "SCHOOL_ZONE_SPEEDING": 1, "SPEEDING": 1, "HARD_BRAKE": 0,
+                       "NEW_WARNING": 0, "OFF_COURSE": 0},
+        expect_min_near=3,
+    )
 
 
 def warning_brake_scenario(course: dict) -> Scenario:
@@ -322,8 +331,39 @@ def warning_brake_scenario(course: dict) -> Scenario:
         stops=stops,
         hard_brakes=sorted(points),
         warning_at_fraction=0.55,
-        expect_spoken_includes=["SKILL_PREVIEW", "NEW_WARNING", "HARD_BRAKE_REPEAT"],
+        expect_spoken_includes=["NEW_WARNING", "HARD_BRAKE_REPEAT"],
         expect_events={"HARD_BRAKE": 3, "NEW_WARNING": 1, "TURN_SIGNAL_MISSED": 0, "SPEEDING": 0, "OFF_COURSE": 0},
+    )
+
+
+def pt_highlight_scenario(course: dict) -> Scenario:
+    """발표용 하이라이트(3분 안, docs/PT_DEMO_5MIN.md): demo_l1_signal_miss와 같은 1단계 s1002 코스 한 바퀴.
+
+    같은 코스라 발표 전에 demo_l1_signal_miss를 한 번 재생해 두면 그 기록이 "지난 주행"이 된다(복기 비교, 출발 전 한 가지).
+    회전 424·588·995m, 보호구역 570m~. 마지막 회전 뒤 직선(278m)은 급제동 3회를 넣기에 짧아, 엔진 경고와 급제동은 첫 직선에 둔다.
+    순서: 엔진 경고(약 20초) → 급제동 3회(48→20km/h, brake=true) → 첫 회전 먼 예고·임박(안내 듣고 켬, 재안내 없음)
+    → 보호구역 38km/h(30 초과) → 마지막 회전 먼 예고·임박 → 끝까지 안 켜서 "깜빡이를 켜 주세요" 재안내 → 도착.
+    """
+    if L1_DEMO_SEED not in course["id"]:
+        raise SystemExit(f"{course['id']}: 하이라이트는 {L1_DEMO_SEED} 코스")
+    ts = turns(course)
+    z0, z1 = school_zone_span(course)
+    first = ts[0]["distanceFromStartM"]
+    return Scenario(
+        file="demo_pt_highlight.json",
+        title="발표용 하이라이트: 엔진 경고·급제동·길 안내·보호구역·깜빡이 재안내",
+        cruise_kmh=48,
+        speed_ranges=[(z0 - 10, z1, 38)],
+        school_zone=(z0, z1),
+        missed_signal={ts[-1]["index"]},
+        # 급제동 반복 문장이 먼 예고와 첫 회전 임박 안내(회전 약 140m 전) 사이에 5초 넘게 떨어져 들리게 첫 직선 앞쪽에 둔다
+        # (시뮬레이터로 맞춤: 먼 예고 25초, 반복 30초, 임박 36초)
+        hard_brakes=[first - 380, first - 320, first - 260],
+        warning_span_m=(15, 120),
+        expect_spoken=["NEW_WARNING", "HARD_BRAKE_REPEAT", "SCHOOL_ZONE_SPEED", "TURN_SIGNAL_MISSING"],
+        expect_events={"TURN_SIGNAL_MISSED": 1, "SCHOOL_ZONE_SPEEDING": 1, "NEW_WARNING": 1, "HARD_BRAKE": 3,
+                       "SPEEDING": 0, "OFF_COURSE": 0},
+        expect_min_near=3,
     )
 
 
@@ -332,8 +372,8 @@ def goal_scenarios(course: dict) -> list[Scenario]:
 
     - T 15m 앞에서 신호 대기 정지. 코스의 보호구역(SCHOOL_ZONE 지점) 30m 앞부터 80m 뒤까지 30km/h.
     - 발표 시연 길이(3분 안팎)에 맞춰 순항을 높였다. 제한속도 50이라 과속 판정(+10이 5초)에는 걸리지 않는다.
-    - 1회차: 48km/h, T에서 깜빡이를 켜지 않는다. 기대: 찍은 좌회전 예고 → T의 연습 기술 예고 → T 깜빡이 안내 → 주차장 입구 예고.
-    - 2회차: 45km/h(조금 더 차분하게), T에서도 켠다. 지난 실수 지점이 T의 연습 기술 예고를 대신한다(같은 교차로에서 한 문장).
+    - 1회차: 48km/h, T에서 깜빡이를 켜지 않는다. 찍은 지점·연습 기술 예고는 회전마다 임박 문장으로, T에서는 끝까지 안 켜서 재안내.
+    - 2회차: 45km/h(조금 더 차분하게), T에서도 켠다. 지난 실수 지점 예고가 T의 임박 문장이 된다(같은 교차로에서 한 문장).
     """
     from build_goal_demo_course import pick_spots
 
@@ -348,10 +388,11 @@ def goal_scenarios(course: dict) -> list[Scenario]:
         stops=stops,
         speed_ranges=slow,
         missed_signal={t["index"]},
-        expect_spoken=["KNOWN_SPOT_PREVIEW", "SKILL_PREVIEW", "TURN_SIGNAL_MISSING", "KNOWN_SPOT_PREVIEW"],
+        # 찍은 지점·연습 기술 예고는 모두 회전 위라 길 안내 임박 문장에 합쳐진다(앱 DemoReplayAssetsTest가 문장을 본다)
+        expect_spoken=["TURN_SIGNAL_MISSING"],
         expect_events={"TURN_SIGNAL_MISSED": 1, "TURN_SIGNAL_OK": judged - 1, "SPEEDING": 0, "SCHOOL_ZONE_SPEEDING": 0,
                        "HARD_BRAKE": 0, "NEW_WARNING": 0, "OFF_COURSE": 0},
-        expect_spot_kinds=["USER_MARKED", "USER_MARKED"],
+        expect_min_near=4,
     )
     run2 = Scenario(
         file="demo_l4_goal_run2.json",
@@ -359,10 +400,11 @@ def goal_scenarios(course: dict) -> list[Scenario]:
         cruise_kmh=45,
         stops=stops,
         speed_ranges=slow,
-        expect_spoken=["KNOWN_SPOT_PREVIEW", "KNOWN_SPOT_PREVIEW", "KNOWN_SPOT_PREVIEW"],
+        # 지난번 놓친 곳 예고("곧 지난번 깜빡이를 놓친 … 미리 켜 주세요")는 T의 임박 문장이 된다. 깜빡이 재안내 없음
+        expect_spoken=[],
         expect_events={"TURN_SIGNAL_MISSED": 0, "TURN_SIGNAL_OK": judged, "SPEEDING": 0, "SCHOOL_ZONE_SPEEDING": 0,
                        "HARD_BRAKE": 0, "NEW_WARNING": 0, "OFF_COURSE": 0},
-        expect_spot_kinds=["USER_MARKED", "PAST_SIGNAL_MISS", "USER_MARKED"],
+        expect_min_near=4,
         history_from=run1.file,
     )
     if first["index"] == t["index"]:
@@ -414,27 +456,107 @@ def expected(course: dict, sc: Scenario, data: dict, goal: dict | None = None, h
     hard_spots, last_mistakes = memory(course, goal, history)
     result = feedback_sim.run(course, data["frames"], hard_spots=hard_spots, last_mistakes=last_mistakes)
     spoken = result.spoken_types()
+    coaching = [t for t in spoken if t not in feedback_sim.GUIDANCE]
     events = Counter(result.event_types())
     problems = []
-    if sc.expect_spoken is not None and spoken != sc.expect_spoken:
-        problems.append(f"말함 {spoken} != {sc.expect_spoken}")
+    if sc.expect_spoken is not None and coaching != sc.expect_spoken:
+        problems.append(f"코칭 {coaching} != {sc.expect_spoken}")
     problems += [f"말함에 {t} 없음" for t in sc.expect_spoken_includes if t not in spoken]
+    # 길 안내: 회전마다 임박 안내가 있고, 깜빡이 재안내는 끝까지 안 켠 회전(missed_signal)에서만
+    nears = [k for _, k in result.guidance if k == "near"]
+    nags = coaching.count("TURN_SIGNAL_MISSING")
+    if len(nears) < sc.expect_min_near:
+        problems.append(f"임박 안내 {len(nears)} < {sc.expect_min_near}")
+    if nags > len(sc.missed_signal):
+        problems.append(f"깜빡이 재안내 {nags} > 안 켠 회전 {len(sc.missed_signal)}")
     problems += [f"{k} {events[k]} != {n}" for k, n in sc.expect_events.items() if events[k] != n]
     kinds = [s.kind for _, s in result.spot_previews]
     if sc.expect_spot_kinds is not None and kinds != sc.expect_spot_kinds:
         problems.append(f"지점 예고 {kinds} != {sc.expect_spot_kinds}")
     if problems:
         raise SystemExit(f"{sc.file}: 시나리오 약속이 깨졌습니다: {'; '.join(problems)}")
-    out = {
-        "schemaVersion": 1,
-        "replay": sc.file,
-        "courseId": course["id"],
-        "spoken": spoken,
-        "events": {t: events[t] for t in EVENT_TYPES},
-    }
+    out = expected_record(sc.file, course, result)
     if sc.history_from is not None:
         out["historyFrom"] = sc.history_from  # 선택 필드: 앱 테스트도 이 로그를 먼저 돌려 지난 주행으로 넣는다
     return out, result
+
+
+def expected_record(file: str, course: dict, result, event_maneuvers: bool = False) -> dict:
+    """기대 파일 내용. 두 구현(앱 FeedbackEngine, feedback_sim)이 같은지 보는 기준: 발화 타입·시각(ms), 길 안내 종류, 기록 수, 코스 끝 시각.
+    event_maneuvers: 기록마다 붙인 코스 지점 번호(없으면 null)도 적는다(내비 없음 시험 판. 시연 자산 5개는 파일을 그대로 두려고 넣지 않는다)."""
+    events = Counter(result.event_types())
+    out = {
+        "schemaVersion": 1,
+        "replay": file,
+        "courseId": course["id"],
+        "spoken": result.spoken_types(),
+        "spokenAt": [t for t, _ in result.spoken],
+        "guidance": [k for _, k in result.guidance],
+        "events": {t: events[t] for t in EVENT_TYPES},
+    }
+    if event_maneuvers:
+        out["eventManeuvers"] = [[e.type, e.maneuver_index] for e in result.events]
+    if result.finished_at is not None:
+        out["finishedAt"] = result.finished_at
+    return out
+
+
+def course_only_variant(course: dict, data: dict) -> dict:
+    """내비 없음 판(시험 자산, 설정 "차량 내비에도 코스 보내기" 끔과 같은 입력): 하이라이트 로그에서 내비 값(nextTurn·제한속도·주의 지점)을 빼
+    길 안내 입력이 코스 선, 제한속도가 코스 speedLimits가 되게 하고, 출발점에서 150m 떨어진 곳(코스 선에서 가장 먼 방향)에서 다가오는 12초(출발점 안내)와
+    첫 직선의 코스 이탈(다른 코스 구간에서 먼 쪽으로 90m, 약 14초)·복귀, observed 구간(810~940m) 안에서 벗어나 구간 끝 전에 돌아오는 두 번째 이탈을 넣는다
+    (이탈 중에는 멈춘 진행 거리의 구간 제한속도로 과속을 판정하지 않는다).
+    두 구현이 코스 선 입력·출발점·이탈/복귀·코스 끝·구간 제한속도를 같은 결과로 내는지 고정한다(ARCHITECTURE.md 5장)."""
+    src = data["frames"]
+    lat0 = src[0]["lat"]
+    m_lat = 1 / 111_320.0
+    m_lon = 1 / (111_320.0 * math.cos(math.radians(lat0)))
+
+    def side(f: dict, meters: float) -> dict:
+        """진행 방향 오른쪽으로 meters 옮긴 프레임."""
+        h = math.radians(f["heading"] or 0.0)
+        return dict(f, lat=round(f["lat"] - math.sin(h) * meters * m_lat, 7), lon=round(f["lon"] + math.cos(h) * meters * m_lon, 7))
+
+    import feedback_sim
+
+    path = feedback_sim.CoursePath(course["path"])
+
+    def toward(bearing_deg: float, meters: float) -> tuple[float, float]:
+        b = math.radians(bearing_deg)
+        return src[0]["lat"] + math.cos(b) * meters * m_lat, src[0]["lon"] + math.sin(b) * meters * m_lon
+
+    # 순환 코스는 출발점 옆에 코스 끝 구간이 지나므로, 150m 지점이 코스 선에서 가장 먼 방향에서 다가온다
+    away = max(range(0, 360, 15), key=lambda b: path.project(toward(b, 150.0))[0])
+    lead_n = 24  # 12초
+    frames = []
+    for i in range(lead_n):
+        lat, lon = toward(away, 150.0 * (1 - i / lead_n))
+        frames.append(dict(src[0], t=i * 500, lat=round(lat, 7), lon=round(lon, 7), heading=float((away + 180) % 360), warnings=[], brake=False, nextTurn=None,
+                           speedLimitKmh=None, caution=[]))
+    k0 = next(i for i, f in enumerate(src) if f["t"] >= 9_000)  # 첫 직선: 엔진 경고(8초) 뒤, 급제동(26초) 전
+    ramp, hold = 10, 8  # 5초에 걸쳐 벗어나고 4초 머문 뒤 5초에 걸쳐 돌아온다(옆 이동 시속 약 65km 이하)
+    window = src[k0:k0 + 2 * ramp + hold]
+    # 다른 코스 구간과 가까워지지 않는 쪽으로 벗어난다
+    sign = max((1, -1), key=lambda g: min(path.project((side(f, g * 90.0)["lat"], side(f, g * 90.0)["lon"]))[0] for f in window))
+    # 두 번째 이탈: observed 구간(810~940m) 안 812m에서 2.5초에 걸쳐 벗어나 900m까지 머문 뒤 2.5초에 걸쳐 돌아온다(돌아온 뒤 구간 끝까지 과속 지속 5초가 안 된다. 마지막 회전 판정 40m 전에는 코스 위)
+    progress = feedback_sim.PathProgress(path)
+    along = [progress.update((f["lat"], f["lon"])) or 0.0 for f in src]
+    k1 = next(i for i, a in enumerate(along) if a >= 812.0)
+    k2 = next(i for i, a in enumerate(along) if a >= 900.0)
+    ramp1 = 5
+    window1 = src[k1:k2 + ramp1]
+    sign1 = max((1, -1), key=lambda g: min(path.project((side(f, g * 90.0)["lat"], side(f, g * 90.0)["lon"]))[0] for f in window1))
+    for i, f in enumerate(src):
+        f = dict(f, t=f["t"] + lead_n * 500, nextTurn=None, speedLimitKmh=None, caution=[])
+        j = i - k0
+        if 0 <= j < 2 * ramp + hold:
+            off = 90.0 * min(1.0, (j + 1) / ramp, (2 * ramp + hold - j) / ramp)
+            f = side(f, sign * off)
+        if k1 <= i < k2 + ramp1:
+            off = 90.0 * min(1.0, (i - k1 + 1) / ramp1, (k2 + ramp1 - i) / ramp1)
+            f = side(f, sign1 * off)
+        frames.append(f)
+    return dict(data, title=data.get("title", "") + " (내비 없음·시험용)", frames=frames)
 
 
 def write_atomic(path: Path, obj: dict, compact: bool) -> None:
@@ -447,11 +569,14 @@ def write_atomic(path: Path, obj: dict, compact: bool) -> None:
 def main() -> None:
     courses = json.loads(COURSES.read_text())["courses"]
     REPLAY_DIR.mkdir(parents=True, exist_ok=True)
-    jobs = [(pick(courses, level, make), make) for level, make in ((1, signal_miss_scenario), (2, warning_brake_scenario))]
+    l1 = next(c for c in courses if c["level"] == 1 and L1_DEMO_SEED in c["id"])
+    jobs = [(l1, signal_miss_scenario), (pick(courses, 2, warning_brake_scenario), warning_brake_scenario)]
     goal_file = json.loads(GOAL_COURSES.read_text())
     goal_course = goal_file["courses"][0]
     goal = goal_file["demoGoal"]
     scenarios = [(course, make(course)) for course, make in jobs] + [(goal_course, sc) for sc in goal_scenarios(goal_course)]
+    # 발표용 하이라이트는 1단계 시연 코스 위에 둔다(그 코스의 1단계 시연 기록이 지난 주행 비교가 된다)
+    scenarios.append((jobs[0][0], pt_highlight_scenario(jobs[0][0])))
     results = {}
     for course, sc in scenarios:
         data = build(course, sc)
@@ -462,6 +587,23 @@ def main() -> None:
         n = len(data["frames"])
         print(f"{sc.file}: {course['id']} {course['distanceM']}m, {n} frames ({n * DT:.0f}s), {out.stat().st_size // 1024}KB")
         print(f"  expected: {expect['spoken']} {expect['events']}")
+    # 내비 없음 판: 앱 시연 목록에는 넣지 않는다
+    import feedback_sim
+
+    pt_course = jobs[0][0]
+    variant = course_only_variant(pt_course, json.loads((REPLAY_DIR / "demo_pt_highlight.json").read_text()))
+    res = feedback_sim.run(pt_course, variant["frames"], guidance_input="COURSE_LINE")
+    kinds = [k for _, k in res.guidance]
+    for need in ("start", "off", "back", "near", "arrive"):
+        if need not in kinds:
+            raise SystemExit(f"{COURSE_ONLY_FILE}: 길 안내에 {need} 없음 {kinds}")
+    if res.finished_at is None:
+        raise SystemExit(f"{COURSE_ONLY_FILE}: 코스 끝 판정 없음")
+    TEST_REPLAY_DIR.mkdir(parents=True, exist_ok=True)
+    out = TEST_REPLAY_DIR / COURSE_ONLY_FILE
+    write_atomic(out, variant, compact=True)
+    write_atomic(out.with_name(out.stem + ".expected.json"), expected_record(COURSE_ONLY_FILE, pt_course, res, event_maneuvers=True), compact=False)
+    print(f"{COURSE_ONLY_FILE}: {kinds} finishedAt={res.finished_at}")
 
 
 if __name__ == "__main__":

@@ -105,7 +105,7 @@ def test_major_road_without_observed_speed_is_avoided_at_level1():
     s = major.summarize([north(0), north(1000)])
     assert s.stretches == {FAST_ROAD: 0, WIDE_ROAD: 0, MULTI_LANE_ROAD: 0, MAJOR_ROAD: 1}
     (v,) = violations(LEVELS[1], {}, s.stretches)
-    assert v.skill == MAJOR_ROAD and user_message(v) == "제한속도 정보가 없는 큰길이 1구간 있어요"
+    assert v.skill == MAJOR_ROAD and user_message(v) == "큰길이 1구간 있어요"
     assert violations(LEVELS[2], {"LEFT_TURN_SIGNALIZED": 2}, s.stretches) == []  # 2단계부터는 허용
     # 금정구처럼 관측 제한속도가 있으면 MAJOR_ROAD는 없다(stretches 키도 그대로)
     known = RoadLayer([way(1, [north(0), north(1000)], speed=50, source="nodelink", highway="primary")])
@@ -140,15 +140,18 @@ def test_region_without_signals_or_speed_data_is_told():
     far_signals = SignalIndex([[37.5, 127.0]])  # 레이어는 있는데 출발지(35.0, 129.0) 근처에는 없다
     sparse = RoadLayer([way(1, [north(0), north(400)], source="default_5030")])
     body = asyncio.run(engine.generate(Client(gh), far_signals, 35.0, 129.0, 1, 1, seeds=1, roads=sparse))
-    assert engine.NOTE_NO_SIGNALS in body["dataNotes"] and engine.NOTE_ROAD_SPEED_SPARSE in body["dataNotes"]
-    assert body["attributions"][-1] == engine.NOTE_OSM and engine.NOTE_OSM not in body["dataNotes"]
+    notes = body["courses"][0]["debug"]["notes"]  # 지역 자료 부족은 엔진 사정이라 사용자 문장(dataNotes)이 아니라 debug에 남긴다
+    assert engine.NOTE_NO_SIGNALS in notes and engine.NOTE_ROAD_SPEED_SPARSE in notes
+    assert body["attributions"][-1] == engine.NOTE_OSM and body["dataNotes"] == []
     near = SignalIndex([[35.001, 129.0]])
     observed = RoadLayer([way(1, [north(0), north(400)], source="osm")])
     body = asyncio.run(engine.generate(Client(gh), near, 35.0, 129.0, 1, 1, seeds=1, roads=observed))
-    assert engine.NOTE_NO_SIGNALS not in body["dataNotes"] and engine.NOTE_ROAD_SPEED_SPARSE not in body["dataNotes"]
+    notes = body["courses"][0]["debug"]["notes"]
+    assert engine.NOTE_NO_SIGNALS not in notes and engine.NOTE_ROAD_SPEED_SPARSE not in notes
     # 레이어가 아예 없으면(배포 문제) 지역 안내를 하지 않는다
     body = asyncio.run(engine.generate(Client(gh), SignalIndex([]), 35.0, 129.0, 1, 1, seeds=1))
-    assert engine.NOTE_NO_SIGNALS not in body["dataNotes"] and engine.NOTE_ROAD_SPEED_SPARSE not in body["dataNotes"]
+    notes = body["courses"][0]["debug"]["notes"]
+    assert engine.NOTE_NO_SIGNALS not in notes and engine.NOTE_ROAD_SPEED_SPARSE not in notes
 
 
 # --- 전국 구역 ---

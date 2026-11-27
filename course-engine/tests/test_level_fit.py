@@ -29,7 +29,7 @@ def test_level1_fallback_prefers_fewer_u_turns_over_extra_signalized_lefts():
     body = run({0: u_turn, 1: more_lefts}, level=1, signals=signals)
     (c,) = body["courses"]
     assert c["skillCounts"] == {"LEFT_TURN_SIGNALIZED": 3}
-    assert "1단계 조건에 딱 맞는 코스가 없어 가장 가까운 코스를 골랐어요" in body["dataNotes"]  # 안내는 그대로 정직하게
+    assert "1단계 조건에 딱 맞는 코스가 없어 가장 가까운 코스를 골랐어요" in body["courses"][0]["debug"]["notes"]  # 미충족은 debug에 남는다(측정용)
 
 
 def test_level1_fallback_prefers_fewer_unknown_lefts():

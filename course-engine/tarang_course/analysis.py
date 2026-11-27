@@ -59,6 +59,9 @@ class Maneuver:
     # 경유지 자리를 기하로 잡았고 교차로인지 모름)
     confidence: str
     speed_limit_kmh: int | None = None  # 보호구역만. 응답에는 넣지 않고 경고 문장에 쓴다
+    # 신호 정보 없는 좌회전 중 교차로에 모인 길이 모두 한적한 길(roads.junction_quiet)인 곳. 내부 분류라 응답에는 넣지 않는다
+    # (skill은 그대로 LEFT_TURN_UNKNOWN). 1단계는 이 좌회전만 상한까지 허용한다(levels.QUIET_LEFT)
+    quiet: bool = False
 
 
 @dataclass(frozen=True)
@@ -69,6 +72,10 @@ class Analysis:
     skill_counts: dict[str, int]
     street_lengths: dict[str, float]  # 도로명별 주행 거리, 제목용
     road: RoadSummary | None = None  # 차로 수·제한속도 요약. 도로 레이어가 없으면 None
+
+    @property
+    def quiet_lefts(self) -> int:
+        return sum(1 for m in self.maneuvers if m.quiet)
 
 
 def classify(sign: int, signalized: bool) -> str | None:
@@ -138,6 +145,8 @@ def analyze(
             prev_start = idx
         if skill is None:
             continue
+        # 도로 레이어가 모르는 교차로(None)는 한적하다고 보지 않는다
+        quiet = skill == LEFT_TURN_UNKNOWN and roads is not None and roads.junction_quiet(lat, lon) is True
         maneuvers.append(
             Maneuver(
                 skill=skill,
@@ -146,6 +155,7 @@ def analyze(
                 lon=lon,
                 distance_from_start_m=round(cum[idx], 1),
                 confidence=confidence,
+                quiet=quiet,
             )
         )
     if zones is not None:

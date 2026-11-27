@@ -191,7 +191,8 @@ def test_course_json_carries_school_zone_warning_and_notes():
     assert c["skillCounts"] == {"RIGHT_TURN": 3, SCHOOL_ZONE: 1}
     assert c["warnings"] == ["어린이보호구역을 지나요 — 시속 30 이하로 천천히"]
     assert c["debug"]["violations"] == []  # 1단계 조건 위반이 아니다
-    notes = body["dataNotes"]
+    notes = c["debug"]["notes"]
+    assert body["dataNotes"] == []
     assert body["attributions"] == [zones.ATTRIBUTION, engine.NOTE_OSM]
     assert "어린이보호구역은 학교·유치원 등 시설 주변 150m로 어림한 범위예요" in notes
 

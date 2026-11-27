@@ -47,11 +47,16 @@ class GraphHopperClient:
             }
         )
 
-    async def route(self, points: list[tuple[float, float]], custom_model: dict[str, Any] | None = None) -> dict[str, Any]:
-        """(lat, lon) 지점들을 차례로 지나는 경로 1개. 목표 경로 분해와 경유지 확인에 쓴다."""
+    async def route(
+        self, points: list[tuple[float, float]], custom_model: dict[str, Any] | None = None, pass_through: bool = False
+    ) -> dict[str, Any]:
+        """(lat, lon) 지점들을 차례로 지나는 경로 1개. 목표 경로 분해와 경유지 확인, 구성한 순환 확정(composer)에 쓴다.
+        pass_through: 경유지에서 되돌아가지 않는다(GraphHopper pass_through)."""
         body: dict[str, Any] = {"points": [[lon, lat] for lat, lon in points]}
         if custom_model is not None:
             body["custom_model"] = custom_model
+        if pass_through:
+            body["pass_through"] = True
         return await self._route(body)
 
     async def _route(self, extra: dict[str, Any]) -> dict[str, Any]:

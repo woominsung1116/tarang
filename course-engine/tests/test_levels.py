@@ -37,9 +37,9 @@ def test_level2_needs_two_signalized_lefts():
     assert amounts(2, {"LEFT_TURN_SIGNALIZED": 2, "RIGHT_TURN": 1}) == 0
     (v,) = violations(LEVELS[2], {"LEFT_TURN_SIGNALIZED": 1})
     assert v.amount == 1 and v.kind == "min"
-    assert user_message(v) == "신호 있는 좌회전이 1곳뿐이에요"
+    assert user_message(v) is None  # 단계 조건을 못 채웠다는 엔진 사정은 문장으로 내지 않는다(debug.violations)
     (v,) = violations(LEVELS[2], {"RIGHT_TURN": 4})
-    assert v.amount == 2 and user_message(v) == "신호 있는 좌회전이 없어요"
+    assert v.amount == 2 and user_message(v) is None
     assert amounts(2, {"LEFT_TURN_SIGNALIZED": 2, "LEFT_TURN_UNKNOWN": 1}) == 1
 
 
@@ -47,7 +47,7 @@ def test_level3_combines_skills_and_forbids_unknown_left():
     assert amounts(3, {"RIGHT_TURN": 3, "LEFT_TURN_SIGNALIZED": 1}) == 0
     assert amounts(3, {"RIGHT_TURN": 3, "ROUNDABOUT": 1, "U_TURN": 1}) == 0
     (v,) = violations(LEVELS[3], {"RIGHT_TURN": 4})
-    assert v.skill is None and user_message(v) == "연습할 기술 종류가 적은 코스예요"
+    assert v.skill is None and user_message(v) is None
     assert amounts(3, {"RIGHT_TURN": 2, "LEFT_TURN_UNKNOWN": 1}) == 1
     assert amounts(3, {"RIGHT_TURN": 2, "LEFT_TURN_SIGNALIZED": 1, "U_TURN": 2}) == 1
 
@@ -62,13 +62,13 @@ def test_level4_allows_unknown_left():
     [
         (1, {"U_TURN": 1}, "유턴이 1곳 있어요"),
         (1, {"ROUNDABOUT": 2}, "회전교차로가 2곳 있어요"),
-        (1, {"LEFT_TURN_SIGNALIZED": 3}, "좌회전이 3곳으로 많은 편이에요"),
+        (1, {"LEFT_TURN_SIGNALIZED": 3}, None),  # 엔진 사정(많은 편)은 말하지 않는다
     ],
 )
 def test_user_messages_are_plain_korean(level, counts, text):
     (v,) = violations(LEVELS[level], counts)
     assert user_message(v) == text
-    assert not re.search(r"단계|기준|최대|최소|[A-Z_]{3,}", text)
+    assert text is None or not re.search(r"단계|기준|최대|최소|[A-Z_]{3,}", text)
 
 
 def test_levels_get_longer_and_looser():

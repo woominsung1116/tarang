@@ -1,6 +1,8 @@
 """단계별 코스 조건(IDEA 3.2). 거리와 횟수는 가설이며 시험 주행으로 조정한다.
 
-- 1단계 출발·정지: 2km 안팎, 우회전 위주, 신호 정보 없는 좌회전·유턴·회전교차로 없음, 저속 일반도로
+- 1단계 출발·정지: 2km 안팎, 우회전 위주, 유턴·회전교차로 없음, 저속 일반도로. 신호 정보 없는 좌회전은 한적한 길의 좌회전만
+  (교차로에 모인 길이 모두 이면도로 등급·편도 1차로 이하·50km/h 이하, roads.junction_quiet) QUIET_LEFT_MAX_L1곳까지.
+  큰길과 만나는 비보호 좌회전은 없음. 2·3단계도 한적한 좌회전을 1단계보다 적게 허용하지 않는다(서열 역전 없음)
 - 2단계 기술 하나: 3km, 신호 좌회전 2회 이상, 그보다 어려운 요소 없음
 - 3단계 기술 조합: 4.5km, 기술 2종 이상, 간선(primary) 허용, 유턴 1회까지, 신호 정보 없는 좌회전 없음
 - 4단계 목표 경로 연습: 6km, 3단계와 같되 신호 정보 없는 좌회전 허용, 유턴 2회까지
@@ -23,6 +25,11 @@ from .analysis import (
 from .roads import FAST_ROAD, MAJOR_ROAD, WIDE_ROAD
 from .zones import ACCIDENT_HOTSPOTS, ELDERLY_ZONES, SCHOOL_ZONES
 
+# 내부 판정 키(응답 skill 값이 아니다): 신호 정보 없는 좌회전 중 한적한 길의 좌회전(analysis.Maneuver.quiet).
+# violations()는 LEFT_TURN_UNKNOWN 수에서 이만큼 빼고 따로 센다
+QUIET_LEFT = "QUIET_LEFT"
+QUIET_LEFT_MAX_L1 = 2  # 실측으로 정한 값(README 3장). 초보 2km 코스에 마주 오는 차를 보고 도는 좌회전 2번까지
+
 BLOCK_MOTORWAY_TRUNK = {"if": "road_class == MOTORWAY || road_class == TRUNK || road_class_link", "multiply_by": "0"}
 
 # 구역 id → custom_model multiply_by. 가설값이며 시험 주행으로 조정한다
@@ -41,6 +48,8 @@ class LevelSpec:
     zone_factors: dict[str, str] = field(default_factory=dict)
     # 도로 속성(roads) 구간 수 상한. GraphHopper 태그가 아니라 표준노드링크로 채운 값이라 선택 단계에서 본다
     max_road_stretches: dict[str, int] = field(default_factory=dict)
+    # 조건에 딱 맞는 후보가 하나도 없을 때만 더 만들어 보는 순환 목표 거리(2단계 탐색, engine.plan). 기본 탐색 부하는 그대로다
+    extra_targets_m: tuple[int, ...] = ()
 
     @property
     def zone_radius_m(self) -> float:
@@ -63,8 +72,10 @@ LEVELS: dict[int, LevelSpec] = {
                 {"if": "max_speed > 60", "multiply_by": "0.1"},
             ]
         },
-        max_counts={LEFT_TURN_UNKNOWN: 0, LEFT_TURN_SIGNALIZED: 2, U_TURN: 0, ROUNDABOUT: 0},
+        max_counts={LEFT_TURN_UNKNOWN: 0, QUIET_LEFT: QUIET_LEFT_MAX_L1, LEFT_TURN_SIGNALIZED: 2, U_TURN: 0, ROUNDABOUT: 0},
         zone_factors=AVOID_ZONES,
+        # 2km 순환은 대개 좌회전을 여럿 지난다. 짧은 순환이 블록 한두 개만 돌아 우회전·한적한 좌회전만으로 닫힐 때가 많다(실측)
+        extra_targets_m=(1000, 1500),
         # MAJOR_ROAD: 제한속도를 모르는 간선. 금정구 레이어에는 없는 값이라 부산 결과는 그대로다
         max_road_stretches={FAST_ROAD: 0, WIDE_ROAD: 0, MAJOR_ROAD: 0},
     ),
@@ -78,7 +89,7 @@ LEVELS: dict[int, LevelSpec] = {
             ]
         },
         min_counts={LEFT_TURN_SIGNALIZED: 2},
-        max_counts={LEFT_TURN_UNKNOWN: 0, U_TURN: 0, ROUNDABOUT: 0},
+        max_counts={LEFT_TURN_UNKNOWN: 0, QUIET_LEFT: QUIET_LEFT_MAX_L1 + 1, U_TURN: 0, ROUNDABOUT: 0},
         zone_factors=AVOID_ZONES,
     ),
     3: LevelSpec(
@@ -91,7 +102,7 @@ LEVELS: dict[int, LevelSpec] = {
                 {"if": "max_speed > 70", "multiply_by": "0.3"},
             ]
         },
-        max_counts={LEFT_TURN_UNKNOWN: 0, U_TURN: 1},
+        max_counts={LEFT_TURN_UNKNOWN: 0, QUIET_LEFT: QUIET_LEFT_MAX_L1 + 2, U_TURN: 1},
         min_distinct_skills=2,
         zone_factors=MILD_ZONES,
     ),
@@ -128,8 +139,15 @@ class Violation:
         return {"kind": self.kind, "skill": self.skill, "count": self.count, "limit": self.limit}
 
 
-def violations(spec: LevelSpec, skill_counts: dict[str, int], road_stretches: dict[str, int] | None = None) -> list[Violation]:
-    """road_stretches가 None이면(도로 레이어 없음) 도로 조건은 보지 않는다. 모르는 것을 위반으로 세지 않는다."""
+def violations(
+    spec: LevelSpec, skill_counts: dict[str, int], road_stretches: dict[str, int] | None = None, quiet_lefts: int = 0
+) -> list[Violation]:
+    """road_stretches가 None이면(도로 레이어 없음) 도로 조건은 보지 않는다. 모르는 것을 위반으로 세지 않는다.
+
+    quiet_lefts: LEFT_TURN_UNKNOWN 중 한적한 길의 좌회전 수. 그만큼 LEFT_TURN_UNKNOWN에서 빼 QUIET_LEFT로 센다."""
+    original = skill_counts
+    if quiet_lefts:
+        skill_counts = {**skill_counts, LEFT_TURN_UNKNOWN: skill_counts.get(LEFT_TURN_UNKNOWN, 0) - quiet_lefts, QUIET_LEFT: quiet_lefts}
     out = []
     for skill, limit in spec.max_counts.items():
         n = skill_counts.get(skill, 0)
@@ -143,33 +161,30 @@ def violations(spec: LevelSpec, skill_counts: dict[str, int], road_stretches: di
         n = road_stretches.get(kind, 0)
         if n > limit:
             out.append(Violation("max", kind, n, limit))
-    distinct = sum(1 for skill, v in skill_counts.items() if v > 0 and skill != SCHOOL_ZONE)
+    # 기술 종류는 응답 skill 값으로 센다(한적한 좌회전을 따로 한 종류로 세지 않는다)
+    distinct = sum(1 for skill, v in original.items() if v > 0 and skill != SCHOOL_ZONE)
     if distinct < spec.min_distinct_skills:
         out.append(Violation("distinct", None, distinct, spec.min_distinct_skills))
     return out
 
 
 def user_message(v: Violation) -> str | None:
-    """초보 운전자에게 보여줄 짧은 문장. 단계·기준 같은 내부 용어는 쓰지 않는다.
+    """초보 운전자에게 보여줄 짧은 문장. 운전에 필요한 것(유턴·회전교차로·큰길 구간)만 말한다.
 
-    신호등 정보 없는 좌회전은 단계와 상관없이 따로 알리므로 여기서는 None.
+    단계 조건을 못 채웠다는 엔진 사정(신호 좌회전 부족, 기술 종류 부족, 우회전·신호 좌회전이 많음)은 문장으로 내지 않는다
+    (코스 debug.violations에 남는다). 신호등 정보 없는 좌회전(한적한 길의 좌회전 포함)은 단계와 상관없이 따로 알린다
+    (engine.route_warnings).
     """
-    if v.kind == "distinct":
-        return "연습할 기술 종류가 적은 코스예요"
-    if v.skill == LEFT_TURN_UNKNOWN:
+    if v.kind != "max" or v.skill not in MORE_THAN_LEVEL:
         return None
-    if v.kind == "min":
-        return "신호 있는 좌회전이 없어요" if v.count == 0 else f"신호 있는 좌회전이 {v.count}곳뿐이에요"
     return MORE_THAN_LEVEL[v.skill].format(n=v.count)
 
 
 # 단계 상한을 넘은 기술. 조사까지 맞춘 문장
 MORE_THAN_LEVEL = {
-    RIGHT_TURN: "우회전이 {n}곳으로 많은 편이에요",
-    LEFT_TURN_SIGNALIZED: "좌회전이 {n}곳으로 많은 편이에요",
     U_TURN: "유턴이 {n}곳 있어요",
     ROUNDABOUT: "회전교차로가 {n}곳 있어요",
     FAST_ROAD: "제한속도 50km/h보다 빠른 길이 {n}구간 있어요",
     WIDE_ROAD: "편도 3차로 이상 큰길이 {n}구간 있어요",
-    MAJOR_ROAD: "제한속도 정보가 없는 큰길이 {n}구간 있어요",
+    MAJOR_ROAD: "큰길이 {n}구간 있어요",
 }

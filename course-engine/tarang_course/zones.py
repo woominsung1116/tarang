@@ -171,6 +171,32 @@ class ZoneLayer:
         dlon = reach_m / frame.kx * 1.01
         return np.flatnonzero((np.abs(lat - frame.lat0) <= dlat) & (np.abs(lon - frame.lon0) <= dlon))
 
+    def school_limits(self, path: list[list[float]], along_m: np.ndarray) -> np.ndarray:
+        """경로의 진행 거리 along_m 지점마다 어린이보호구역(시설 중심 buffer_m 원) 안이면 그 제한속도(km/h, 겹치면 낮은 값),
+        밖이면 0. 원은 실제 구역의 어림이다(school_entries와 같은 판정)."""
+        out = np.zeros(len(along_m), dtype=int)
+        if len(path) < 2 or not self.school or len(along_m) == 0:
+            return out
+        pts = np.asarray(path, dtype=float)
+        pad = self.buffer_m / M_PER_DEG_LAT * 2
+        lat_lo, lon_lo = pts.min(axis=0) - pad
+        lat_hi, lon_hi = pts.max(axis=0) + pad
+        near = (self._school_lat >= lat_lo) & (self._school_lat <= lat_hi) & (self._school_lon >= lon_lo) & (self._school_lon <= lon_hi)
+        if not near.any():
+            return out
+        frame = LocalFrame(*path[0])
+        cx, cy = frame.xy(self._school_lat[near], self._school_lon[near])
+        kmh = self._school_kmh[near]
+        cum = np.asarray(cumulative(path))
+        s = np.clip(np.asarray(along_m, dtype=float), 0, cum[-1])
+        seg = np.clip(np.searchsorted(cum, s, side="left") - 1, 0, len(path) - 2)
+        length = cum[seg + 1] - cum[seg]
+        f = np.divide(s - cum[seg], length, out=np.zeros_like(s), where=length > 0)
+        x, y = frame.xy(pts[seg, 0] + (pts[seg + 1, 0] - pts[seg, 0]) * f, pts[seg, 1] + (pts[seg + 1, 1] - pts[seg, 1]) * f)
+        inside = (x[:, None] - cx) ** 2 + (y[:, None] - cy) ** 2 <= self.buffer_m**2
+        limits = np.where(inside, kmh[None, :], 10_000).min(axis=1)
+        return np.where(limits < 10_000, limits, 0).astype(int)
+
     def school_entries(self, path: list[list[float]]) -> list[SchoolEntry]:
         """경로가 어린이보호구역(시설 중심 buffer_m 원)에 들어가는 지점. 출발지가 구역 안이면 0m 지점.
 

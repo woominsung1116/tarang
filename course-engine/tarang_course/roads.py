@@ -10,6 +10,7 @@ MATCH_M 안·진행 방향 ±MAX_HEADING_DIFF° 안의 가장 가까운 way 선�
 
 import json
 import math
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,12 @@ ESTIMATED_SOURCES = {"default_5030", "class_unverified"}
 MAJOR_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link"}
 
 FAST_KMH = 50  # 이보다 빠른 제한속도(관측값)는 1단계에서 피한다. 도시부 일반도로 상한(도로교통법 시행규칙 제19조)
+# 한적한 길(junction_quiet): 1단계가 허용하는 "한적한 길의 좌회전"은 교차로에 모인 길이 모두 이 등급이고 좁고 느릴 때만이다.
+# 차로·제한속도는 대부분 모르는 값이라(한국 전체 레이어 무작위 타일 200개 표본에서 way의 87%가 차로 모름, 제한속도는 대부분 5030 어림값) 도로 등급이 1차 근거다.
+# tertiary(지방도·구도로 연결로)는 왕복 4차로·버스 노선도 흔해 차로를 몰라도 한적하다고 보지 않는다(보수 판정)
+QUIET_CLASSES = {"residential", "living_street", "unclassified"}
+QUIET_MAX_LANES_ONE_WAY = 1  # 편도 1차로 이하
+QUIET_MAX_KMH = 50
 WIDE_LANES = 6  # 왕복 기준 차로 수가 이 이상이면 큰길(편도 3차로 이상). 1단계 조건
 MULTI_LANES = 4  # 편도 2차로. 보통 시내 주행이라 조건·경고에는 쓰지 않고 debug에만 센다
 MIN_STRETCH_M = 30  # 이보다 짧게 스치는 구간(교차로 안 등)은 세지 않는다
@@ -49,6 +56,7 @@ ENDPOINT_EXEMPT_M = 150
 FAST_ROAD = "FAST_ROAD"
 WIDE_ROAD = "WIDE_ROAD"
 MULTI_LANE_ROAD = "MULTI_LANE_ROAD"
+SPEED_UNKNOWN, SPEED_ESTIMATED, SPEED_OBSERVED = 0, 1, 2  # speed_samples의 출처 코드
 MAJOR_ROAD = "MAJOR_ROAD"  # 제한속도 정보가 없는 간선(source class_unverified). 구간이 있을 때만 stretches에 넣는다
 
 M_PER_DEG_LAT = 111_320.0
@@ -112,8 +120,11 @@ class RoadLayer:
         two_way_equiv = np.where(oneway, lanes * 2, lanes)
         self._wide = (lanes > 0) & (two_way_equiv >= WIDE_LANES)
         self._multi = (lanes > 0) & (two_way_equiv >= MULTI_LANES)
-        self._fast = self._verified & (self._speed > FAST_KMH)
+        self._fast = self._verified & (self._speed > FAST_KMH) & ~np.array([_stale_speed(w) for w in ways])
         self._major = np.array([w["speedSource"] == "class_unverified" for w in ways])
+        self._quiet = np.array([_quiet_way(w) for w in ways])
+        # 의심스러운 높은 제한속도(speed_samples가 모름으로 둔다). 레이어를 만들 때 한 번: 여러 스레드가 나눠 쓰는 레이어라 늦게 만들지 않는다
+        self._speed_doubtful = np.array([doubtful_fast_limit(w) for w in ways], dtype=bool)
 
     def __len__(self) -> int:
         return len(self.ways)
@@ -142,6 +153,19 @@ class RoadLayer:
             ends = self._way_ends[w]
             arms += 1 if any(math.hypot(ex - x, ey - y) <= JUNCTION_M for ex, ey in ends) else 2
         return arms
+
+    def junction_quiet(self, lat: float, lon: float) -> bool | None:
+        """그 점(교차로)에 모인 길이 모두 한적한 길인가(_quiet_way). 근처에 길이 없거나 레이어 범위 밖이면 None(모름)."""
+        if self._tree is None:
+            return None
+        lat_lo, lon_lo, lat_hi, lon_hi = self.bbox
+        if not (lat_lo <= lat <= lat_hi and lon_lo <= lon <= lon_hi):
+            return None
+        x, y = self._xy(lat, lon)
+        hits = self._tree.query(shapely.Point(x, y), predicate="dwithin", distance=JUNCTION_M)
+        if len(hits) == 0:
+            return None
+        return bool(self._quiet[np.unique(self._seg_way[hits])].all())
 
     def match(self, path: list[list[float]]) -> np.ndarray:
         """경로를 SAMPLE_M 간격으로 짚은 점마다 붙은 way 인덱스(없으면 -1)."""
@@ -185,6 +209,20 @@ class RoadLayer:
         out[idx[pi[best]]] = self._seg_way[si[best]]
         return out
 
+    def speed_samples(self, path: list[list[float]]) -> tuple[np.ndarray, np.ndarray]:
+        """경로를 SAMPLE_M 간격으로 짚은 점마다 (제한속도 km/h, 출처). 표본 i는 진행 거리 [i, i + 1) × SAMPLE_M 구간을 대표한다.
+        제한속도는 모르면 0. 출처: SPEED_OBSERVED(OSM maxspeed·표준노드링크 관측값), SPEED_ESTIMATED(5030 어림값 등), SPEED_UNKNOWN."""
+        ways = self.match(path)
+        kmh = np.zeros(len(ways), dtype=int)
+        source = np.full(len(ways), SPEED_UNKNOWN)
+        matched = ways >= 0
+        w = ways[matched]
+        speed = np.where(self._speed_doubtful[w], -1, self._speed[w])  # 의심스러운 높은 값은 모름으로
+        known = speed > 0
+        kmh[matched] = np.where(known, speed, 0)
+        source[matched] = np.where(known & self._verified[w], SPEED_OBSERVED, np.where(known, SPEED_ESTIMATED, SPEED_UNKNOWN))
+        return kmh, source
+
     def summarize(self, path: list[list[float]]) -> RoadSummary:
         ways = self.match(path)
         n = len(ways)
@@ -219,6 +257,72 @@ class RoadLayer:
         )
 
 
+# 좁은 길 규칙(차로·제한속도가 채워진 도로 타일 roads_korea_v2용. 서버 설정 TARAANG_NARROW_ROAD_RULES=1이면 서버가 도로 레이어를
+# 읽기 전에 이 값을 True로 둔다: server.create_app. 기본은 끔):
+# - 이면도로 등급의 편도 1차로 이하 길에 붙은 표준노드링크 제한속도는 한적한 길·빠른 길 판정에 쓰지 않는다. 안전속도 5030 이전 값
+#   (시내 도로 60)이 많이 남아 있다(삼산 반경 1km: 왕복 2차로 이면도로 26개가 60km/h)
+# - tertiary라도 차로를 알고 편도 1차로 이하이며 제한속도를 알고 50km/h 이하면 한적한 길로 본다(차로를 모르면 전처럼 아니다)
+NARROW_ROAD_RULES = False
+
+
+def _one_way_lanes(w: dict) -> float | None:
+    lanes = w.get("lanes")
+    if lanes is None or lanes <= 0:
+        return None
+    return lanes if w.get("oneway") else lanes / 2
+
+
+def _stale_speed(w: dict) -> bool:
+    """좁은 길 규칙: 이 way의 제한속도(표준노드링크, 편도 1차로 이하 이면도로)는 믿지 않는다."""
+    one_way = _one_way_lanes(w)
+    return (
+        NARROW_ROAD_RULES and w.get("speedSource") == "nodelink" and w.get("highway") in QUIET_CLASSES
+        and one_way is not None and one_way <= QUIET_MAX_LANES_ONE_WAY
+    )  # fmt: skip
+
+
+def _quiet_way(w: dict) -> bool:
+    """한적한 길: 등급이 QUIET_CLASSES이고, 차로를 알면 편도 1차로 이하, 제한속도를 알면 50km/h 이하(5030 어림값 포함).
+    좁은 길 규칙(NARROW_ROAD_RULES)을 켜면 위 설명대로 조금 다르다."""
+    one_way = _one_way_lanes(w)
+    speed = w.get("maxSpeedKmh")
+    if w.get("highway") not in QUIET_CLASSES:
+        narrow_tertiary = NARROW_ROAD_RULES and w.get("highway") == "tertiary" and one_way is not None and speed is not None
+        return narrow_tertiary and one_way <= QUIET_MAX_LANES_ONE_WAY and speed <= QUIET_MAX_KMH
+    if one_way is not None and one_way > QUIET_MAX_LANES_ONE_WAY:
+        return False
+    return speed is None or speed <= QUIET_MAX_KMH or _stale_speed(w)
+
+
+# 안내용 제한속도(speed_samples)에서 믿지 않는 높은 값: 60km/h를 넘는데 그럴 만한 길이 아닌 경우.
+# - 이면도로 등급(residential·living_street·unclassified)의 60 초과: 출처와 상관없이
+# - 표준노드링크 값인데 간선(motorway·trunk·primary와 그 연결로)이 아닌 길의 60 초과: 링크가 옆 큰길에서 잘못 붙었거나 옛 값
+#   (실측: 부산대 2km 안 80km/h way 15개 중 secondary 7개·residential 1개가 표준노드링크 값)
+# OSM maxspeed가 직접 붙은 secondary·tertiary의 70은 둔다(21곳 반경 2km: 89개, 넓은 시내 간선·외곽 도로에 실제로 있다)
+SPEED_TRUST_MAX_KMH = 60
+ARTERIAL_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link"}
+
+
+def doubtful_fast_limit(w: dict) -> bool:
+    speed = w.get("maxSpeedKmh")
+    if speed is None or speed <= SPEED_TRUST_MAX_KMH:
+        return False
+    highway = w.get("highway")
+    return highway in QUIET_CLASSES or (w.get("speedSource") == "nodelink" and highway not in ARTERIAL_CLASSES)
+
+
+def _calm_way(w: dict) -> bool:
+    """1단계 순환이 달려도 되는 길(좌회전 판정과는 별개): 한적한 길이거나, 좁은 길 규칙(NARROW_ROAD_RULES)을 켰을 때 이면도로 등급의
+    편도 2차로 이하·50km/h 이하 길. 편도 3차로 이상·50 초과(큰길 구간)는 아니다. 좌회전은 여전히 한적한 교차로(junction_quiet)에서만."""
+    if _quiet_way(w):
+        return True
+    if not NARROW_ROAD_RULES or w.get("highway") not in QUIET_CLASSES:
+        return False
+    one_way = _one_way_lanes(w)
+    speed = w.get("maxSpeedKmh")
+    return one_way is not None and one_way <= 2 and (speed is None or speed <= QUIET_MAX_KMH)
+
+
 def _stretches(flags: np.ndarray) -> int:
     """True가 이어진 구간 수. MERGE_GAP_M 이하로 끊긴 것은 잇고, MIN_STRETCH_M보다 짧은 것은 뺀다."""
     runs: list[list[int]] = []  # [시작, 끝) 샘플 인덱스
@@ -249,6 +353,8 @@ class TiledRoadLayer:
         self._n_ways = int(index["stats"]["ways"])
         self._tiles: OrderedDict[str, list[dict]] = OrderedDict()
         self._layers: OrderedDict[tuple[str, ...], RoadLayer] = OrderedDict()
+        # 타일·묶음 캐시 조회·갱신을 한 번에 하나씩. 엔진은 계산 스레드(engine._cpu)에서만 부르고, 데우기 등 다른 스레드도 쓸 수 있다
+        self._lock = threading.Lock()
 
     def __len__(self) -> int:
         return self._n_ways
@@ -271,6 +377,10 @@ class TiledRoadLayer:
         return ways
 
     def layer_for(self, lat_lo: float, lon_lo: float, lat_hi: float, lon_hi: float) -> RoadLayer | None:
+        with self._lock:
+            return self._layer_for(lat_lo, lon_lo, lat_hi, lon_hi)
+
+    def _layer_for(self, lat_lo: float, lon_lo: float, lat_hi: float, lon_hi: float) -> RoadLayer | None:
         d = self.tile_deg
         keys = tuple(
             key
@@ -282,6 +392,13 @@ class TiledRoadLayer:
             return None
         layer = self._layers.get(keys)
         if layer is None:
+            # 이미 만든 더 큰 묶음이 이 타일들을 다 담고 있으면 그것을 쓴다(공간 인덱스를 묶음마다 새로 만들지 않는다:
+            # 코스 요청 하나가 교차로·경로·반경 조회로 서로 다른 묶음 5–10개를 만들어 첫 요청이 0.1–0.26초 느렸다)
+            wanted = set(keys)
+            for have in reversed(self._layers):
+                if wanted <= set(have):
+                    self._layers.move_to_end(have)
+                    return self._layers[have]
             seen, ways = set(), []
             for key in keys:
                 for w in self._tile(key):
@@ -303,6 +420,22 @@ class TiledRoadLayer:
         lats, lons = [p[0] for p in path], [p[1] for p in path]
         layer = self.layer_for(min(lats) - pad, min(lons) - pad, max(lats) + pad, max(lons) + pad)
         return EMPTY_SUMMARY if layer is None else layer.summarize(path)
+
+    def speed_samples(self, path: list[list[float]]) -> tuple[np.ndarray, np.ndarray]:
+        if len(path) < 2:
+            return np.zeros(0, dtype=int), np.zeros(0, dtype=int)
+        pad = MATCH_M / M_PER_DEG_LAT * 2
+        lats, lons = [p[0] for p in path], [p[1] for p in path]
+        layer = self.layer_for(min(lats) - pad, min(lons) - pad, max(lats) + pad, max(lons) + pad)
+        if layer is None:
+            n = len(np.arange(SAMPLE_M / 2, cumulative(path)[-1], SAMPLE_M))
+            return np.zeros(n, dtype=int), np.zeros(n, dtype=int)
+        return layer.speed_samples(path)
+
+    def junction_quiet(self, lat: float, lon: float) -> bool | None:
+        pad = JUNCTION_M / M_PER_DEG_LAT * 2
+        layer = self.layer_for(lat - pad, lon - pad, lat + pad, lon + pad)
+        return None if layer is None else layer.junction_quiet(lat, lon)
 
     def junction_arms(self, lat: float, lon: float) -> int | None:
         pad = JUNCTION_M / M_PER_DEG_LAT * 2

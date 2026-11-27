@@ -204,3 +204,9 @@ def test_junction_arms_counts_roads_meeting_at_a_point():
     assert layer.junction_arms(*north(250, 100)) is None  # 근처에 길 없음
     assert layer.junction_arms(36.0, 128.0) is None  # 레이어 범위 밖
     assert RoadLayer([]).junction_arms(*north(0)) is None
+
+
+def test_speed_doubt_table_is_built_with_the_layer_not_lazily():
+    """의심스러운 높은 제한속도 표는 레이어를 만들 때 만든다: 여러 스레드가 처음 speed_samples를 부를 때 늦게 만들지 않는다."""
+    layer = RoadLayer([way(1, [north(0), north(100)], speed=80, source="nodelink")])
+    assert layer.__dict__.get("_speed_doubtful") is not None and layer._speed_doubtful.tolist() == [True]

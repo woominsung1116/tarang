@@ -59,6 +59,25 @@ MAX_PLAUSIBLE_KMH = 180.0
 JUMP_RESET = 3
 STALE_MS = 5_000
 PASSED_FALLBACK_MS = 3_000
+TURN_GAP_HOLD_MS = 2_000  # FeedbackConfig.turnGapHoldMs
+# 길 안내(FeedbackConfig guidance*, ARCHITECTURE.md 5장 "길 안내"). run(guidance=True)일 때만 돈다.
+GUIDE_NEAR_LEAD_S = 6.5  # 깜빡이 안내 거리(NAG_M) + 속도 × 이 시간: 알림음 자리·사전 무음 0.4초 + 임박 문장 실측 약 3.8초(31자) + 숨 고르기 약 2.3초
+GUIDE_NEAR_MIN_M = 80.0
+GUIDE_NEAR_MAX_M = 180.0
+GUIDE_NEAR_END_M = 30.0
+GUIDE_FAR_LEAD_S = 22.0
+GUIDE_FAR_MIN_M = 200.0
+GUIDE_FAR_MAX_M = 500.0
+GUIDE_FAR_NEAR_GAP_M = 80.0
+GUIDE_CHAIN_M = 120.0
+GUIDE_STRAIGHT_M = 1_000.0
+GUIDE_FALLBACK_KMH = 30.0
+OFF_COURSE_REPEAT_MS = 60_000
+GUIDE_TO_START_M = 50.0
+NAVI_TURN_FRESH_MS = 5_000
+GUIDE_MATCH_M = 40.0
+NAVI_KEY_OFFSET = 1_000_000
+COURSE_END_M = 30.0
 PROGRESS_BACK_M = 50.0
 PROGRESS_AHEAD_M = 300.0
 M_PER_DEG_LAT = 111_320.0
@@ -72,9 +91,12 @@ PRIORITY = {
     "KNOWN_SPOT_PREVIEW": 5,  # SKILL_PREVIEW와 같은 우선순위, 후보는 그보다 먼저 낸다
     "SKILL_PREVIEW": 5,
     "HARD_BRAKE_REPEAT": 6,
+    "TURN_GUIDANCE": 2,  # 길 안내 계열(코칭 상한·간격 밖). 회전 임박: 말하는 중에도 고른다
+    "ROUTE_GUIDANCE": 7,  # 먼 예고·직진·도착·이탈·출발점: 말하는 중이면 기다린다
 }
+GUIDANCE = frozenset({"TURN_GUIDANCE", "ROUTE_GUIDANCE"})
 # FeedbackType.defaultEnabled. 보호구역 진입 예고는 차량 내비가 이미 안내해 기본으로 끈다(설정에서 켤 수 있다).
-DEFAULT_ENABLED = frozenset(PRIORITY) - {"SCHOOL_ZONE_AHEAD"}
+DEFAULT_ENABLED = frozenset(PRIORITY) - {"SCHOOL_ZONE_AHEAD"} - GUIDANCE  # 길 안내는 run(guidance=)로 켠다
 NAG = "TURN_SIGNAL_MISSING"
 # 같은 타입 쿨다운 대신 쓰는 타입 전용 상한(규칙이 회전당·지점당 한 번만 낸다)
 TYPE_CAP = {"TURN_SIGNAL_MISSING": MAX_NAGS, "KNOWN_SPOT_PREVIEW": MAX_KNOWN_SPOTS}
@@ -159,6 +181,7 @@ class TurnTracker:
     def __init__(self):
         self.current = None
         self.next_id = 0
+        self.gone, self.gone_at = None, 0  # 지나지 않은 채 잠깐 사라진 회전(TURN_GAP_HOLD_MS 안에 다시 오면 잇는다)
         self.passed_at = None
         self.passed_ms = None
         self.last_passed_id = -1  # 마지막으로 지난 회전 id(TurnTracker.lastPassedId)
@@ -166,13 +189,18 @@ class TurnTracker:
 
     def update(self, nt, pos, now):
         prev = self.current
+        base = prev if prev is not None else (self.gone if self.gone is not None and now - self.gone_at <= TURN_GAP_HOLD_MS else None)
         if nt is None:
             nxt = None
-        elif prev is None or prev.kind != nt["type"] or nt["distanceM"] > prev.distance + NEW_TURN_JUMP_M:
+        elif base is None or base.kind != nt["type"] or nt["distanceM"] > base.distance + NEW_TURN_JUMP_M:
             nxt = Turn(self.next_id, nt["type"], nt["distanceM"], nt["distanceM"])
             self.next_id += 1
         else:
-            nxt = Turn(prev.id, prev.kind, nt["distanceM"], max(prev.max_seen, nt["distanceM"]))
+            nxt = Turn(base.id, base.kind, nt["distanceM"], max(base.max_seen, nt["distanceM"]))
+        if nxt is not None:
+            self.gone = None
+        if nxt is None and prev is not None and prev.distance > JUDGE_M:
+            self.gone, self.gone_at = prev, now
         if prev and prev.kind in MANEUVER_KINDS and (nxt is None or prev.id != nxt.id) and prev.distance <= JUDGE_M:
             self.passed_at, self.passed_ms = pos, now
             self.last_passed_id = prev.id
@@ -347,11 +375,16 @@ class Arbiter:
         self.last_nag = None
         self.last_by_type: dict[str, int] = {}
         self.count_by_type: dict[str, int] = {}
-        self.spoken_count = 0  # 새 경고(우선순위 1)도 센다
+        self.spoken_count = 0  # 새 경고(우선순위 1)도 센다. 길 안내는 세지 않는다
+        self.guidance_count = 0
 
     def allowed(self, c: str, now: int, speaking: bool = False) -> bool:
         if PRIORITY[c] == 1:
             return True
+        if c == "TURN_GUIDANCE":
+            return True
+        if c == "ROUTE_GUIDANCE":
+            return not speaking
         if speaking:
             return False
         if self.spoken_count >= MAX_MESSAGES:
@@ -380,6 +413,9 @@ class Arbiter:
                 chosen = c
         if chosen is None:
             return None
+        if chosen in GUIDANCE:  # 별개 계열: 코칭의 마지막 발화·횟수를 바꾸지 않는다
+            self.guidance_count += 1
+            return chosen
         self.last_spoken = now
         if chosen == NAG:
             self.last_nag = now
@@ -481,6 +517,138 @@ class KnownSpotTracker:
         return spot, spot.along - progress
 
 
+SKILL_TO_TURN = {"RIGHT_TURN": "RIGHT", "LEFT_TURN_SIGNALIZED": "LEFT", "LEFT_TURN_UNKNOWN": "LEFT", "U_TURN": "UTURN", "ROUNDABOUT": "ROUNDABOUT"}
+
+
+class CourseTurns:
+    """CourseTurns: 선 위에 제자리가 있는 회전 지점만, 선을 따라 간 거리 순."""
+
+    def __init__(self, maneuvers, path: CoursePath):
+        if not path.usable:
+            self.turns = []
+        else:
+            ordered = sorted(maneuvers, key=lambda m: m["distanceFromStartM"])
+            self.turns = [(m, SKILL_TO_TURN[m["skill"]]) for m in ordered if ManeuverTracker._on_path(path, m) and m["skill"] in SKILL_TO_TURN]
+        self.indices = {m["index"] for m, _ in self.turns}
+
+    def next(self, progress):
+        if progress is None:
+            return None
+        for i, (m, kind) in enumerate(self.turns):
+            if m["distanceFromStartM"] > progress:
+                return (m, kind), (self.turns[i + 1] if i + 1 < len(self.turns) else None)
+        return None
+
+
+class RouteGuide:
+    """RouteGuide(Kotlin)와 같은 규칙. evaluate는 (타입, 종류) 또는 None. 종류: near/far/straight/arrive/start/off/back."""
+
+    def __init__(self):
+        self.near_done, self.far_done = set(), set()
+        self.last_key = None
+        self.skip_next = False
+        self.straight_key, self.straight_done = None, False
+        self.arrive_done = self.start_done = False
+        self.off_at = None
+        self.pending = None
+
+    @staticmethod
+    def near_m(speed):
+        v = (speed if speed and speed > 0 else GUIDE_FALLBACK_KMH) / 3.6
+        return min(max(NAG_M + v * GUIDE_NEAR_LEAD_S, GUIDE_NEAR_MIN_M), GUIDE_NEAR_MAX_M)
+
+    @staticmethod
+    def far_m(speed):
+        v = (speed if speed and speed > 0 else GUIDE_FALLBACK_KMH) / 3.6
+        return min(max(v * GUIDE_FAR_LEAD_S, GUIDE_FAR_MIN_M), GUIDE_FAR_MAX_M)
+
+    def evaluate(self, now, turn, speed, joined, off_course, to_start, remain):
+        """turn: (key, distance, following_gap or None) 또는 None."""
+        self.pending = None
+        key = turn[0] if turn else None
+        if key != self.last_key:
+            self.last_key = key
+            if key is not None and self.skip_next:
+                self.near_done.add(key)
+                self.far_done.add(key)
+            self.skip_next = False
+            if key != self.straight_key:
+                self.straight_key, self.straight_done = key, False
+        if off_course:
+            if self.off_at is None or now - self.off_at >= OFF_COURSE_REPEAT_MS:
+                return self._c(("off",), "ROUTE_GUIDANCE")
+            return None
+        near = self.near_m(speed)
+        if turn is not None and key not in self.near_done:
+            if turn[1] < GUIDE_NEAR_END_M:
+                self.near_done.add(key)
+            elif turn[1] <= near:
+                chained = turn[2] is not None and turn[2] <= GUIDE_CHAIN_M
+                return self._c(("near", key, chained), "TURN_GUIDANCE")
+        if self.off_at is not None:  # 복귀 안내는 임박 안내 다음(기다리는 복귀 안내가 임박 안내를 막지 않게)
+            return self._c(("back",), "ROUTE_GUIDANCE")
+        if not joined and not self.start_done and to_start is not None and to_start > GUIDE_TO_START_M:
+            return self._c(("start",), "ROUTE_GUIDANCE")
+        if joined:
+            self.start_done = True
+        if turn is not None and key not in self.far_done and key not in self.near_done:
+            if turn[1] <= near + GUIDE_FAR_NEAR_GAP_M:
+                self.far_done.add(key)
+            elif turn[1] <= self.far_m(speed):
+                return self._c(("far", key), "ROUTE_GUIDANCE")
+        if turn is None and remain is not None and not self.arrive_done:
+            if remain < GUIDE_NEAR_END_M:
+                self.arrive_done = True
+            elif remain <= near:
+                return self._c(("arrive",), "ROUTE_GUIDANCE")
+        if joined and not self.straight_done:
+            ahead = turn[1] if turn is not None else remain
+            if ahead is not None and ahead >= GUIDE_STRAIGHT_M:
+                return self._c(("straight",), "ROUTE_GUIDANCE")
+        return None
+
+    def alias(self, src, dst):
+        """같은 회전의 열쇠가 src에서 dst로 바뀌었다(내비 회전이 코스 회전 지점과 맞음). src로 한 안내를 dst에도 남긴다."""
+        if src in self.near_done:
+            self.near_done.add(dst)
+        if src in self.far_done:
+            self.far_done.add(dst)
+        if self.last_key == src:
+            self.last_key = dst
+        if self.straight_key == src:
+            self.straight_key = dst
+
+    def _c(self, p, t):
+        self.pending = p
+        return t
+
+    def on_spoken(self, now):
+        p = self.pending
+        if p is None:
+            return None
+        kind = p[0]
+        if kind == "near":
+            self.near_done.add(p[1])
+            self.far_done.add(p[1])
+            if p[2]:
+                self.skip_next = True
+            self.off_at = None  # 회전 안내가 나갔으면 늦은 복귀 안내는 하지 않는다
+        elif kind == "far":
+            self.far_done.add(p[1])
+        elif kind == "straight":
+            self.straight_done = True
+        elif kind == "arrive":
+            self.arrive_done = True
+        elif kind == "start":
+            self.start_done = True
+        elif kind == "off":
+            self.off_at = now
+        elif kind == "back":
+            self.off_at = None
+        self.pending = None
+        return kind
+
+
 class Event(NamedTuple):
     t: int
     type: str
@@ -493,6 +661,8 @@ class Result:
     spoken: list = field(default_factory=list)  # (t ms, type)
     events: list = field(default_factory=list)  # Event
     spot_previews: list = field(default_factory=list)  # (t ms, KnownSpot)
+    guidance: list = field(default_factory=list)  # (t ms, 종류 near/far/straight/arrive/start/off/back)
+    finished_at: int | None = None  # 코스 선 입력으로 코스 끝에 닿은 첫 시각(TickResult.courseFinished)
 
     def spoken_types(self) -> list[str]:
         return [t for _, t in self.spoken]
@@ -522,18 +692,84 @@ def past_mistakes(result: Result, feelings=()) -> list[dict]:
     return out
 
 
-def nearest_index(maneuvers, pos):
-    """ManeuverTracker.nearestIndex."""
+MAX_SPEED_LIMITS = 60  # CourseJson.speedLimitSpans와 같은 검증
+LIMIT_KMH_RANGE = (10, 120)
+DISTANCE_SLACK_M = 100.0
+
+
+def speed_limit_spans(course: dict) -> list[tuple[float, float, int, str]]:
+    """4.1 speedLimits 검증(앱 CourseJson.speedLimitSpans): 하나라도 어기면 빈 목록. 모르는 source는 estimated."""
+    items = course.get("speedLimits")
+    if not isinstance(items, list) or len(items) > MAX_SPEED_LIMITS:
+        return []
+    spans = []
+    try:
+        for it in items:
+            a, b, kmh = float(it["fromM"]), float(it["toM"]), it["kmh"]
+            if not (isinstance(kmh, int) and 0 <= a < b <= course["distanceM"] + DISTANCE_SLACK_M and LIMIT_KMH_RANGE[0] <= kmh <= LIMIT_KMH_RANGE[1]):
+                return []
+            src = it.get("source")
+            spans.append((a, b, kmh, src if src in ("observed", "zone_estimated") else "estimated"))
+    except (KeyError, TypeError, ValueError):
+        return []
+    if any(nb[0] < pa[1] for pa, nb in zip(spans, spans[1:])):
+        return []
+    return spans
+
+
+def span_at(spans, progress_m):
+    if progress_m is None:
+        return None
+    return next((sp for sp in spans if sp[0] <= progress_m < sp[1]), None)
+
+
+def zone_entry_index(maneuvers, progress_m):
+    """보호구역 과속 기록을 붙일 보호구역 지점: 진행 거리가 그 지점(입구) 뒤 SCHOOL_ZONE_ATTACH_M 안인 가장 가까운 것. 없으면 None."""
+    if progress_m is None:
+        return None
+    zones = [m for m in maneuvers if m["skill"] == "SCHOOL_ZONE" and 0 <= progress_m - m["distanceFromStartM"] <= SCHOOL_ZONE_ATTACH_M]
+    return max(zones, key=lambda m: m["distanceFromStartM"])["index"] if zones else None
+
+
+def turn_index_by_progress(maneuvers, turn, progress_m, pos):
+    """판정한 회전과 맞는 코스 회전 지점이 없을 때: 같은 종류 중 진행 거리 + 남은 거리와 GUIDE_MATCH_M 안인 가장 가까운 지점.
+    진행 거리가 없으면(코스 선 없음) 같은 종류 중 직선거리 80m 안 가장 가까운 지점."""
+    same = [m for m in maneuvers if SKILL_TO_TURN.get(m["skill"]) == turn.kind]
+    if progress_m is None:
+        return nearest_index(same, pos)
+    target = progress_m + turn.distance
+    near = [m for m in sorted(same, key=lambda m: m["index"]) if abs(m["distanceFromStartM"] - target) <= GUIDE_MATCH_M]
+    return min(near, key=lambda m: abs(m["distanceFromStartM"] - target))["index"] if near else None
+
+
+def nearest_index(maneuvers, pos, accept=lambda m: True, max_m=None):
+    """ManeuverTracker.nearestIndex([accept]인 지점만, [max_m] 안. 기본은 MANEUVER_MATCH_M)."""
+    max_m = MANEUVER_MATCH_M if max_m is None else max_m
+    maneuvers = [m for m in maneuvers if accept(m)]
     if not maneuvers:
         return None
     m = min(sorted(maneuvers, key=lambda m: m["index"]), key=lambda m: dist(pos, (m["lat"], m["lon"])))
-    return m["index"] if dist(pos, (m["lat"], m["lon"])) <= MANEUVER_MATCH_M else None
+    return m["index"] if dist(pos, (m["lat"], m["lon"])) <= max_m else None
 
 
-def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENABLED, hard_spots=(), last_mistakes=()) -> Result:
+GUIDANCE_DEFAULT = True  # 앱 FeedbackSettings.GUIDANCE_VOICE_DEFAULT
+# 보호구역 과속 기록을 보호구역 지점(입구)에 붙이는 진행 거리 한도(FeedbackConfig.schoolZoneAttachM).
+# 어린이보호구역은 시설 주 출입문 기준 반경 300m 이내로 지정한다(어린이·노인 및 장애인 보호구역의 지정 및 관리에 관한 규칙 제3조).
+SCHOOL_ZONE_ATTACH_M = 300.0
+GUIDANCE_INPUTS = ("NAVI", "COURSE_LINE")  # 앱 GuidanceInput
+
+
+def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENABLED, hard_spots=(), last_mistakes=(), guidance: bool = GUIDANCE_DEFAULT,
+        guidance_input: str = "NAVI") -> Result:
     """enabled: 설정에서 켠 피드백 타입(기본값 = 앱 기본 설정). NEW_WARNING은 끌 수 없다.
     꺼진 타입도 규칙 판정·기록(이벤트)은 그대로 하고 말할 후보에서만 뺀다(앱 FeedbackEngine과 같다).
-    hard_spots·last_mistakes: CourseMemory(앱은 4단계 코스에서만 채운다, DriveControllerImpl). build_known_spots 참고."""
+    hard_spots·last_mistakes: CourseMemory(앱은 4단계 코스에서만 채운다, DriveControllerImpl). build_known_spots 참고.
+    guidance: 길 안내(설정 guidanceVoice). 입력은 내비가 1순위: 프레임 route가 ACTIVE면 nextTurn이 비어도 내비, 아니면
+    nextTurn이 있는 프레임(= TBT 콜백)이 NAVI_TURN_FRESH_MS 안에 있을 때 내비. 그 밖에는 코스 회전 지점.
+    guidance_input: 시작 방식(앱 GuidanceInput). "NAVI"(코스를 내비에 넘김, 재생 로그도 이것)면 위 규칙, "COURSE_LINE"(내비에 보내지 않음)이면
+    내비 nextTurn·route를 길 안내·판정 입력으로 쓰지 않고 주의 지점은 지금 구역 안(remainM ≤ 0)만 쓴다. 제한속도는 지금 도로 값이라 그대로 쓴다."""
+    assert guidance_input in GUIDANCE_INPUTS, guidance_input
+    navi_input = guidance_input == "NAVI"
     enabled = enabled | {"NEW_WARNING"}
     res = Result()
     speed_est = SpeedEstimator()
@@ -545,6 +781,14 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     spots, claimed = build_known_spots(course, path, list(hard_spots), list(last_mistakes))
     spot_track = KnownSpotTracker(spots)
     arb = Arbiter()
+    cturns = CourseTurns(course["maneuvers"], path)
+    guide = RouteGuide()
+    last_navi_turn = None
+    merged: set[int] = set()
+    navi_course_key: dict[int, int] = {}  # 코스 회전 지점과 맞은 회전 id → 지점 번호(길 안내 열쇠 고정). 코스 선 입력의 회전도 적는다
+    matched_by_id: dict[int, tuple] = {}  # 회전 id → 한 번 맞은 (코스 회전 지점, 다음 코스 회전 또는 None)
+    spans = speed_limit_spans(course)
+    spot_by_maneuver = {s.maneuver["index"]: s for s in spots if s.maneuver is not None}
 
     # 규칙 상태
     prev_warn = None
@@ -571,16 +815,70 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
         now = f["t"]
         pos = (f["lat"], f["lon"])
 
-        def emit(kind, now=now, pos=pos):
-            res.events.append(Event(now, kind, pos, nearest_index(course["maneuvers"], pos)))
+        def emit(kind, now=now, pos=pos, turn_index=None, turn_kind=None):
+            # 기록을 붙일 지점(FeedbackEngine과 같다): 깜빡이 판정은 판정한 회전(turn_index), 보호구역 과속은 지나온 보호구역 지점(구역 안),
+            # 다른 기록은 가장 가까운 지점(80m)
+            if kind in ("TURN_SIGNAL_OK", "TURN_SIGNAL_MISSED"):
+                index = turn_index
+            elif kind == "SCHOOL_ZONE_SPEEDING":
+                index = zone_entry_index(course["maneuvers"], progress_m)
+                index = nearest_index(course["maneuvers"], pos) if index is None else index
+            else:
+                index = nearest_index(course["maneuvers"], pos)
+            res.events.append(Event(now, kind, pos, index))
 
         speed_est.update(pos, now)
         speed = speed_est.current(now)
         quick = speed_est.current_short(now)
-        turn = turns.update(f["nextTurn"], pos, now)
+        progress_m = progress.update(pos)
+        # 길 안내 입력: 내비 nextTurn 1순위, 최근에 없으면 코스 회전 지점(FeedbackEngine과 같다)
+        if f["nextTurn"] is not None:
+            last_navi_turn = now
+        navi_source = navi_input and (f.get("route") == "ACTIVE" or (last_navi_turn is not None and now - last_navi_turn <= NAVI_TURN_FRESH_MS))
+        # 회전 판정 입력은 길 안내 음성 설정과 무관(설정은 말할지만 정한다: 켬·끔에서 기록이 같다)
+        course_turn_input = path.usable and not navi_source
+        course_source = guidance and course_turn_input
+        course_next = cturns.next(progress_m) if course_turn_input else None
+        if course_turn_input:
+            nt = {"type": course_next[0][1], "distanceM": course_next[0][0]["distanceFromStartM"] - progress_m} if course_next else None
+        else:
+            nt = f["nextTurn"]
+        turn = turns.update(nt, pos, now)
+        # 내비 회전과 같은 코스 회전 지점(종류·남은 거리 GUIDE_MATCH_M 안). 길 안내 설정과 무관하게 잰다(기록을 판정한 회전에 붙인다).
+        # 한 번 맞은 회전은 그 id로 기억해, 임박 안내 틱에 거리가 잠깐 어긋나도 예고·묶음을 잃지 않는다.
+        matched = None
+        if not course_turn_input and turn is not None:
+            cn = cturns.next(progress_m)
+            if cn is not None and cn[0][1] == turn.kind and abs(cn[0][0]["distanceFromStartM"] - progress_m - turn.distance) <= GUIDE_MATCH_M:
+                matched_by_id[turn.id] = cn
+            matched = matched_by_id.get(turn.id)
+        elif course_turn_input and turn is not None and course_next is not None:
+            navi_course_key.setdefault(turn.id, course_next[0][0]["index"])  # 같은 id로 내비 입력이 돼도 같은 열쇠
+        matched_gap = None  # 내비 회전이 코스 회전과 같을 때 코스가 아는 다음 회전까지 거리(묶어 말하기)
+        if guidance and not course_source and matched is not None:
+            m0 = matched[0][0]
+            merged.add(m0["index"])
+            if turn.id not in navi_course_key:  # 처음 맞은 순간: 내비 열쇠로 한 안내를 지점 번호로 옮긴다
+                navi_course_key[turn.id] = m0["index"]
+                guide.alias(turn.id + NAVI_KEY_OFFSET, m0["index"])
+            if matched[1] is not None:
+                matched_gap = matched[1][0]["distanceFromStartM"] - m0["distanceFromStartM"]
+                if matched_gap <= GUIDE_CHAIN_M:
+                    merged.add(matched[1][0]["index"])
+        # 기록을 붙일 회전 지점: 코스 선 입력은 판정한 코스 회전, 내비 입력은 맞은 코스 회전, 둘 다 없으면 진행 거리 창
+        if turn is None:
+            turn_index = None
+        elif course_turn_input:
+            turn_index = course_next[0][0]["index"] if course_next is not None else None
+        elif matched is not None:
+            turn_index = matched[0][0]["index"]
+        else:
+            turn_index = turn_index_by_progress(course["maneuvers"], turn, progress_m, pos)
+        guided = cturns.indices if course_source else (merged if guidance else set())
 
         # OffCourseDetector: 코스에 한 번 올라온 뒤에만 이탈을 센다(그 전은 "아직 코스 밖")
         proj = path.project(pos) if path.usable else None
+        beyond = proj is not None and proj[0] > OFF_COURSE_M  # 지금 코스 선에서 offCourseM보다 멀다(이탈 확정 전 포함)
         if proj is not None and proj[0] <= OFF_COURSE_M:
             joined = True
         if proj is None or proj[0] <= OFF_COURSE_M or not joined:
@@ -590,14 +888,49 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
             if not off_course and now - far_since >= OFF_COURSE_SUSTAIN_MS:
                 off_course = True
                 emit("OFF_COURSE")
+        if res.finished_at is None and course_turn_input and joined and course_next is None and progress_m is not None and path.cum[-1] - progress_m <= COURSE_END_M:
+            res.finished_at = now
 
-        ahead_m, inside, caution_present = school_zone(f["caution"])
-        progress_m = progress.update(pos)
-        # 내 길 지점이 가져간 회전은 연습 기술 예고에서 뺀다
-        nm = mtrack.update(pos, progress_m, lambda m: m["skill"] in practice and m["index"] not in claimed)
+        # 코스 선 입력이면 주의 지점은 지금 구역 안만(앞쪽 거리는 다른 내비 경로를 따라 잰 값일 수 있다)
+        ahead_m, inside, caution_present = school_zone(f["caution"] if navi_input else [c for c in f["caution"] if c["remainM"] <= 0])
+        # 구간 제한속도: 내비 값이 먼저. 없으면 observed만 과속 판정, zone_estimated는 보호구역 안내만(기록 없음).
+        # 코스를 벗어나 있으면(이탈 확정 또는 선에서 offCourseM 밖) 진행 거리가 멈춰 있어 그 구간 값을 쓰지 않는다
+        span = None if off_course or beyond else span_at(spans, progress_m)
+        navi_limit = f["speedLimitKmh"] if f["speedLimitKmh"] and f["speedLimitKmh"] > 0 else None
+        observed_limit = span[2] if span and navi_limit is None and span[3] == "observed" else None
+        zone_limit = span[2] if span and navi_limit is None and span[3] == "zone_estimated" else None
+        zone_estimated = not inside and zone_limit is not None
+        inside = inside or zone_estimated
+        # 내 길 지점이 가져간 회전은 연습 기술 예고에서 뺀다. 길 안내가 맡은 회전은 예고를 임박 문장에 합친다
+        nm = mtrack.update(pos, progress_m, lambda m: m["skill"] in practice and m["index"] not in claimed and m["index"] not in guided)
         next_spot = spot_track.update(progress_m)
+        if next_spot is not None and next_spot[0].maneuver is not None and next_spot[0].maneuver["index"] in guided:
+            next_spot = None
 
         cands: list[str] = []
+        # 길 안내(맨 앞: 같은 우선순위에서 이긴다)
+        guide_key = None
+        if course_source:
+            guide_key = course_next[0][0]["index"] if course_next is not None else None
+        elif turn is not None:
+            guide_key = navi_course_key.get(turn.id, turn.id + NAVI_KEY_OFFSET)
+        if guidance:
+            if course_source:
+                g_turn = None
+                if course_next is not None and joined:  # 코스에 오른 뒤에만(오르기 전에는 출발점 안내)
+                    (m, _), after = course_next
+                    gap = after[0]["distanceFromStartM"] - m["distanceFromStartM"] if after else None
+                    g_turn = (guide_key, m["distanceFromStartM"] - progress_m, gap)
+                remain = path.cum[-1] - progress_m if course_next is None and progress_m is not None and joined else None
+            else:
+                g_turn = None
+                if turn is not None and turn.kind in MANEUVER_KINDS:
+                    g_turn = (guide_key, turn.distance, matched_gap)
+                remain = f["nextTurn"]["distanceM"] if f["nextTurn"] is not None and f["nextTurn"]["type"] == "ARRIVE" else None
+            to_start = dist(tuple(course["path"][0]), pos) if course_source and not joined and course["path"] else None
+            g = guide.evaluate(now, g_turn, speed, (not course_source) or joined, course_source and off_course, to_start, remain)
+            if g is not None:
+                cands.append(g)
         # NEW_WARNING
         active = set(f["warnings"])
         if prev_warn is not None:
@@ -618,13 +951,13 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
             school_over.reset()
             school_spoken = False
         else:
-            posted = f["speedLimitKmh"] if f["speedLimitKmh"] and f["speedLimitKmh"] > 0 else None
-            if school_over.update(speed, posted or SCHOOL_FALLBACK_KMH, now):
+            posted = navi_limit or (zone_limit if zone_estimated else None)
+            if school_over.update(speed, posted or SCHOOL_FALLBACK_KMH, now) and not zone_estimated:
                 emit("SCHOOL_ZONE_SPEEDING")
             if school_over.in_episode and not school_spoken:
                 cands.append("SCHOOL_ZONE_SPEED")
         # SPEED_LIMIT_SUSTAINED
-        limit = f["speedLimitKmh"] if f["speedLimitKmh"] and f["speedLimitKmh"] > 0 else None
+        limit = navi_limit or observed_limit
         if speed_over.update(speed, limit + OVER_LIMIT_KMH if limit else None, now):
             speed_spoken = False
             emit("SPEEDING")
@@ -638,7 +971,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
                 judged_id = turn.id
             elif exp and turn.id != judged_id and turn.distance <= JUDGE_M and turn.max_seen >= MIN_SPACING_M:
                 judged_id = turn.id
-                emit("TURN_SIGNAL_OK" if signal == exp else "TURN_SIGNAL_MISSED")
+                emit("TURN_SIGNAL_OK" if signal == exp else "TURN_SIGNAL_MISSED", turn_index=turn_index)
             # 같은 회전에 새 id가 붙은 것(TBT 흔들림)만 막는다: 안내한 회전을 아직 못 지났을 때. 지난 뒤의 새 회전은 막지 않는다
             recently_nagged = nagged_id > turns.last_passed_id and arb.last_nag is not None and now - arb.last_nag < RENAG_MS
             if exp and turn.id != nagged_id and signal != exp and turn.distance <= NAG_M and not recently_nagged:
@@ -679,11 +1012,14 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
                 cands.append("HARD_BRAKE_REPEAT")
 
         # FeedbackArbiter
-        cands = [c for c in cands if c in enabled]
+        cands = [c for c in cands if c in enabled or c in GUIDANCE]
         c = arb.select(cands, now, turns.near)
         if c is None:
             continue
         res.spoken.append((now, c))
+        if c in GUIDANCE:
+            res.guidance.append((now, guide.on_spoken(now)))
+            continue
         if c == "NEW_WARNING":
             pending_warn.clear()  # 동시에 켜진 경고는 한 문장으로 말한다(기록은 경고마다)
         elif c == "SCHOOL_ZONE_AHEAD":
