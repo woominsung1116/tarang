@@ -1,12 +1,36 @@
 {
  "schemaVersion": 1,
  "replay": "demo_l1_signal_miss.json",
- "courseId": "L1-35.2310-129.0840-s11-fe7a0388",
+ "courseId": "L1-35.2310-129.0840-s1002-f7d240c9",
  "spoken": [
-  "SKILL_PREVIEW",
+  "ROUTE_GUIDANCE",
+  "SPEED_LIMIT_SUSTAINED",
+  "TURN_GUIDANCE",
+  "TURN_GUIDANCE",
   "SCHOOL_ZONE_SPEED",
+  "ROUTE_GUIDANCE",
+  "TURN_GUIDANCE",
   "TURN_SIGNAL_MISSING",
-  "SPEED_LIMIT_SUSTAINED"
+  "ROUTE_GUIDANCE"
+ ],
+ "spokenAt": [
+  14000,
+  19500,
+  29500,
+  51500,
+  75000,
+  84500,
+  94500,
+  101000,
+  126000
+ ],
+ "guidance": [
+  "far",
+  "near",
+  "near",
+  "far",
+  "near",
+  "arrive"
  ],
  "events": {
   "TURN_SIGNAL_OK": 2,

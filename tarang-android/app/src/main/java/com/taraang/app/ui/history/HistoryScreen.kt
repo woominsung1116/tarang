@@ -1,5 +1,7 @@
 package com.taraang.app.ui.history
 
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.taraang.app.ui.components.fadeBottomEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -159,12 +161,14 @@ fun HistoryScreen(state: HistoryUiState, onBack: () -> Unit, onOpenSession: (Str
                         if (items != null) TotalsBlock(HistoryRows.totals(items))
                     }
                     Spacer(Modifier.width(48.dp))
-                    LazyColumn(Modifier.weight(0.68f).fillMaxHeight(), contentPadding = PaddingValues(bottom = 32.dp)) {
+                    val list = rememberLazyListState()
+                    LazyColumn(Modifier.weight(0.68f).fillMaxHeight().fadeBottomEdge(list), state = list, contentPadding = PaddingValues(bottom = 32.dp)) {
                         listContent(state, onOpenSession, onRetry)
                     }
                 }
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 32.dp)) {
+                val list = rememberLazyListState()
+                LazyColumn(Modifier.fillMaxSize().fadeBottomEdge(list), state = list, contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 32.dp)) {
                     if (items != null && items.isNotEmpty()) item(key = "totals") { TotalsBlock(HistoryRows.totals(items), Modifier.padding(bottom = 24.dp)) }
                     listContent(state, onOpenSession, onRetry)
                 }

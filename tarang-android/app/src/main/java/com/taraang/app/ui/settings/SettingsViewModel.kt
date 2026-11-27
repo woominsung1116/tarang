@@ -113,6 +113,10 @@ class SettingsViewModel(
 
     fun setVoice(enabled: Boolean) = persist { it.copy(voiceEnabled = enabled) }
 
+    fun setGuidanceVoice(enabled: Boolean) = persist { it.copy(guidanceVoice = enabled) }
+
+    fun setSendCourseToNavi(enabled: Boolean) = persist { it.copy(sendCourseToNavi = enabled) }
+
     fun editUrl(value: String) {
         if (!_state.value.urlEditable) return
         // 아주 긴 붙여넣기는 한도+1자에서 자른다. 저장은 어차피 거부되고, 상태 저장 크기를 묶어 둔다.

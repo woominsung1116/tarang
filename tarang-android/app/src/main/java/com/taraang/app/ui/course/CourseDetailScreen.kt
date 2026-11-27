@@ -1,5 +1,6 @@
 package com.taraang.app.ui.course
 
+import com.taraang.app.ui.components.fadingVerticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -43,11 +44,9 @@ import androidx.navigation.toRoute
 import com.taraang.app.R
 import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
-import com.taraang.app.domain.model.DataConfidence
 import com.taraang.app.ui.Format
 import com.taraang.app.ui.UiConfig
 import com.taraang.app.ui.components.ButtonSize
-import com.taraang.app.ui.components.CourseCredit
 import com.taraang.app.ui.components.CourseMap
 import com.taraang.app.ui.components.courseSourceLabel
 import com.taraang.app.ui.components.EmptyState
@@ -155,13 +154,12 @@ private fun CourseBody(
         if (maxWidth >= UiConfig.WideLayoutMinWidth) {
             Row(Modifier.fillMaxSize().padding(start = ScreenGutter, end = ScreenGutter, bottom = 24.dp)) {
                 Column(Modifier.weight(0.42f).fillMaxHeight()) {
-                    CourseMap(course.path, pins, mapDescription, Modifier.weight(1f).fillMaxWidth(), showAttribution = false)
+                    CourseMap(course.path, pins, mapDescription, Modifier.weight(1f).fillMaxWidth())
                     if (state.hardSpots.isNotEmpty()) MapLegend(Graphite, stringResource(R.string.map_legend_my_spot), Modifier.padding(top = 8.dp))
-                    CourseCredit(course)
                 }
                 Spacer(Modifier.width(48.dp))
                 Column(Modifier.weight(0.58f).fillMaxHeight()) {
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    Column(Modifier.weight(1f).fadingVerticalScroll()) {
                         CourseInfo(course)
                     }
                     StartPanel(state, onStartNavi, onStartReplay, onFallbackReplay, onDismissError)
@@ -169,10 +167,9 @@ private fun CourseBody(
             }
         } else {
             Column(Modifier.fillMaxSize().padding(start = NarrowGutter, end = NarrowGutter, bottom = 16.dp)) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    CourseMap(course.path, pins, mapDescription, Modifier.fillMaxWidth().height(360.dp), showAttribution = false)
+                Column(Modifier.weight(1f).fadingVerticalScroll()) {
+                    CourseMap(course.path, pins, mapDescription, Modifier.fillMaxWidth().height(360.dp))
                     if (state.hardSpots.isNotEmpty()) MapLegend(Graphite, stringResource(R.string.map_legend_my_spot), Modifier.padding(top = 8.dp))
-                    CourseCredit(course)
                     Spacer(Modifier.height(24.dp))
                     CourseInfo(course)
                 }
@@ -229,15 +226,13 @@ private fun CourseInfo(course: Course) {
             Format.maneuverLabel(m, unnamed),
             m.skill,
             distance = if (i == 0) stringResource(R.string.course_maneuver_at, distance) else distance,
-            // 데이터 근거 수준은 행마다 반복되므로 조용한 글자로만 둔다.
-            note = when (m.confidence) {
-                DataConfidence.VERIFIED -> null
-                DataConfidence.ESTIMATED -> stringResource(R.string.confidence_estimated)
-                DataConfidence.UNKNOWN -> stringResource(R.string.confidence_unknown)
-            },
+            // 데이터 근거 수준(신호 정보 없음·교차로 추정)은 운전자가 할 일이 아니고, 신호 없는 좌회전은 행 이름의 "신호 미확인"과
+            // 위 경고가 이미 말하므로 행마다 반복하지 않는다.
+            note = null,
         )
     }
-    // 서버가 붙인 지역 안내(출처·부족한 정보)는 서버 문구 그대로, 면책 문구와 한 덩어리로 조용히.
+    // 서버가 붙인 코스 안내(dataNotes, 운전자에게 필요한 것만 서버가 넣는다)는 서버 문구 그대로, 안전 고지와 한 덩어리로 조용히.
+    // 데이터 출처(attributions)는 본문에 그리지 않는다: 설정 > 데이터 출처와 지도 안 "© OpenStreetMap"이 맡는다.
     Column(Modifier.padding(top = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         course.dataNotes.distinct().forEach {
             Text(it, style = MaterialTheme.typography.bodySmall.koreanPhrase, color = Graphite2)
@@ -297,7 +292,7 @@ private fun StartPanel(
         val navi: (@Composable (Modifier) -> Unit)? = if (!state.naviAvailable) null else { m ->
             StartButton(
                 primary = !state.offerReplay || !replayAvailable,
-                text = stringResource(R.string.course_start_navi),
+                text = stringResource(R.string.course_start),
                 onClick = onStartNavi,
                 loading = state.starting == StartAction.NAVI,
                 enabled = state.starting == null,
@@ -370,6 +365,7 @@ private val ReplayNames = mapOf(
     "demo_l2_warning_brake" to R.string.replay_name_l2_warning_brake,
     "demo_l4_goal_run1" to R.string.replay_name_l4_run1,
     "demo_l4_goal_run2" to R.string.replay_name_l4_run2,
+    "demo_pt_highlight" to R.string.replay_name_pt_highlight,
 )
 
 @Composable

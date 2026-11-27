@@ -56,6 +56,8 @@ class PleosSignalSource(
     private val logger: Logger,
     private val probeTimeoutMs: Long = PROBE_TIMEOUT_MS,
     private val naviConnectTimeoutMs: Long = NAVI_CONNECT_TIMEOUT_MS,
+    /** 위치 SDK(FusedLocation). 차량 내비에 경로를 넘기지 않으면 내비는 위치를 스스로 보내지 않아(에뮬레이터 실측) 이것으로 위치를 잇는다. */
+    private val fusedPort: (() -> FusedLocationPort)? = { PleosFusedLocationPort(context) },
 ) : SignalSource {
 
     private val appContext = context.applicationContext
@@ -75,6 +77,7 @@ class PleosSignalSource(
     private var naviHelper: NaviHelper? = null
     private var naviListener: NaviHelperEventListener? = null
     private val unregisters = CopyOnWriteArrayList<() -> Unit>()
+    private val positions = PositionMerger()
 
     override suspend fun start(): AppResult<Unit> {
         _availability.value = SignalAvailability(SignalKey.entries.associateWith { SignalStatus.UNKNOWN })
@@ -96,6 +99,7 @@ class PleosSignalSource(
                     launch { setUpLowBeam(vehicle) }
                 }
                 launch { setUpNavi() }
+                launch { setUpFusedLocation() }
             }
         }
         val statuses = _availability.value.status
@@ -213,7 +217,9 @@ class PleosSignalSource(
                 val p = LatLng(currentLocationInfo.latitude, currentLocationInfo.longitude)
                 // (0,0) 등 의미 없는 좌표는 위치 없음으로 본다.
                 if (p.lat == 0.0 && p.lon == 0.0) return
-                _navi.update { it.copy(timestampMs = clock.nowMs(), position = p, headingDeg = currentLocationInfo.heading) }
+                val now = clock.nowMs()
+                positions.onNavi(now)
+                _navi.update { it.copy(timestampMs = now, position = p, headingDeg = currentLocationInfo.heading) }
             }
 
             override fun onCurrentRoadSpeedLimit(speedLimit: Int) {
@@ -221,7 +227,8 @@ class PleosSignalSource(
             }
 
             override fun onTBTInfo(tbtInfoList: List<TBTInfo>) {
-                _navi.update { it.copy(nextTurn = PleosMappers.nextTurn(tbtInfoList)) }
+                val now = clock.nowMs()
+                _navi.update { it.copy(nextTurn = PleosMappers.nextTurn(tbtInfoList), nextTurnAtMs = now) }
             }
 
             override fun onCautionPointInfo(cautionPointList: List<CautionPoint>) {
@@ -264,6 +271,43 @@ class PleosSignalSource(
         naviHelper = helper
         naviListener = listener
         setStatus(NAVI_KEYS, SignalStatus.AVAILABLE)
+    }
+
+    /**
+     * 위치 SDK 구독(1초 고정 주기, 속도 필드 없음). 내비 위치가 [PositionMerger.NAVI_FRESH_MS] 안에 왔으면 내비를 쓰고,
+     * 아니면(경로 없는 내비는 위치를 보내지 않는다) 이것을 쓴다. 방위는 앞 위치와의 방향으로 계산한다.
+     * 미지원·권한 없음이면 조용히 건너뛴다(내비 위치만 쓴다).
+     */
+    private fun setUpFusedLocation() {
+        val port = try {
+            fusedPort?.invoke() ?: return
+        } catch (e: Exception) {
+            logger.w(TAG, "위치 SDK 생성 실패: ${e.javaClass.simpleName}")
+            return
+        }
+        if (!port.isSupported() || !port.hasPermission()) {
+            logger.d(TAG, "위치 SDK 쓰지 않음(미지원 또는 권한 없음)")
+            return
+        }
+        try {
+            port.initialize()
+            val stop = port.subscribe(
+                onLocation = { here ->
+                    val p = here?.takeIf { !(it.lat == 0.0 && it.lon == 0.0) } ?: return@subscribe
+                    val now = clock.nowMs()
+                    val heading = positions.onFused(p, now) ?: return@subscribe
+                    _navi.update { it.copy(timestampMs = now, position = p, headingDeg = heading.takeIf { h -> !h.isNaN() } ?: it.headingDeg) }
+                    if (_availability.value.status[SignalKey.POSITION] != SignalStatus.AVAILABLE) setStatus(SignalKey.POSITION, SignalStatus.AVAILABLE)
+                },
+                onError = { logger.w(TAG, "위치 SDK 오류: ${it.javaClass.simpleName}") },
+            )
+            unregisters += { runCatching(stop); runCatching { port.release() } }
+            // 위치를 아직 못 받았어도 구독이 됐으면 위치 신호는 쓸 수 있는 것으로 본다(내비가 없어도 주행을 시작할 수 있게).
+            if (_availability.value.status[SignalKey.POSITION] != SignalStatus.AVAILABLE) setStatus(SignalKey.POSITION, SignalStatus.AVAILABLE)
+        } catch (e: Exception) {
+            logger.w(TAG, "위치 SDK 구독 실패: ${e.javaClass.simpleName}")
+            runCatching { port.release() }
+        }
     }
 
     private fun subscribe(key: SignalKey, register: () -> Unit, unregister: () -> Unit) {

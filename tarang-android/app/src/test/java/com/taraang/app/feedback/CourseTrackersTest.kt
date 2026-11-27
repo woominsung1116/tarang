@@ -62,7 +62,7 @@ class CourseTrackersTest {
 
     @Test
     fun `loop course previews the left turn on the second pass, not when going straight through first`() {
-        val engine = FeedbackEngine("loop", loopCourse(listOf(leftAtJ)), FeedbackSettings())
+        val engine = FeedbackEngine("loop", loopCourse(listOf(leftAtJ)), FeedbackSettings(), guidance = false)
         val all = SignalAvailability(SignalKey.entries.associateWith { SignalStatus.AVAILABLE })
         val vehicle = VehicleSnapshot(turnSignal = TurnSignalState.OFF, brakePressed = false)
         val previewsAt = mutableListOf<Double>()

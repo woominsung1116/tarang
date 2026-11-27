@@ -37,6 +37,12 @@ object UiConfig {
     /** 차량 현재 위치 권한(Pleos 위치 SDK). vehicle/FusedCurrentLocation.FUSED_LOCATION_PERMISSION과 같아야 한다(ui는 vehicle을 참조하지 않는다). */
     const val LOCATION_PERMISSION = "pleos.car.permission.FUSED_LOCATION"
 
+    /** 발표 5분 시연의 하이라이트 주행 로그(assets/replay). 고르기 창 맨 위, 홈 "발표용 5분 시연"이 이 로그의 코스를 연다. */
+    const val PT_HIGHLIGHT_REPLAY = "demo_pt_highlight.json"
+
+    /** 로그 이름(경로가 붙어 있어도)이 발표용 하이라이트인가. */
+    fun isPtHighlight(asset: String): Boolean = asset.substringAfterLast('/') == PT_HIGHLIGHT_REPLAY
+
     /** 평문 HTTP를 허용하는 호스트(debug 빌드만, 주소 편집도 debug만). src/debug network_security_config, ServerUrlPolicy와 같아야 한다. */
     val PLAINTEXT_HOSTS = setOf("10.0.2.2", "localhost")
 }

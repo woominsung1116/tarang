@@ -66,8 +66,6 @@ fun CourseMap(
     modifier: Modifier = Modifier,
     /** 있으면 지도를 누른 곳의 좌표를 넘긴다(어려운 지점 찍기). 지도 엔진이 바뀌어도 이 시그니처만 지킨다. */
     onTap: ((LatLng) -> Unit)? = null,
-    /** 지도 안 오른쪽 아래 "© OpenStreetMap" 표기. 바로 아래에 [CourseCredit]처럼 OSM을 포함한 출처 줄을 두는 화면은 끈다(같은 표기 두 번 금지). */
-    showAttribution: Boolean = true,
 ) {
     val preview = LocalInspectionMode.current
     var useFallback by remember { mutableStateOf(preview) }
@@ -84,7 +82,8 @@ fun CourseMap(
         } else {
             VectorRouteMap(path, pins, Modifier.fillMaxSize(), onTap, onFailed = { useFallback = true })
         }
-        if (showAttribution) Text(
+        // 지도 안 오른쪽 아래 "© OpenStreetMap" 한 줄(ODbL 출처 표기). 나머지 데이터 출처는 설정 > 데이터 출처에만 둔다.
+        Text(
             stringResource(R.string.osm_attribution),
             style = MaterialTheme.typography.labelSmall,
             color = Graphite2,

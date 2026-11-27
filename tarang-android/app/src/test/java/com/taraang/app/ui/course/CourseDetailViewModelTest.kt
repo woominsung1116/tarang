@@ -7,6 +7,7 @@ import com.taraang.app.core.userMessage
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.repository.LiveStart
+import com.taraang.app.domain.model.GuidanceInput
 import com.taraang.app.domain.signal.NaviStart
 import com.taraang.app.domain.signal.NavigationLauncher
 import com.taraang.app.ui.MainDispatcherRule
@@ -16,6 +17,8 @@ import com.taraang.app.ui.TestContainer
 import com.taraang.app.ui.navi
 import com.taraang.app.ui.naviOk
 import com.taraang.app.ui.preview.FakeCourseRepository
+import com.taraang.app.ui.preview.FakeSettingsRepository
+import com.taraang.app.domain.model.FeedbackSettings
 import com.taraang.app.ui.preview.PreviewData
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
@@ -34,13 +37,16 @@ class CourseDetailViewModelTest {
     private val controller = ScriptedDriveController()
     private val courseId = PreviewData.course.id
 
+    /** 설정 "차량 내비에도 코스 보내기" 켬: 아래 내비 시작 시험들의 전제. 기본(끔)은 맨 아래 시험들이 본다. */
+    private fun naviOn() = FakeSettingsRepository(FeedbackSettings(sendCourseToNavi = true))
+
     private fun vm(navi: NavigationLauncher = navi { _, _, _ -> naviOk() }) =
-        CourseDetailViewModel(TestContainer(driveController = controller, navigationLauncher = navi), courseId, main.dispatcher)
+        CourseDetailViewModel(TestContainer(settingsRepository = naviOn(), driveController = controller, navigationLauncher = navi), courseId, main.dispatcher)
 
     @Test
     fun `loads the course or reports not found`() {
         assertEquals(PreviewData.course, vm().state.value.course)
-        val missing = CourseDetailViewModel(TestContainer(), "nope", main.dispatcher)
+        val missing = CourseDetailViewModel(TestContainer(settingsRepository = naviOn(), ), "nope", main.dispatcher)
         assertFalse(missing.state.value.loading)
         assertNull(missing.state.value.course)
     }
@@ -81,7 +87,7 @@ class CourseDetailViewModelTest {
         val oneWay = PreviewData.course.copy(destination = arrival)
         var sent: LatLng? = null
         val vm = CourseDetailViewModel(
-            TestContainer(
+            TestContainer(settingsRepository = naviOn(), 
                 courseRepository = FakeCourseRepository(AppResult.Ok(listOf(oneWay))),
                 driveController = controller,
                 navigationLauncher = navi { destination, _, _ -> sent = destination; naviOk() },
@@ -110,7 +116,7 @@ class CourseDetailViewModelTest {
         vm.startWithNavigation()
         assertEquals(listOf(Triple(courseId, SignalMode.LIVE, null)), controller.starts)
         // 안내는 토스트가 아니라 주행 화면이 보여 준다(내비가 앞에 있는 동안 토스트는 안 보인다).
-        assertEquals(listOf(LiveStart(naviUnconfirmed = true)), controller.liveStarts)
+        assertEquals(listOf(LiveStart(naviUnconfirmed = true, guidanceInput = GuidanceInput.NAVI, naviStarted = false)), controller.liveStarts)
         assertEquals(CourseDetailEvent.DriveStarted, vm.events.first())
         assertNull(vm.state.value.errorMessage)
     }
@@ -126,7 +132,7 @@ class CourseDetailViewModelTest {
 
         val failing = ScriptedDriveController()
         val vm2 = CourseDetailViewModel(
-            TestContainer(driveController = failing, navigationLauncher = navi { _, _, _ -> AppResult.Err(AppError.Navigation("NO_NAVI", "x")) }),
+            TestContainer(settingsRepository = naviOn(), driveController = failing, navigationLauncher = navi { _, _, _ -> AppResult.Err(AppError.Navigation("NO_NAVI", "x")) }),
             courseId, main.dispatcher,
         )
         vm2.startWithNavigation()
@@ -140,7 +146,8 @@ class CourseDetailViewModelTest {
         val vm = vm(navi { _, _, _ -> naviOk(here) })
         vm.startWithNavigation()
         assertEquals(CourseDetailEvent.DriveStarted, vm.events.first())
-        assertEquals(listOf(LiveStart(positionHint = here)), controller.liveStarts)
+        // 내비가 시작으로 답했다: 내비 입력, 경로 ACTIVE로 본다.
+        assertEquals(listOf(LiveStart(positionHint = here, guidanceInput = GuidanceInput.NAVI, naviStarted = true)), controller.liveStarts)
     }
 
     @Test
@@ -148,7 +155,7 @@ class CourseDetailViewModelTest {
         val drive = ScriptedDriveRepository(progress = { LevelProgress(1, 0, 3) }) // 코스는 2단계
         var naviCalls = 0
         val vm = CourseDetailViewModel(
-            TestContainer(driveController = controller, driveRepository = drive, navigationLauncher = navi { _, _, _ -> naviCalls++; naviOk() }),
+            TestContainer(settingsRepository = naviOn(), driveController = controller, driveRepository = drive, navigationLauncher = navi { _, _, _ -> naviCalls++; naviOk() }),
             courseId, main.dispatcher,
         )
         assertTrue(vm.state.value.locked)
@@ -159,7 +166,7 @@ class CourseDetailViewModelTest {
         assertEquals(SignalMode.REPLAY, controller.starts.single().second)
 
         val ready = ScriptedDriveRepository(progress = { LevelProgress(1, 3, 3) }) // 올라갈 준비가 되면 다음 단계는 열린다
-        assertFalse(CourseDetailViewModel(TestContainer(driveRepository = ready), courseId, main.dispatcher).state.value.locked)
+        assertFalse(CourseDetailViewModel(TestContainer(settingsRepository = naviOn(), driveRepository = ready), courseId, main.dispatcher).state.value.locked)
     }
 
     @Test
@@ -172,6 +179,14 @@ class CourseDetailViewModelTest {
         vm.startReplay()
         gate.complete(naviOk())
         assertEquals(1, controller.starts.size)
+    }
+
+    @Test
+    fun `the presentation highlight is listed first among replays`() {
+        val vm = vm()
+        controller.assets = { listOf("demo_l1_signal_miss.json", "demo_pt_highlight.json", "demo_z.json") }
+        vm.startReplay()
+        assertEquals(listOf("demo_pt_highlight.json", "demo_l1_signal_miss.json", "demo_z.json"), vm.state.value.replayChoices)
     }
 
     @Test
@@ -219,7 +234,7 @@ class CourseDetailViewModelTest {
         var naviCalls = 0
         val repo = object : com.taraang.app.domain.repository.CourseRepository by com.taraang.app.ui.preview.FakeCourseRepository(AppResult.Ok(listOf(far))) {}
         val vm = CourseDetailViewModel(
-            TestContainer(courseRepository = repo, driveController = controller, navigationLauncher = navi { _, _, _ -> naviCalls++; naviOk() }),
+            TestContainer(settingsRepository = naviOn(), courseRepository = repo, driveController = controller, navigationLauncher = navi { _, _, _ -> naviCalls++; naviOk() }),
             courseId, main.dispatcher,
         )
         assertTrue(vm.state.value.demoFar)
@@ -243,7 +258,32 @@ class CourseDetailViewModelTest {
                     AppResult.Ok(emptyList())
                 }
         }
-        val v = CourseDetailViewModel(TestContainer(driveController = controller, driveRepository = withMistakes), courseId, main.dispatcher)
+        val v = CourseDetailViewModel(TestContainer(settingsRepository = naviOn(), driveController = controller, driveRepository = withMistakes), courseId, main.dispatcher)
         assertEquals(PreDriveTip.MissedSignals(2), v.state.value.preDriveTip)
+    }
+
+    @Test
+    fun `by default the course starts without asking the navi, and tarang guides alone`() = runTest {
+        var naviCalls = 0
+        val vm = CourseDetailViewModel(
+            TestContainer(driveController = controller, navigationLauncher = navi { _, _, _ -> naviCalls++; naviOk() }),
+            courseId,
+            main.dispatcher,
+        )
+        assertFalse(FeedbackSettings().sendCourseToNavi)
+        vm.startWithNavigation()
+        assertEquals(0, naviCalls)
+        assertEquals(listOf(Triple(courseId, SignalMode.LIVE, null)), controller.starts)
+        // 내비에 보내지 않은 시작: 길 안내·판정 입력은 코스 선(차량 내비에 다른 경로가 있어도 쓰지 않는다).
+        assertEquals(listOf(LiveStart(guidanceInput = GuidanceInput.COURSE_LINE)), controller.liveStarts)
+        assertEquals(CourseDetailEvent.DriveStarted, vm.events.first())
+    }
+
+    @Test
+    fun `with send to navi on the course goes to the navi first`() = runTest {
+        var naviCalls = 0
+        vm(navi { _, _, _ -> naviCalls++; naviOk() }).startWithNavigation()
+        assertEquals(1, naviCalls)
+        assertEquals(listOf(Triple(courseId, SignalMode.LIVE, null)), controller.starts)
     }
 }

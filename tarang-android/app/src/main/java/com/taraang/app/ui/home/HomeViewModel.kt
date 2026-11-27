@@ -17,6 +17,7 @@ import com.taraang.app.domain.model.stage
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.Skill
 import com.taraang.app.domain.model.demoReplayFirst
+import com.taraang.app.ui.UiConfig
 import com.taraang.app.ui.guard
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +59,10 @@ data class HomeUiState(
      * (앱을 다시 켜면 현재 위치 기준).
      */
     val demoView: Boolean = false,
+    /**
+     * 홈 "발표용 5분 시연"이 열 코스 id(하이라이트 로그 [UiConfig.PT_HIGHLIGHT_REPLAY]가 붙은 번들 코스). 로그나 코스가 없으면 null이고 행을 숨긴다.
+     */
+    val ptDemoCourseId: String? = null,
 ) {
     fun hasDemoReplay(course: Course): Boolean = course.id in demoCourseIds
 
@@ -92,8 +97,12 @@ data class HomeUiState(
     /** 목표 경로에 있는 기술. 코스 추천의 focus로 넘긴다. */
     val focus: Set<Skill> get() = goal.focusSkills()
 
-    /** 이 코스가 연습시키는 목표 경로 기술(화면 순서). 없으면 빈 목록. */
+    /**
+     * 이 코스가 연습시키는 목표 경로 기술(화면 순서). 없으면 빈 목록. 1단계(출발·정지)는 목표 경로 기술을 연습하는 단계가 아니라
+     * "목표 경로의 …를 연습하는 코스예요" 줄이 단계 이름과 어긋나므로 늘 빈 목록이다(2·3단계만).
+     */
     fun goalSkillsIn(course: Course): List<Skill> {
+        if (course.level <= 1) return emptyList()
         val f = focus
         return Skill.entries.filter { it in f && (course.skillCounts[it] ?: 0) > 0 }
     }
@@ -115,6 +124,7 @@ class HomeViewModel(
     private var goalLoaded = false
 
     init {
+        viewModelScope.launch { findPtDemoCourse() }
         viewModelScope.launch {
             container.goalRepository.goals
                 .map { it.firstOrNull() }
@@ -161,6 +171,33 @@ class HomeViewModel(
         // 권한 전의 "위치 모름" 기억을 지워 바로 다시 묻는다.
         container.originResolver.forgetLocationMiss()
         loadCourses(keepList = true)
+    }
+
+    /** 하이라이트 로그가 붙은 코스의 단계. [openPtDemo]가 그 단계 시연 코스를 다시 기억시킬 때 쓴다. */
+    private var ptDemoLevel: Int? = null
+
+    /** 하이라이트 로그가 붙은 코스를 찾는다. 실패하면 행을 숨긴다(발표 진행을 막지 않는다). */
+    private suspend fun findPtDemoCourse() {
+        val course = container.logger.guard(TAG, "pt demo course") {
+            val ids = container.driveController.demoCourseIds()
+            val id = ids.firstOrNull { c -> container.driveController.replayAssets(c).any(UiConfig::isPtHighlight) }
+            id?.let { container.courseRepository.get(it) }
+        }.getOrNull()
+        ptDemoLevel = course?.level
+        _state.update { it.copy(ptDemoCourseId = course?.id) }
+    }
+
+    /**
+     * 홈 "발표용 5분 시연": 그 단계의 시연 코스([CourseRepository.demoCourses], 출처 DEMO_FAR)를 누르는 순간 다시 기억시키고 상세를 연다.
+     * 그래서 상세가 내비 대신 시연 모드로 연다(발표장이 부산이 아니어도, 홈 목록이 같은 코스를 다른 출처로 받았어도).
+     */
+    fun openPtDemo(open: (String) -> Unit) {
+        val id = _state.value.ptDemoCourseId ?: return
+        val level = ptDemoLevel ?: return
+        viewModelScope.launch {
+            container.logger.guard(TAG, "pt demo remember") { container.courseRepository.demoCourses(level) }
+            open(id)
+        }
     }
 
     /** 홈 "부산대 시연 코스 보기": 번들 시연 코스로 바꾼다(서버를 부르지 않는다). */

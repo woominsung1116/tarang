@@ -13,6 +13,15 @@ import com.taraang.app.domain.model.HardSpot
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.Maneuver
 import com.taraang.app.domain.model.Skill
+import com.taraang.app.domain.model.SpeedLimitSource
+import com.taraang.app.domain.model.SpeedLimitSpan
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -44,6 +53,8 @@ internal data class CourseDto(
     val warnings: List<String> = emptyList(),
     /** 선택(4.1). 없으면 origin(순환 코스). */
     val destination: LatLonDto? = null,
+    /** 선택(4.1 구간별 제한속도). 모양이 틀려도 코스는 읽도록 그대로 받아 [speedLimitSpans]에서 검증한다. */
+    val speedLimits: JsonElement? = null,
 )
 
 /** `assets/courses/demo_goal.json`의 시연 목표(4.1 형식 위에 덧붙인 `demoGoal`). */
@@ -187,8 +198,35 @@ object CourseJson {
             warnings = warnings,
             source = source,
             destination = end,
+            speedLimits = speedLimitSpans(speedLimits, distanceM),
         )
     }
+
+    /**
+     * 4.1 `speedLimits` 검증: ≤[MAX_SPEED_LIMITS]구간, 0 ≤ fromM < toM ≤ 코스 거리+[DISTANCE_SLACK_M], kmh [MIN_LIMIT_KMH]~[MAX_LIMIT_KMH],
+     * 오름차순·겹침 없음. 하나라도 어기면(모양이 틀린 것 포함) 필드 전체를 무시한다(빈 목록, 코스는 그대로). 모르는 source는 ESTIMATED.
+     */
+    internal fun speedLimitSpans(element: JsonElement?, distanceM: Int): List<SpeedLimitSpan> = runCatching {
+        val items = element?.jsonArray ?: return emptyList()
+        require(items.size <= MAX_SPEED_LIMITS)
+        val spans = items.map { item ->
+            val o = item as JsonObject
+            val from = o.getValue("fromM").jsonPrimitive.doubleOrNull!!
+            val to = o.getValue("toM").jsonPrimitive.doubleOrNull!!
+            val kmhValue = o.getValue("kmh").jsonPrimitive
+            require(!kmhValue.isString) // "30" 같은 문자열 숫자는 받지 않는다
+            val kmh = kmhValue.intOrNull!!
+            require(!from.isNaN() && !to.isNaN() && from >= 0 && from < to && to <= distanceM + DISTANCE_SLACK_M && kmh in MIN_LIMIT_KMH..MAX_LIMIT_KMH)
+            val source = when (o["source"]?.jsonPrimitive?.contentOrNull) {
+                "observed" -> SpeedLimitSource.OBSERVED
+                "zone_estimated" -> SpeedLimitSource.ZONE_ESTIMATED
+                else -> SpeedLimitSource.ESTIMATED
+            }
+            SpeedLimitSpan(from, to, kmh, source)
+        }
+        require(spans.zipWithNext().all { (a, b) -> b.fromM >= a.toM })
+        spans
+    }.getOrDefault(emptyList())
 
     private fun isSaneManeuver(m: Maneuver, distanceM: Int): Boolean =
         m.index in 0..MAX_MANEUVER_INDEX && isValidPoint(m.position) && m.street.length <= MAX_STREET &&
@@ -234,6 +272,9 @@ object CourseJson {
     private const val MAX_DEMO_SPOTS = 10
     /** 서버 거리 계산과 경로 길이의 반올림 차이 여유. */
     private const val DISTANCE_SLACK_M = 100.0
+    private const val MAX_SPEED_LIMITS = 60
+    private const val MIN_LIMIT_KMH = 10
+    private const val MAX_LIMIT_KMH = 120
 
     private inline fun <reified E : Enum<E>> enumOrNull(name: String): E? = enumValues<E>().firstOrNull { it.name == name }
 }

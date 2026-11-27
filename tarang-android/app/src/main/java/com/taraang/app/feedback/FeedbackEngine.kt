@@ -4,12 +4,25 @@ import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseMemory
 import com.taraang.app.domain.model.FAR_FROM_START_M
 import com.taraang.app.domain.model.farFromStartM
+import com.taraang.app.domain.model.startPoint
+import com.taraang.app.core.Geo
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.FeedbackMessage
 import com.taraang.app.domain.model.FeedbackSettings
+import com.taraang.app.domain.model.FeedbackType
+import com.taraang.app.domain.model.GuidanceInput
+import com.taraang.app.domain.model.ShownSpeedLimit
 import com.taraang.app.domain.model.Maneuver
+import com.taraang.app.domain.model.Skill
+import com.taraang.app.domain.model.SpeedLimitSource
+import com.taraang.app.domain.model.SpeedLimitSpan
+import com.taraang.app.domain.model.at
 import com.taraang.app.domain.signal.NaviSnapshot
+import com.taraang.app.domain.signal.NextTurn
+import com.taraang.app.domain.signal.RouteStatus
+import com.taraang.app.domain.signal.SignalStatus
+import com.taraang.app.domain.signal.TurnKind
 import com.taraang.app.domain.signal.SignalAvailability
 import com.taraang.app.domain.signal.SignalKey
 import com.taraang.app.domain.signal.VehicleSnapshot
@@ -34,8 +47,16 @@ data class TickResult(
     val newWarnings: Set<WarningType> = emptySet(),
     /** 코스 선에 한 번이라도 올라왔는가. 그 전에는 코스 이탈을 세지 않는다. */
     val joinedCourse: Boolean = false,
-    /** 아직 코스에 오르지 않았고 출발점에서 [FAR_FROM_START_M]보다 멀면 출발점까지 직선거리. 아니면 null. */
+    /** 아직 코스에 오르지 않았고 출발점에서 [FAR_FROM_START_M](길 안내 중이면 [FeedbackConfig.guidanceToStartM])보다 멀면 출발점까지 직선거리. 아니면 null. */
     val farFromStartM: Double? = null,
+    /** 회전 입력이 코스 선일 때(길 안내 음성 설정과 무관) 화면 화살표·거리에 쓸 다음 회전. 내비 TBT를 쓰면 null(화면은 내비 값을 쓴다). */
+    val guidanceTurn: NextTurn? = null,
+    /** 길 안내가 코스 선 기준으로 돌고 코스 끝에 닿았다(남은 회전 없음, 끝까지 30m 안). 내비 없이 달리는 실차 주행을 닫는 데 쓴다. */
+    val courseFinished: Boolean = false,
+    /** 지금 진행 거리가 든 코스 구간 제한속도(4.1 speedLimits, 근거 포함). 코스를 벗어나 있으면 null(진행 거리가 멈춰 있다). */
+    val speedLimitSpan: SpeedLimitSpan? = null,
+    /** 화면 제한속도 표지: 판정에 쓴 값(내비 값 우선, 없으면 [speedLimitSpan]). 화면은 이것만 그린다(우선순위를 따로 계산하지 않는다). */
+    val shownSpeedLimit: ShownSpeedLimit? = null,
 )
 
 /**
@@ -50,6 +71,10 @@ class FeedbackEngine(
     private val config: FeedbackConfig = FeedbackConfig(),
     /** 내 길 지점 예고 입력(ARCHITECTURE.md 5장). 기본 [CourseMemory.EMPTY]면 지점이 없어 기존 호출·시연 결과는 그대로다. */
     memory: CourseMemory = CourseMemory.EMPTY,
+    /** 길 안내를 할지. 기본은 설정 값([FeedbackSettings.guidanceVoice], 기본 켬). 코칭 규칙만 보는 시험은 false로 고정한다. */
+    guidance: Boolean = settings.guidanceVoice,
+    /** 시작 방식이 정한 길 안내·판정 입력([GuidanceInput]). 기본 NAVI는 예전 규칙(내비 TBT 1순위, 없으면 코스 선)이다. */
+    private val guidanceInput: GuidanceInput = GuidanceInput.NAVI,
 ) {
     private val speedEstimator = SpeedEstimator(config)
     private val turnTracker = TurnTracker(config)
@@ -61,8 +86,33 @@ class FeedbackEngine(
     private val knownSpotTracker = KnownSpotTracker(knownSpots.spots, config)
     // 내 길 지점이 가져간 회전은 연습 기술 예고에서 뺀다(같은 교차로에서 두 문장이 나오지 않게).
     private val isPractice: (Maneuver) -> Boolean = { it.skill in practiceSkills && it.index !in knownSpots.claimedManeuverIndices }
+
+    /** 코스 선 기준 길 안내 중이면 회전 지점의 예고는 길 안내 임박 문장이 맡는다(같은 회전에 두 문장이 나오지 않게). */
+    private fun isPracticeOutsideGuide(guided: Set<Int>): (Maneuver) -> Boolean =
+        if (guided.isEmpty()) isPractice else { m -> isPractice(m) && m.index !in guided }
     private val offCourseDetector = OffCourseDetector(coursePath, config)
     private val arbiter = FeedbackArbiter(config)
+
+    // 길 안내(설정 guidanceVoice). 꺼져 있으면 아래는 쓰이지 않고 판정은 예전과 같다.
+    private val guideOn = guidance
+    private val courseTurns = CourseTurns(course.maneuvers, coursePath, config)
+    private val guide = RouteGuide(config)
+    private val spotByManeuver = knownSpots.spots.mapNotNull { spot -> spot.maneuver?.let { it.index to spot } }.toMap()
+
+    /** 내비 TBT 콜백이 마지막으로 다음 회전을 준 시각([NaviSnapshot.nextTurnAtMs]). 최근이면 길 안내 입력은 내비(1순위), 아니면 코스 선. */
+    private var lastNaviTurnAtMs: Long? = null
+
+    /**
+     * 코스 회전 지점과 맞은 회전([TrackedTurn.id]) → 그 지점 번호. 한 번 맞으면 그 회전의 길 안내 열쇠는 지점 번호로 고정한다.
+     * 코스 선 입력의 회전도 적어 둔다: 같은 id로 내비 입력이 되고 맞춤에 실패해도 같은 열쇠라 두 번 안내하지 않는다.
+     */
+    private val naviCourseKey = HashMap<Int, Int>()
+
+    /** 회전([TrackedTurn.id]) → 그 회전에서 한 번 맞은 코스 회전 지점(와 이어지는 회전). 임박 안내 틱에 거리가 잠깐 어긋나도 예고·묶음을 잃지 않게. */
+    private val matchedById = HashMap<Int, Pair<CourseTurns.Entry, CourseTurns.Entry?>>()
+
+    /** 내비 회전과 같은 회전으로 확인된 코스 회전 지점(예고를 길 안내 문장에 합친 것). */
+    private val mergedIndices = mutableSetOf<Int>()
 
     private val rules: List<FeedbackRule> = listOf(
         NewWarningRule(),
@@ -89,14 +139,71 @@ class FeedbackEngine(
         if (hasFix) speedEstimator.update(position, navi.timestampMs)
         val speed = if (hasFix) speedEstimator.current(nowMs) else null
         val responsiveSpeed = if (hasFix) speedEstimator.currentShort(nowMs) else null
-        val nextTurn = navi.nextTurn.takeIf { availability.isAvailable(SignalKey.NEXT_TURN) }
-        val turn = turnTracker.update(nextTurn, position, nowMs)
-        val cautions = if (availability.isAvailable(SignalKey.CAUTIONS)) navi.cautions else emptyList()
         val progressM = pathProgress.update(position)
-
-        // 틱은 초당 4번 돈다. 버퍼를 재사용해 할당을 줄인다.
+        // 코스 이탈을 먼저 갱신한다: 아래 구간 제한속도가 이탈 여부를 본다. 틱은 초당 4번 돈다. 버퍼를 재사용해 할당을 줄인다.
         val events = eventBuffer.apply { clear() }
         if (offCourseDetector.update(position, nowMs)) events += RuleEvent(DriveEventType.OFF_COURSE, "코스에서 벗어남")
+        // 길 안내의 회전 입력은 시작 방식([guidanceInput])이 정한다. 코스 선(내비에 보내지 않음)이면 차량 내비에 다른 경로가 살아 있어도
+        // 그 TBT·경로 상태는 이 코스가 아니라 쓰지 않는다. 내비(코스를 넘김, 시연 재생)면 내비 TBT가 1순위:
+        // 내비 경로가 살아 있는(ACTIVE) 동안은 TBT가 비어도(긴 직진은 다음 회전 없음으로 온다) 내비 입력으로 고정한다.
+        // 경로 상태를 모를 때는 TBT 콜백이 [FeedbackConfig.naviTurnFreshMs] 안에 회전을 줬는지로 보고, 아니면(내비 무응답·경로 없음)
+        // 코스 선 위 회전 지점으로 같은 규칙을 돌린다. 스냅샷에 남은 회전 값이 아니라 콜백 시각으로 잰다.
+        val naviInput = guidanceInput == GuidanceInput.NAVI
+        val naviTurnAvailable = naviInput && availability.isAvailable(SignalKey.NEXT_TURN)
+        if (naviTurnAvailable && navi.nextTurn != null && navi.nextTurnAtMs > 0) {
+            lastNaviTurnAtMs = maxOf(lastNaviTurnAtMs ?: 0L, navi.nextTurnAtMs)
+        }
+        val naviSource = naviTurnAvailable &&
+            (navi.route == RouteStatus.ACTIVE || lastNaviTurnAtMs?.let { nowMs - it <= config.naviTurnFreshMs } == true)
+        // 회전 판정(깜빡이 판정·재안내) 입력은 길 안내 음성 설정과 무관하다: 설정은 말할지만 정한다(켬·끔에서 기록이 같다).
+        val courseTurnInput = coursePath.isUsable && !naviSource
+        val courseSource = guideOn && courseTurnInput
+        // 구간 제한속도(4.1 speedLimits): 내비 제한속도가 있으면 그것이 먼저. 없으면 observed만 과속 판정, zone_estimated는 보호구역 안내만.
+        // 코스를 벗어나 있으면(이탈 확정, 또는 지금 선에서 offCourseM 밖) 진행 거리가 마지막 값에 멈춰 있어 그 구간 값을 쓰지 않는다(판정·안내·표지).
+        val span = if (offCourseDetector.offCourse || offCourseDetector.beyond) null else course.speedLimits.at(progressM)
+        val naviLimit = navi.speedLimitKmh?.takeIf { it > 0 && availability.isAvailable(SignalKey.SPEED_LIMIT) }
+        val observedLimit = span?.takeIf { naviLimit == null && it.source == SpeedLimitSource.OBSERVED }?.kmh
+        val zoneLimit = span?.takeIf { naviLimit == null && it.source == SpeedLimitSource.ZONE_ESTIMATED }?.kmh
+        val courseFills = buildMap {
+            if (courseTurnInput && !availability.isAvailable(SignalKey.NEXT_TURN)) put(SignalKey.NEXT_TURN, SignalStatus.AVAILABLE)
+            if (observedLimit != null && !availability.isAvailable(SignalKey.SPEED_LIMIT)) put(SignalKey.SPEED_LIMIT, SignalStatus.AVAILABLE)
+            if (zoneLimit != null && !availability.isAvailable(SignalKey.CAUTIONS)) put(SignalKey.CAUTIONS, SignalStatus.AVAILABLE)
+        }
+        val effective = if (courseFills.isEmpty()) availability else availability.copy(status = availability.status + courseFills)
+        val courseNext = if (courseTurnInput) courseTurns.next(progressM) else null
+        val nextTurn = when {
+            courseTurnInput -> courseTurns.nextTurn(progressM)
+            // 경로가 ACTIVE여도 TBT 콜백이 naviTurnFreshMs 넘게 없으면(내비 무응답) 스냅샷에 남은 회전은 지금 회전이 아니다.
+            navi.nextTurnAtMs > 0 && nowMs - navi.nextTurnAtMs > config.naviTurnFreshMs -> null
+            else -> navi.nextTurn.takeIf { availability.isAvailable(SignalKey.NEXT_TURN) }
+        }
+        val turn = turnTracker.update(nextTurn, position, nowMs)
+        // 내비 입력일 때: 내비가 말하는 회전과 같은 코스 회전 지점(종류·거리 일치). 길 안내 설정과 무관하게 재서 기록을 판정한 회전에 붙인다.
+        // 그 회전에서 한 번 맞았으면 기억한 결과를 쓴다(임박 안내 틱에 거리가 잠깐 어긋나도 예고·묶음이 사라지지 않게).
+        val matched = if (!courseTurnInput && turn != null) {
+            matchCourseTurn(turn, progressM)?.also { matchedById[turn.id] = it } ?: matchedById[turn.id]
+        } else {
+            null
+        }
+        // 코스 선 입력의 회전도 열쇠를 적어 둔다(같은 id로 내비 입력이 돼도 같은 회전으로 본다).
+        if (courseTurnInput && turn != null && courseNext != null) naviCourseKey.putIfAbsent(turn.id, courseNext.first.maneuver.index)
+        // 내비 회전이 코스 회전과 같으면 그 지점의 예고를 길 안내 문장에 합친다.
+        if (guideOn && !courseSource) matched?.let { (e, after) ->
+            mergedIndices += e.maneuver.index
+            // 바로 이어지는 코스 회전도 임박 문장에 묶는다(같은 교차로 묶음에서 예고가 따로 나오지 않게).
+            if (after != null && after.maneuver.distanceFromStartM - e.maneuver.distanceFromStartM <= config.guidanceChainM) mergedIndices += after.maneuver.index
+        }
+        val guided = when {
+            courseSource -> courseTurns.indices
+            guideOn -> mergedIndices
+            else -> emptySet()
+        }
+        // 코스 선 입력이면 주의 지점은 지금 구역 안(남은 거리 0 이하)만: 앞쪽 거리는 다른 내비 경로를 따라 잰 값일 수 있다.
+        val cautions = when {
+            !availability.isAvailable(SignalKey.CAUTIONS) -> emptyList()
+            naviInput -> navi.cautions
+            else -> navi.cautions.filter { it.remainM <= 0 }
+        }
 
         val ctx = TickContext(
             nowMs = nowMs,
@@ -106,17 +213,31 @@ class FeedbackEngine(
             speedKmh = speed,
             responsiveSpeedKmh = responsiveSpeed,
             turn = turn,
-            schoolZone = SchoolZone.evaluate(cautions, config),
-            nextPracticeManeuver = maneuverTracker.update(position, progressM, isPractice),
-            nextKnownSpot = knownSpotTracker.update(progressM),
+            schoolZone = SchoolZone.evaluate(cautions, config).let { zone ->
+                if (!zone.inside && zoneLimit != null) zone.copy(inside = true, estimatedLimitKmh = zoneLimit) else zone
+            },
+            nextPracticeManeuver = maneuverTracker.update(position, progressM, isPracticeOutsideGuide(guided)),
+            nextKnownSpot = knownSpotTracker.update(progressM)
+                ?.takeUnless { it.spot.maneuver?.index in guided },
             offCourse = offCourseDetector.offCourse,
             lastPassedTurnId = turnTracker.lastPassedId,
+            observedLimitKmh = observedLimit,
         )
 
         candidates.clear()
         candidateRules.clear()
+        val guideCandidate = if (guideOn) {
+            guide.evaluate(guideInput(nowMs, vehicle, availability, courseSource, courseNext, turn, nextTurn, progressM, position, speed, matched.takeIf { !courseSource }))
+        } else {
+            null
+        }
+        // 같은 우선순위(회전 임박 안내와 보호구역)에서는 앞선 후보가 이긴다: 길 안내를 맨 앞에 둔다.
+        if (guideCandidate != null) {
+            candidates += guideCandidate
+            candidateRules += GUIDE_MARKER
+        }
         for (rule in rules) {
-            if (!rule.requires.all(availability::isAvailable)) {
+            if (!rule.requires.all(effective::isAvailable)) {
                 if (activeRules.remove(rule)) rule.reset()
                 continue
             }
@@ -128,13 +249,35 @@ class FeedbackEngine(
         }
         trackNewWarnings(vehicle, availability)
         val chosen = arbiter.select(candidates, nowMs, turnTracker.nearTurn, speaking)
-        if (chosen != null) candidateRules[candidates.indexOf(chosen)].onSpoken(ctx)
+        if (chosen != null) {
+            // 고른 후보 그 자체의 자리(같은 타입·문장의 후보가 둘이어도 고른 쪽 규칙을 찾게 동일성으로 본다).
+            val rule = candidateRules[candidates.indexOfFirst { it === chosen }]
+            if (rule === GUIDE_MARKER) guide.onSpoken(nowMs) else rule.onSpoken(ctx)
+        }
 
         val drafted = if (events.isEmpty()) {
             emptyList()
         } else {
             val maneuverIndex = maneuverTracker.nearestIndex(position)
-            events.map { DriveEvent(sessionId, it.type, nowMs, position, maneuverIndex, it.detail) }
+            // 깜빡이 판정은 판정한 회전: 코스 선 입력이면 그 코스 회전, 내비 입력이면 맞은 코스 회전, 둘 다 없으면 진행 거리 창.
+            val turnIndex by lazy {
+                when {
+                    turn == null -> null
+                    courseTurnInput -> courseNext?.first?.maneuver?.index
+                    matched != null -> matched.first.maneuver.index
+                    else -> turnIndexByProgress(turn, progressM, position)
+                }
+            }
+            // 보호구역은 구역이고 지점은 그 입구라, 진행 거리가 그 지점 뒤 schoolZoneAttachM 안이면 그 지점에 붙인다. 아니면 가장 가까운 지점.
+            val zoneIndex by lazy { zoneEntryIndex(progressM) ?: maneuverIndex }
+            events.map {
+                val index = when (it.type) {
+                    DriveEventType.TURN_SIGNAL_OK, DriveEventType.TURN_SIGNAL_MISSED -> turnIndex
+                    DriveEventType.SCHOOL_ZONE_SPEEDING -> zoneIndex
+                    else -> maneuverIndex
+                }
+                DriveEvent(sessionId, it.type, nowMs, position, index, it.detail)
+            }
         }
         return TickResult(
             message = chosen?.let { FeedbackMessage(it.type, it.text, nowMs) },
@@ -142,8 +285,139 @@ class FeedbackEngine(
             speedKmh = speed,
             newWarnings = newWarnings,
             joinedCourse = offCourseDetector.joined,
-            farFromStartM = if (offCourseDetector.joined) null else course.farFromStartM(position),
+            farFromStartM = when {
+                offCourseDetector.joined -> null
+                courseSource -> course.farFromStartM(position, config.guidanceToStartM)
+                else -> course.farFromStartM(position)
+            },
+            // 코스 선 입력이면 길 안내 음성을 꺼도 화면 화살표는 코스 회전(내비 nextTurn은 다른 경로일 수 있다).
+            guidanceTurn = if (courseTurnInput) nextTurn else null,
+            speedLimitSpan = span,
+            shownSpeedLimit = naviLimit?.let { ShownSpeedLimit(it, estimated = false) } ?: span?.let { ShownSpeedLimit(it.kmh, it.source != SpeedLimitSource.OBSERVED) },
+            // 코스 끝 종료는 흐름이라 길 안내 음성 설정과 무관하다(내비 없이 시작한 주행은 이것으로 끝난다).
+            courseFinished = courseTurnInput && offCourseDetector.joined && courseNext == null &&
+                progressM != null && coursePath.lengthM - progressM <= COURSE_END_M,
         )
+    }
+
+    private fun guideInput(
+        nowMs: Long,
+        vehicle: VehicleSnapshot,
+        availability: SignalAvailability,
+        courseSource: Boolean,
+        courseNext: Pair<CourseTurns.Entry, CourseTurns.Entry?>?,
+        turn: TrackedTurn?,
+        nextTurn: NextTurn?,
+        progressM: Double?,
+        position: com.taraang.app.core.LatLng?,
+        speed: Double?,
+        matched: Pair<CourseTurns.Entry, CourseTurns.Entry?>?,
+    ): GuideInput {
+        val signal = vehicle.turnSignal.takeIf { availability.isAvailable(SignalKey.TURN_SIGNAL) }
+        fun signalOn(kind: TurnKind): Boolean = signal != null && signal == TurnSignalJudge.expectedSignal(kind)
+        // 코스 선 입력은 코스에 오른 뒤에만 회전·도착을 말한다(오르기 전에는 출발점 안내. 순환 코스는 출발점 옆이 코스 끝과도 가깝다).
+        val guideTurn = if (courseSource) {
+            courseNext?.takeIf { offCourseDetector.joined }?.let { (e, after) ->
+                val m = e.maneuver
+                val lead = leadFor(m)
+                GuideTurn(
+                    key = m.index,
+                    kind = e.kind,
+                    distanceM = m.distanceFromStartM - (progressM ?: 0.0),
+                    following = after?.kind,
+                    followingGapM = after?.let { it.maneuver.distanceFromStartM - m.distanceFromStartM },
+                    lead = lead,
+                    followingLead = after?.let { leadFor(it.maneuver) },
+                    signalOn = signalOn(RouteGuide.turnKind(e.kind)),
+                    leadNamesTurn = leadNamesTurn(m),
+                )
+            }
+        } else {
+            turn?.let { t ->
+                RouteGuide.of(t.kind)?.let { kind ->
+                    // 내비 회전이 코스 회전과 같으면 코스가 아는 다음 회전으로 묶을 수 있다(내비 TBT는 다음 회전 하나만 준다).
+                    val after = matched?.second
+                    GuideTurn(
+                        key = guideKey(t, matched),
+                        kind = kind,
+                        distanceM = t.distanceM,
+                        following = after?.kind,
+                        followingGapM = after?.let { it.maneuver.distanceFromStartM - matched.first.maneuver.distanceFromStartM },
+                        lead = matched?.let { leadFor(it.first.maneuver) },
+                        followingLead = after?.let { leadFor(it.maneuver) },
+                        signalOn = signalOn(t.kind),
+                        leadNamesTurn = matched?.let { leadNamesTurn(it.first.maneuver) } ?: false,
+                    )
+                }
+            }
+        }
+        val remain = when {
+            courseSource -> if (courseNext == null && progressM != null && offCourseDetector.joined) coursePath.lengthM - progressM else null
+            nextTurn?.kind == TurnKind.ARRIVE -> nextTurn.distanceM
+            else -> null
+        }
+        // 코스 이탈·출발점 안내는 내비가 없을 때만: 내비가 있으면 경로 재탐색과 출발점까지의 길은 내비 몫이다.
+        return GuideInput(
+            nowMs = nowMs,
+            turn = guideTurn,
+            speedKmh = speed,
+            joined = !courseSource || offCourseDetector.joined,
+            offCourse = courseSource && offCourseDetector.offCourse,
+            toStartM = if (!courseSource || offCourseDetector.joined || position == null) null else Geo.distanceM(course.startPoint, position),
+            remainToEndM = remain,
+        )
+    }
+
+    /**
+     * 내비 회전의 길 안내 열쇠. 코스 회전 지점과 맞으면(한 번이라도) 그 지점 번호를 써서, 입력이 코스 선 ↔ 내비로 바뀌어도
+     * 같은 회전을 두 번 안내하지 않는다. 처음 맞는 순간 내비 열쇠로 이미 한 안내를 지점 번호에 옮겨 둔다.
+     */
+    private fun guideKey(t: TrackedTurn, matched: Pair<CourseTurns.Entry, CourseTurns.Entry?>?): Int {
+        val naviKey = t.id + NAVI_KEY_OFFSET
+        val index = matched?.first?.maneuver?.index
+        if (index != null && naviCourseKey.put(t.id, index) == null) guide.alias(naviKey, index)
+        return naviCourseKey[t.id] ?: naviKey
+    }
+
+    /** [leadFor] 문장이 회전 이름을 말하는가. 연습 기술 예고는 기술(회전) 이름으로 시작한다. */
+    private fun leadNamesTurn(m: Maneuver): Boolean =
+        spotByManeuver[m.index]?.let { FeedbackMessages.knownSpotNamesTurn(it.kind, it.maneuver) } ?: true
+
+    /** 이 회전 지점에 대해 따로 하려던 예고(내 길 지점 > 연습 기술). 없으면 null. */
+    private fun leadFor(m: Maneuver): String? =
+        spotByManeuver[m.index]?.let { FeedbackMessages.knownSpot(it.kind, it.maneuver, it.label) }
+            ?: m.takeIf(isPractice)?.let(FeedbackMessages::skillPreview)
+
+    /**
+     * 판정한 회전과 맞는 코스 회전 지점이 없을 때 기록을 붙일 지점: 같은 종류 중 진행 거리 + 남은 거리와 [FeedbackConfig.guidanceMatchM] 안인
+     * 가장 가까운 지점. 진행 거리가 없으면(코스 선 없음) 같은 종류 중 직선거리로 가장 가까운 지점([FeedbackConfig.maneuverMatchM] 안).
+     */
+    private fun turnIndexByProgress(turn: TrackedTurn, progressM: Double?, position: com.taraang.app.core.LatLng?): Int? {
+        val kind = RouteGuide.of(turn.kind) ?: return null
+        if (progressM == null) return maneuverTracker.nearestIndex(position) { RouteGuide.of(it.skill) == kind }
+        val target = progressM + turn.distanceM
+        return course.maneuvers.sortedBy { it.index }
+            .filter { RouteGuide.of(it.skill) == kind && kotlin.math.abs(it.distanceFromStartM - target) <= config.guidanceMatchM }
+            .minByOrNull { kotlin.math.abs(it.distanceFromStartM - target) }?.index
+    }
+
+    /** 보호구역 과속 기록을 붙일 보호구역 지점: 진행 거리가 그 지점(입구) 뒤 [FeedbackConfig.schoolZoneAttachM] 안인 가장 가까운 것. */
+    private fun zoneEntryIndex(progressM: Double?): Int? {
+        val p = progressM ?: return null
+        return course.maneuvers
+            .filter { it.skill == Skill.SCHOOL_ZONE && p - it.distanceFromStartM in 0.0..config.schoolZoneAttachM }
+            .maxByOrNull { it.distanceFromStartM }?.index
+    }
+
+    /** 내비가 말하는 회전과 같은 코스 회전 지점: 다음 코스 회전이 같은 종류이고 남은 거리가 [FeedbackConfig.guidanceMatchM] 안. */
+    private fun matchCourseTurn(turn: TrackedTurn?, progressM: Double?): Pair<CourseTurns.Entry, CourseTurns.Entry?>? {
+        val t = turn ?: return null
+        val kind = RouteGuide.of(t.kind) ?: return null
+        val next = courseTurns.next(progressM) ?: return null
+        val entry = next.first
+        if (entry.kind != kind) return null
+        val along = entry.maneuver.distanceFromStartM - (progressM ?: return null)
+        return next.takeIf { kotlin.math.abs(along - t.distanceM) <= config.guidanceMatchM }
     }
 
     /**
@@ -170,6 +444,21 @@ class FeedbackEngine(
      */
     val drivenAlongCourseM: Double? get() = pathProgress.progressM ?: 0.0.takeIf { coursePath.isUsable }
 
-    /** 이번 주행에서 말한 횟수. */
+    /** 이번 주행에서 말한 코칭 횟수(길 안내 제외). */
     val spokenCount: Int get() = arbiter.spokenCount
+
+    private companion object {
+        /** 내비 TBT 회전 열쇠를 코스 회전 지점 번호와 겹치지 않게 띄우는 값. */
+        const val NAVI_KEY_OFFSET = 1_000_000
+        const val COURSE_END_M = 30.0
+
+        /** 후보 목록에서 길 안내 후보 자리를 표시한다(규칙이 아니다). */
+        val GUIDE_MARKER = object : FeedbackRule {
+            override val type = FeedbackType.ROUTE_GUIDANCE
+            override val requires = emptySet<SignalKey>()
+            override fun evaluate(ctx: TickContext, events: MutableList<RuleEvent>): FeedbackCandidate? = null
+            override fun onSpoken(ctx: TickContext) = Unit
+            override fun reset() = Unit
+        }
+    }
 }

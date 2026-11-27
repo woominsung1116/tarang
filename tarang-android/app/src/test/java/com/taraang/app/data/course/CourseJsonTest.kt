@@ -4,9 +4,13 @@ import com.taraang.app.core.AppError
 import com.taraang.app.core.AppResult
 import com.taraang.app.core.LatLng
 import com.taraang.app.domain.model.CourseSource
+import com.taraang.app.domain.model.SpeedLimitSource
+import com.taraang.app.domain.model.SpeedLimitSpan
+import com.taraang.app.domain.model.at
 import com.taraang.app.domain.model.DataConfidence
 import com.taraang.app.domain.model.Skill
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,6 +42,76 @@ class CourseJsonTest {
         assertEquals(mapOf(Skill.RIGHT_TURN to 1, Skill.LEFT_TURN_UNKNOWN to 1), course.skillCounts)
         assertEquals("금정로", course.maneuvers.first().street)
         assertEquals(120.5, course.maneuvers.first().distanceFromStartM, 0.0)
+    }
+
+    /** 서버가 코스에 새 선택 필드(`facilities` 등, 서버가 내는 객체 형식)를 붙여도 모르는 키로 무시하고 코스는 그대로 읽는다. 번들 demo_pnu.json이 그 예다. */
+    @Test
+    fun `unknown course fields such as facilities are ignored`() {
+        val json = """{"schemaVersion":1,"origin":{"lat":35.231,"lon":129.084},"courses":[{"id":"L1-x","level":1,"title":"t","distanceM":100,
+            "path":[[35.231,129.084],[35.232,129.084]],"waypoints":[],"maneuvers":[],
+            "facilities":{"speedBumps":[{"lat":35.2312,"lon":129.084,"alongM":22.1}],
+                "speedCameras":[{"lat":35.2315,"lon":129.084,"alongM":55.6,"speedLimitKmh":30}],
+                "unsignalizedCrossings":[{"lat":35.2318,"lon":129.084,"alongM":88.9}]},"somethingNew":{"a":1}}]}"""
+        val parsed = (CourseJson.parse(json, CourseSource.SERVER) as AppResult.Ok).value
+        assertEquals(listOf("L1-x"), parsed.courses.map { it.id })
+        val bundle = java.io.File("src/main/assets/courses/demo_pnu.json").readText()
+        assertTrue("번들에 facilities가 있다", bundle.contains("\"facilities\""))
+        val bundled = (CourseJson.parse(bundle, CourseSource.BUNDLED) as AppResult.Ok).value
+        assertEquals(9, bundled.courses.size)
+    }
+
+    /**
+     * 운영 서버의 실제 응답(2026-11-26, 부산대 앞, 단계 1~3과 목표 코스)이 그대로 읽힌다. 앱이 "서버에 연결되지 않아"를 띄울 때
+     * 응답 거부가 원인이 아님을 고정한다(그때 원인은 에뮬레이터 망: 기본 네트워크 없음·UnknownHostException).
+     */
+    @Test
+    fun `real server responses parse`() {
+        for (name in listOf("l1", "l2", "l3", "goal")) {
+            val text = java.io.File("src/test/resources/server/$name.json").readText()
+            val parsed = CourseJson.parse(text, CourseSource.SERVER)
+            assertTrue("$name: $parsed", parsed is AppResult.Ok && parsed.value.courses.isNotEmpty())
+        }
+    }
+
+    private fun spans(limits: String, distanceM: Int = 1000) =
+        (CourseJson.parse(
+            """{"schemaVersion":1,"origin":{"lat":35.231,"lon":129.084},"courses":[{"id":"L1-x","level":1,"title":"t","distanceM":$distanceM,
+            "path":[[35.231,129.084],[35.232,129.084]],"waypoints":[],"maneuvers":[],"speedLimits":$limits}]}""",
+            CourseSource.SERVER,
+        ) as AppResult.Ok).value.courses.single().speedLimits
+
+    @Test
+    fun `speed limits are read with their source, unknown sources count as estimated`() {
+        val got = spans("""[{"fromM":0,"toM":570,"kmh":30,"source":"estimated"},{"fromM":570,"toM":640,"kmh":30,"source":"zone_estimated"},
+            {"fromM":810,"toM":940,"kmh":50,"source":"observed"},{"fromM":940,"toM":1000,"kmh":40,"source":"zone"}]""")
+        assertEquals(
+            listOf(SpeedLimitSource.ESTIMATED, SpeedLimitSource.ZONE_ESTIMATED, SpeedLimitSource.OBSERVED, SpeedLimitSource.ESTIMATED),
+            got.map { it.source },
+        )
+        assertEquals(SpeedLimitSpan(810.0, 940.0, 50, SpeedLimitSource.OBSERVED), got[2])
+        assertEquals(got[1], got.at(600.0))
+        assertNull(got.at(700.0))
+    }
+
+    @Test
+    fun `bad speed limits drop the whole field but keep the course`() {
+        val ok = """{"fromM":0,"toM":100,"kmh":30,"source":"observed"}"""
+        assertEquals(emptyList<SpeedLimitSpan>(), spans((1..61).joinToString(",", "[", "]") { """{"fromM":${it * 10},"toM":${it * 10 + 5},"kmh":30}""" }, 5_000))
+        assertEquals(emptyList<SpeedLimitSpan>(), spans("""[$ok,{"fromM":90,"toM":200,"kmh":30}]""")) // 겹침
+        assertEquals(emptyList<SpeedLimitSpan>(), spans("""[{"fromM":200,"toM":300,"kmh":30},$ok]""")) // 역순
+        assertEquals(emptyList<SpeedLimitSpan>(), spans("""[{"fromM":100,"toM":100,"kmh":30}]""")) // fromM < toM
+        assertEquals(emptyList<SpeedLimitSpan>(), spans("""[{"fromM":0,"toM":1200,"kmh":30}]""")) // 코스 거리 + 100 넘음
+        assertEquals(emptyList<SpeedLimitSpan>(), spans("""[{"fromM":0,"toM":100,"kmh":9}]"""))
+        assertEquals(emptyList<SpeedLimitSpan>(), spans("""[{"fromM":0,"toM":100,"kmh":121}]"""))
+        assertEquals(emptyList<SpeedLimitSpan>(), spans("""[{"fromM":0,"toM":100,"kmh":"30"}]"""))
+        assertEquals(emptyList<SpeedLimitSpan>(), spans("""{"fromM":0}"""))
+        assertEquals(1, spans("[$ok]").size)
+    }
+
+    @Test
+    fun `bundled courses carry valid speed limits`() {
+        val bundled = (CourseJson.parse(java.io.File("src/main/assets/courses/demo_pnu.json").readText(), CourseSource.BUNDLED) as AppResult.Ok).value.courses
+        assertTrue(bundled.all { it.speedLimits.isNotEmpty() })
     }
 
     @Test

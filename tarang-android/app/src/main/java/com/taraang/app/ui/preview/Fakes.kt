@@ -136,6 +136,7 @@ object PreviewData {
         session = session,
         vehicle = VehicleSnapshot(NOW, turnSignal = TurnSignalState.OFF, brakePressed = false),
         navi = NaviSnapshot(NOW, position = path[3], speedLimitKmh = 50, nextTurn = NextTurn(TurnKind.LEFT, 180.0)),
+        speedLimit = com.taraang.app.domain.model.ShownSpeedLimit(50, estimated = false),
         availability = SignalAvailability(
             mapOf(
                 SignalKey.TURN_SIGNAL to SignalStatus.AVAILABLE,
@@ -187,8 +188,8 @@ class FakeDriveRepository : DriveRepository {
     override suspend fun deleteAllHistory(): AppResult<Unit> = AppResult.Ok(Unit)
 }
 
-class FakeSettingsRepository : SettingsRepository {
-    private val state = MutableStateFlow(FeedbackSettings())
+class FakeSettingsRepository(initial: FeedbackSettings = FeedbackSettings()) : SettingsRepository {
+    private val state = MutableStateFlow(initial)
     override val settings: Flow<FeedbackSettings> = state
     override suspend fun update(transform: (FeedbackSettings) -> FeedbackSettings) = state.update(transform)
 }

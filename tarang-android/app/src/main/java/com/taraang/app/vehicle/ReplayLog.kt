@@ -8,6 +8,7 @@ import com.taraang.app.domain.signal.Caution
 import com.taraang.app.domain.signal.CautionType
 import com.taraang.app.domain.signal.NaviSnapshot
 import com.taraang.app.domain.signal.NextTurn
+import com.taraang.app.domain.signal.RouteStatus
 import com.taraang.app.domain.signal.TurnKind
 import com.taraang.app.domain.signal.TurnSignalState
 import com.taraang.app.domain.signal.VehicleSnapshot
@@ -36,6 +37,8 @@ internal data class ReplayFrameDto(
     val brake: Boolean? = null,
     val warnings: List<String> = emptyList(),
     val nextTurn: NextTurnDto? = null,
+    /** 내비 경로 상태(RouteStatus 이름). 없으면 UNKNOWN: 길 안내 입력은 nextTurn이 있는 프레임(= TBT 콜백)으로 정한다. */
+    val route: String? = null,
     val caution: List<CautionDto> = emptyList(),
 )
 
@@ -46,7 +49,10 @@ internal data class NextTurnDto(val type: String, val distanceM: Double)
 internal data class CautionDto(val type: String, val remainM: Int)
 
 /** 해석된 프레임. [offsetMs]는 재생 시작 기준. 스냅샷 timestampMs는 재생 시 채운다. */
-data class ReplayFrame(val offsetMs: Long, val vehicle: VehicleSnapshot, val navi: NaviSnapshot)
+data class ReplayFrame(val offsetMs: Long, val vehicle: VehicleSnapshot, val navi: NaviSnapshot) {
+    /** [at]에 재생한 내비 스냅샷. nextTurn이 있는 프레임은 그 시각에 TBT 콜백을 받은 것으로 본다. */
+    fun naviAt(at: Long): NaviSnapshot = navi.copy(timestampMs = at, nextTurnAtMs = if (navi.nextTurn != null) at else 0)
+}
 
 data class ReplayLog(val courseId: String, val title: String, val frames: List<ReplayFrame>)
 
@@ -75,6 +81,7 @@ object ReplayLogParser {
                 position = position,
                 headingDeg = heading,
                 speedLimitKmh = speedLimitKmh?.takeIf { it > 0 },
+                route = route?.let { enumOrNull<RouteStatus>(it) } ?: RouteStatus.UNKNOWN,
                 nextTurn = nextTurn?.let { NextTurn(enumOrNull<TurnKind>(it.type) ?: TurnKind.OTHER, it.distanceM) },
                 cautions = caution.map { Caution(enumOrNull<CautionType>(it.type) ?: CautionType.OTHER, it.remainM) },
             ),

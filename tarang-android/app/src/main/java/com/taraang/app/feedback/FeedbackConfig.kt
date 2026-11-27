@@ -29,6 +29,11 @@ data class FeedbackConfig(
     val turnSignalMinSpacingM: Double = 40.0,
     /** 다음 회전까지 거리가 이만큼 늘면 다른 회전으로 본다(TBT가 다음 회전으로 넘어감). */
     val newTurnDistanceJumpM: Double = 25.0,
+    /**
+     * 다음 회전이 잠깐(이 시간 안) 비었다가 같은 종류·이어지는 거리로 다시 오면 같은 회전으로 본다(TBT 한두 번 빠짐에 같은 회전을
+     * 새 회전으로 다시 안내하지 않게). 회전 판정 거리 안에서 사라진 회전은 지난 것이라 잇지 않는다.
+     */
+    val turnGapHoldMs: Long = 2_000,
 
     // 어린이보호구역
     val schoolZoneAheadM: Int = 300, // 코칭 가설값: 예고 거리
@@ -56,6 +61,12 @@ data class FeedbackConfig(
     val maxKnownSpotPreviewsPerDrive: Int = 6,
     val maneuverReachedM: Double = 25.0,
     val maneuverMatchM: Double = 80.0,
+    /**
+     * 보호구역 과속 기록을 보호구역 지점(구역 입구)에 붙이는 진행 거리 한도: 진행 거리가 그 지점 뒤 이 안일 때만.
+     * 어린이보호구역은 시설 주 출입문 기준 반경 300m 이내로 지정한다(어린이·노인 및 장애인 보호구역의 지정 및 관리에 관한 규칙 제3조).
+     * 넘으면 다른 기록과 같이 가장 가까운 지점([maneuverMatchM] 안)에 붙인다.
+     */
+    val schoolZoneAttachM: Double = 300.0,
 
     // 급제동: 한국교통안전공단 eTAS 위험운전행동 급감속 택시 기준 준용(승용차 공식 기준 없음)
     /** 감속을 시작한 속도가 이 값 이하면 [hardBrakeDropLowKmh], 초과면 [hardBrakeDropHighKmh]를 쓴다. eTAS 택시 30km/h 구분. */
@@ -72,6 +83,40 @@ data class FeedbackConfig(
     val hardBrakeRepeatCount: Int = 3, // 코칭 가설값
     /** 급제동 직후가 아니라 안정 구간에서 말한다. */
     val hardBrakeQuietAfterMs: Long = 5_000,
+
+    // 길 안내(코스 기준, ARCHITECTURE.md 5장 "길 안내"). 설정 guidanceVoice가 켜졌을 때만 돈다. 모두 코칭 가설값.
+    /**
+     * 회전 임박 안내를 깜빡이 안내 시점(50m)보다 몇 초 먼저: 알림음 자리·사전 무음 0.4초 + "곧 우회전이에요. 깜빡이를 켜 주세요."(31자)
+     * 재생(엔진에 보낸 때부터 끝까지) 약 3.8초 + 숨 고르기 약 2.3초. 30km/h면 50 + 54 = 104m, 50km/h면 50 + 90 = 140m.
+     * 재생 시간은 Pleos TTS 에뮬레이터 실측(2026-11-26)이고 실차는 미검증이다. 긴 임박 문장은 글자 수 상한
+     * ([FeedbackMessages.GUIDANCE_NEAR_MAX_CHARS])으로 재안내가 회전 전에 나오게 묶는다.
+     */
+    val guidanceNearLeadS: Double = 6.5,
+    /** 임박 안내 거리 하한: 20km/h 이하에서도 깜빡이 안내 전 숨 고를 거리. */
+    val guidanceNearMinM: Double = 80.0,
+    val guidanceNearMaxM: Double = 180.0,
+    /** 회전 지점까지 이보다 가까우면 임박 안내를 포기한다(회전 중 침묵 20m 전에 말이 끝나야 한다). */
+    val guidanceNearEndM: Double = 30.0,
+    /** 먼 예고를 회전 몇 초 전에: 시내 내비의 300m 예고와 비슷하게(50km/h에서 약 300m). */
+    val guidanceFarLeadS: Double = 22.0,
+    val guidanceFarMinM: Double = 200.0,
+    val guidanceFarMaxM: Double = 500.0,
+    /** 먼 예고와 임박 안내 사이 최소 거리. 이보다 붙으면 먼 예고를 건너뛰고 임박 안내 한 번만 한다. */
+    val guidanceFarNearGapM: Double = 80.0,
+    /** 다음 회전이 이 거리 안이면 한 문장으로 묶는다("우회전한 뒤 바로 좌회전이에요"). 임박 안내 거리와 비슷하게. */
+    val guidanceChainM: Double = 120.0,
+    /** 회전을 지난 뒤 다음 회전까지 이보다 멀면 "한동안 직진" 한 번. */
+    val guidanceStraightM: Double = 1_000.0,
+    /** 속도를 모를 때 거리 기준에 쓰는 속도. */
+    val guidanceFallbackKmh: Double = 30.0,
+    /** 코스 이탈 안내를 다시 하는 간격. */
+    val offCourseRepeatMs: Long = 60_000,
+    /** 아직 코스에 오르지 않았을 때 출발점까지 이보다 멀면 출발점 안내를 한다. */
+    val guidanceToStartM: Double = 50.0,
+    /** 내비 TBT가 이 시간 안에 다음 회전을 줬으면 길 안내 입력은 내비, 아니면 코스 선 위 회전 지점. 내비는 약 1초마다 TBT를 준다. */
+    val naviTurnFreshMs: Long = 5_000,
+    /** 내비 회전과 코스 회전 지점을 같은 회전으로 볼 남은 거리 차(코스 지점은 교차로 중심 노드, 내비는 정지선 기준일 수 있다). */
+    val guidanceMatchM: Double = 40.0,
 
     // 코스 이탈
     val offCourseM: Double = 60.0,

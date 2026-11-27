@@ -26,6 +26,8 @@ data class TickContext(
     val offCourse: Boolean,
     /** [com.taraang.app.feedback.TurnTracker.lastPassedId]. 깜빡이 재안내가 "같은 회전인가"를 본다. */
     val lastPassedTurnId: Int = -1,
+    /** 내비 제한속도가 없을 때 쓰는 코스의 관측 제한속도(`speedLimits` 중 observed). 과속 판정·기록에만 쓴다. */
+    val observedLimitKmh: Int? = null,
     /** 아직 예고할 수 있는 다음 내 길 지점([com.taraang.app.feedback.KnownSpotTracker]). 지점이 없거나 아직 코스 밖이면 null. */
     val nextKnownSpot: KnownSpotProgress? = null,
 )

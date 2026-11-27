@@ -147,12 +147,13 @@ class PleosVoiceFeedbackPlayer(
     }
 
     private fun playEarcon(type: FeedbackType) {
+        val tone = VoiceFeedbackPlayer.toneFor(type) ?: return
         val generator = toneGenerator ?: runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, VoiceFeedbackPlayer.EARCON_VOLUME) }
             .onFailure { logger.w(TAG, "ToneGenerator 생성 실패", it) }
             .getOrNull()
             ?.also { toneGenerator = it }
             ?: return
-        generator.startTone(VoiceFeedbackPlayer.toneFor(type), VoiceFeedbackPlayer.EARCON_MS)
+        generator.startTone(tone, VoiceFeedbackPlayer.EARCON_MS)
     }
 
     private companion object {

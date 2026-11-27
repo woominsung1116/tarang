@@ -17,6 +17,9 @@ data class FeedbackCandidate(val type: FeedbackType, val text: String)
  * - 최소 간격은 깜빡이보다 낮은 우선순위(예고·급제동)에게는 깜빡이 안내를 포함한 마지막 발화 기준, 높은 우선순위(보호구역·과속)에게는
  *   깜빡이 안내를 뺀 마지막 발화 기준이다. 이어지는 깜빡이 안내가 높은 우선순위를 계속 밀어내지 않게 한다.
  * - 깜빡이 안내 직후에는 다른 안내(새 경고 제외)를 [FeedbackConfig.afterNagBreathMs] 동안 붙이지 않는다.
+ * - 길 안내([FeedbackType.isGuidance])는 코칭과 별개 계열이다: 주행당 상한·최소 간격·같은 타입 쿨다운·숨 고르기에 들지 않고
+ *   코칭의 "마지막 발화"도 바꾸지 않는다. 회전 임박 안내(TURN_GUIDANCE)는 말하는 중이어도 고른다(스피커가 코칭 문장을 끊고 말한다).
+ *   먼 예고 등(ROUTE_GUIDANCE)은 말하는 중이면 기다린다. 회전 중 침묵은 둘 다 지킨다.
  */
 class FeedbackArbiter(private val config: FeedbackConfig = FeedbackConfig()) {
 
@@ -26,7 +29,12 @@ class FeedbackArbiter(private val config: FeedbackConfig = FeedbackConfig()) {
     private val lastSpokenByType = mutableMapOf<FeedbackType, Long>()
     private val countByType = mutableMapOf<FeedbackType, Int>()
 
+    /** 코칭 발화 수(길 안내 제외). */
     var spokenCount: Int = 0
+        private set
+
+    /** 길 안내 발화 수. */
+    var guidanceCount: Int = 0
         private set
 
     /**
@@ -41,6 +49,10 @@ class FeedbackArbiter(private val config: FeedbackConfig = FeedbackConfig()) {
             if ((chosen == null || c.type.priority < chosen.type.priority) && isAllowed(c.type, nowMs, speaking)) chosen = c
         }
         if (chosen == null) return null
+        if (chosen.type.isGuidance) {
+            guidanceCount++
+            return chosen
+        }
         lastSpokenAtMs = nowMs
         if (chosen.type == NAG) lastNagAtMs = nowMs else lastNonNagSpokenAtMs = nowMs
         lastSpokenByType[chosen.type] = nowMs
@@ -51,6 +63,8 @@ class FeedbackArbiter(private val config: FeedbackConfig = FeedbackConfig()) {
 
     private fun isAllowed(type: FeedbackType, nowMs: Long, speaking: Boolean): Boolean {
         if (type.priority == URGENT_PRIORITY) return true
+        if (type == FeedbackType.TURN_GUIDANCE) return true
+        if (type == FeedbackType.ROUTE_GUIDANCE) return !speaking
         if (speaking) return false
         if (spokenCount >= config.maxMessagesPerDrive) return false
         val ownCap = perTypeCap(type)

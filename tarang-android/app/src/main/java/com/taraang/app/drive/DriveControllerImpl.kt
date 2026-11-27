@@ -10,6 +10,7 @@ import com.taraang.app.domain.model.CourseMemory
 import com.taraang.app.domain.model.DriveSession
 import com.taraang.app.domain.model.FeedbackSettings
 import com.taraang.app.domain.model.GoalRoute
+import com.taraang.app.domain.model.GuidanceInput
 import com.taraang.app.domain.model.PastMistake
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.model.farFromStartM
@@ -221,14 +222,17 @@ class DriveControllerImpl(
                 return created
             }
         }
-        val engine = FeedbackEngine(session.id, course, settings, config, memory)
+        // 시연 재생 로그는 내비 TBT를 담고 있고 시연은 그것으로 길 안내를 한다(기대 파일이 이 입력). 실차는 코스 상세가 정한 시작 방식.
+        val guidanceInput = if (mode == SignalMode.REPLAY) GuidanceInput.NAVI else liveStart.guidanceInput
+        val naviStarted = mode != SignalMode.REPLAY && guidanceInput == GuidanceInput.NAVI && liveStart.naviStarted
+        val engine = FeedbackEngine(session.id, course, settings, config, memory, guidanceInput = guidanceInput)
         _state.value = LiveDriveState(
             session = session,
             availability = source.availability.value,
             farFromStartM = course.farFromStartM(liveStart.positionHint),
             naviUnconfirmed = liveStart.naviUnconfirmed,
         )
-        val job = scope.launch { runLoop(session, source, engine, settings) }
+        val job = scope.launch { runLoop(session, source, engine, settings, guidanceInput, naviStarted) }
         active = ActiveDrive(session, source, engine, job)
         moveTo(DrivePhase.RUNNING)
         logger.d(TAG, "주행 시작: mode=$mode course=${course.id}")
@@ -287,7 +291,19 @@ class DriveControllerImpl(
         }
     }
 
-    private suspend fun runLoop(session: DriveSession, source: SignalSource, engine: FeedbackEngine, settings: FeedbackSettings) {
+    /**
+     * [guidanceInput]: COURSE_LINE이면 내비 경로 상태(취소·도착)로 끝내지 않고 코스 끝에서 끝낸다(차량 내비의 다른 경로는 이 코스가 아니다).
+     * [naviStarted]: 내비가 경로 요청에 시작으로 답했다. 그 콜백은 런처가 받아 신호 소스는 모르므로, 경로 상태를 모르는 동안 ACTIVE로 본다.
+     */
+    private suspend fun runLoop(
+        session: DriveSession,
+        source: SignalSource,
+        engine: FeedbackEngine,
+        settings: FeedbackSettings,
+        guidanceInput: GuidanceInput,
+        naviStarted: Boolean,
+    ) {
+        val naviInput = guidanceInput == GuidanceInput.NAVI
         var failed = false
         var writeFailures = 0
         // 음성 켜기/끄기는 주행 중에도 바로 반영한다(설정 화면에서 바꾼 즉시). 읽기 실패는 마지막 값을 유지한다.
@@ -301,9 +317,10 @@ class DriveControllerImpl(
             while (currentCoroutineContext().isActive) {
                 val replayDone = source.finished.value
                 val vehicle = source.vehicle.value
-                val navi = source.navi.value
+                val navi = source.navi.value.let { if (naviStarted && it.route == RouteStatus.UNKNOWN) it.copy(route = RouteStatus.ACTIVE) else it }
                 // 내비에서 경로를 닫았거나 도착했으면 이번 주행은 끝이다. 그 뒤 위치로 코스 이탈 등을 기록하지 않게 틱 전에 멈춘다.
-                if (navi.route == RouteStatus.CANCELLED || navi.route == RouteStatus.ARRIVED) {
+                // 코스를 내비에 보내지 않은 주행이면 그 경로는 이 코스가 아니라 보지 않는다.
+                if (naviInput && (navi.route == RouteStatus.CANCELLED || navi.route == RouteStatus.ARRIVED)) {
                     logger.d(TAG, "내비 경로 종료(${navi.route}), 주행 종료")
                     break
                 }
@@ -321,7 +338,8 @@ class DriveControllerImpl(
                 _state.update {
                     it.copy(
                         vehicle = vehicle,
-                        navi = navi,
+                        // 코스 선 입력이면 내비의 다음 회전은 다른 경로일 수 있어 화면에 넘기지 않는다(화살표는 guidanceTurn).
+                        navi = if (naviInput) navi else navi.copy(nextTurn = null),
                         availability = availability,
                         estimatedSpeedKmh = result.speedKmh,
                         lastFeedback = message ?: it.lastFeedback,
@@ -333,9 +351,16 @@ class DriveControllerImpl(
                         // 엔진이 이미 재고 있는 값을 화면(주행 지도)에 내보내기만 한다. 코스에 오르기 전에는 null
                         // (엔진은 그때 0을 주는데, 지도가 출발점을 "지나온 곳"으로 칠하지 않게).
                         progressAlongM = if (result.joinedCourse) engine.drivenAlongCourseM else null,
+                        guidanceTurn = result.guidanceTurn,
+                        speedLimit = result.shownSpeedLimit,
                     )
                 }
                 if (replayDone) break
+                // 내비 없이 타랑이 안내하는 실차 주행은 코스 끝에 닿으면 끝난다(내비 도착 콜백이 없다).
+                if (source.mode == SignalMode.LIVE && result.courseFinished && (!naviInput || navi.route != RouteStatus.ACTIVE)) {
+                    logger.d(TAG, "코스 끝 도착, 주행 종료")
+                    break
+                }
                 delay(tickMs)
             }
         } catch (e: CancellationException) {

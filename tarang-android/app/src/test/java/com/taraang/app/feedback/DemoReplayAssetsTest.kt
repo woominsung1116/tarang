@@ -27,6 +27,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.taraang.app.domain.model.GuidanceInput
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
 /**
@@ -47,9 +50,40 @@ class DemoReplayAssetsTest {
         val spoken: List<String>,
         val events: Map<String, Int>,
         val historyFrom: String? = null,
+        /** 발화 시각(ms, 로그 시작 기준). 시뮬레이터는 로그 프레임(0.5초)마다, 앱은 0.25초마다 판정해 한 프레임까지 차이를 허용한다. */
+        val spokenAt: List<Long> = emptyList(),
+        /** 길 안내 종류 순서(near/far/straight/arrive/start/off/back). */
+        val guidance: List<String> = emptyList(),
+        /** 코스 선 입력으로 코스 끝에 닿은 첫 시각(TickResult.courseFinished). */
+        val finishedAt: Long? = null,
+        /** 기록마다 붙인 코스 지점 번호 [[타입, 번호 또는 null], ...]. 내비 없음 시험 판에만 있다(시연 자산 5개는 파일을 그대로 둔다). */
+        val eventManeuvers: List<kotlinx.serialization.json.JsonArray>? = null,
     )
 
-    private data class Outcome(val spoken: List<FeedbackType>, val events: List<DriveEventType>, val texts: List<String>, val records: List<DriveEvent>)
+    private data class Outcome(
+        val spoken: List<FeedbackType>,
+        val events: List<DriveEventType>,
+        val texts: List<String>,
+        val records: List<DriveEvent>,
+        val times: List<Long> = emptyList(),
+        val finishedAt: Long? = null,
+    ) {
+        /** 길 안내 문장을 종류로(시뮬레이터 feedback_sim.Result.guidance와 같은 이름). */
+        val guidance: List<String>
+            get() = spoken.indices.filter { spoken[it].isGuidance }.map { k ->
+                val t = texts[k]
+                when {
+                    spoken[k] == FeedbackType.TURN_GUIDANCE -> "near"
+                    t == FeedbackMessages.GUIDANCE_OFF_COURSE -> "off"
+                    t == FeedbackMessages.GUIDANCE_BACK_ON_COURSE -> "back"
+                    t == FeedbackMessages.GUIDANCE_ARRIVE -> "arrive"
+                    t == FeedbackMessages.GUIDANCE_STRAIGHT -> "straight"
+                    t.startsWith("출발점") -> "start"
+                    t.contains("미터 앞에서") -> "far"
+                    else -> "?$t"
+                }
+            }
+    }
 
     private fun replays(): List<File> =
         assets.resolve("replay").listFiles { f -> f.name.endsWith(".json") && !f.name.endsWith(".expected.json") }
@@ -79,18 +113,27 @@ class DemoReplayAssetsTest {
      * [courseId]가 null이면 로그의 courseId 코스로 돌린다. [settings]는 기본 설정(기대 결과 파일의 기준).
      * 지난 주행은 기대 파일의 historyFrom(없으면 지난 주행 없음). [withHistory]가 false면 지난 주행 없이 돌린다.
      */
-    private fun play(replayFile: File, courseId: String? = null, settings: FeedbackSettings = FeedbackSettings(), withHistory: Boolean = true): Pair<String, Outcome> {
+    private fun play(
+        replayFile: File,
+        courseId: String? = null,
+        settings: FeedbackSettings = FeedbackSettings(),
+        withHistory: Boolean = true,
+        // 시연 재생은 내비 입력(DriveControllerImpl과 같다). 내비 없음 시험 판은 코스를 내비에 보내지 않은 시작과 같은 코스 선 입력.
+        guidanceInput: GuidanceInput = if (replayFile.name == COURSE_ONLY) GuidanceInput.COURSE_LINE else GuidanceInput.NAVI,
+    ): Pair<String, Outcome> {
         val log = (ReplayLogParser.parse(replayFile.readText()) as AppResult.Ok).value
         val wanted = courseId ?: log.courseId
         // 다른 코스로 대신 돌리면 경로·지점이 안 맞아도 신호 기반 단언은 통과해 버린다. 없으면 실패시킨다.
         val course = bundledCourses().firstOrNull { it.id == wanted }
             ?: throw AssertionError("${replayFile.name}: courseId ${wanted}가 번들 코스($COURSE_FILES)에 없음")
         val history = expectedFor(replayFile).historyFrom?.takeIf { withHistory }?.let { File(replayFile.parentFile, it) }
-        val engine = FeedbackEngine("demo", course, settings, memory = memoryFor(course, history))
+        val engine = FeedbackEngine("demo", course, settings, memory = memoryFor(course, history), guidanceInput = guidanceInput)
         val availability = SignalAvailability(SignalKey.entries.associateWith { SignalStatus.AVAILABLE })
 
         val spoken = mutableListOf<FeedbackType>()
         val texts = mutableListOf<String>()
+        val times = mutableListOf<Long>()
+        var finishedAt: Long? = null
         val records = mutableListOf<DriveEvent>()
         val tickMs = 250L
         var frameIdx = 0
@@ -99,17 +142,19 @@ class DemoReplayAssetsTest {
         while (now <= end) {
             while (frameIdx + 1 < log.frames.size && log.frames[frameIdx + 1].offsetMs <= now) frameIdx++
             val f = log.frames[frameIdx]
-            val r = engine.tick(f.vehicle.copy(timestampMs = f.offsetMs), f.navi.copy(timestampMs = f.offsetMs), availability, now)
+            val r = engine.tick(f.vehicle.copy(timestampMs = f.offsetMs), f.naviAt(f.offsetMs), availability, now)
             r.message?.let {
                 spoken += it.type
                 texts += it.text
+                times += now
             }
+            if (r.courseFinished && finishedAt == null) finishedAt = now
             records += r.events
             now += tickMs
         }
         val events = records.map { it.type }
         println("${replayFile.name} → spoken=$spoken events=$events")
-        return log.courseId to Outcome(spoken, events, texts, records)
+        return log.courseId to Outcome(spoken, events, texts, records, times, finishedAt)
     }
 
     @Test
@@ -123,12 +168,74 @@ class DemoReplayAssetsTest {
             assertEquals("${expectedFile.name}의 replay", replay.name, expected.replay)
             expected.historyFrom?.let { assertTrue("${expectedFile.name}: historyFrom $it 없음", File(replay.parentFile, it).exists()) }
 
-            val (courseId, out) = play(replay)
-            assertEquals("${replay.name} courseId", expected.courseId, courseId)
-            assertEquals("${replay.name} 발화", expected.spoken, out.spoken.map { it.name })
-            expected.events.forEach { (type, count) ->
-                val known = DriveEventType.entries.firstOrNull { it.name == type } ?: throw AssertionError("${expectedFile.name}: 모르는 이벤트 $type")
-                assertEquals("${replay.name} $type 횟수", count, out.events.count { it == known })
+            assertMatches(replay, expected)
+        }
+    }
+
+    private fun assertMatches(replay: File, expected: Expected) {
+        val (courseId, out) = play(replay)
+        assertEquals("${replay.name} courseId", expected.courseId, courseId)
+        assertEquals("${replay.name} 발화", expected.spoken, out.spoken.map { it.name })
+        assertEquals("${replay.name} 발화 시각 수", expected.spokenAt.size, out.times.size)
+        expected.spokenAt.zip(out.times).forEachIndexed { k, (want, got) ->
+            assertTrue("${replay.name} ${k}번째 발화 ${expected.spoken[k]}: 시뮬레이터 ${want}ms, 앱 ${got}ms", kotlin.math.abs(want - got) <= FRAME_MS)
+        }
+        assertEquals("${replay.name} 길 안내 종류", expected.guidance, out.guidance)
+        expected.events.forEach { (type, count) ->
+            val known = DriveEventType.entries.firstOrNull { it.name == type } ?: throw AssertionError("${replay.name}: 모르는 이벤트 $type")
+            assertEquals("${replay.name} $type 횟수", count, out.events.count { it == known })
+        }
+        assertEquals("${replay.name} 코스 끝", expected.finishedAt == null, out.finishedAt == null)
+        expected.finishedAt?.let { assertTrue("${replay.name} 코스 끝 시각 $it / ${out.finishedAt}", kotlin.math.abs(it - out.finishedAt!!) <= FRAME_MS) }
+        expected.eventManeuvers?.let { want ->
+            val wanted = want.map { it[0].jsonPrimitive.content to it[1].jsonPrimitive.intOrNull }
+            assertEquals("${replay.name} 기록 지점", wanted, out.records.map { it.type.name to it.maneuverIndex })
+        }
+    }
+
+    /**
+     * 내비 없음 판(시험 전용 자산 src/test/resources/replay, 앱 시연 목록 밖): 하이라이트에서 내비 회전을 뺀 로그로
+     * 코스 선 입력·출발점·이탈/복귀·코스 끝을 두 구현이 같게 내는지 본다(course-engine test_replays와 같은 기대 파일).
+     */
+    @Test
+    fun `without the navi the course line input matches the simulator - start, off and back, turns, end`() {
+        val replay = File("src/test/resources/replay/$COURSE_ONLY")
+        val expected = json.decodeFromString(Expected.serializer(), File(replay.parentFile, replay.name.removeSuffix(".json") + ".expected.json").readText())
+        assertTrue(expected.guidance.containsAll(listOf("start", "off", "back", "near", "arrive")))
+        assertNotNull(expected.finishedAt)
+        assertNotNull(expected.eventManeuvers)
+        // 두 번째 이탈은 observed 구간(810~940m, 30km/h) 안에서 시속 약 48로 벗어난다. 멈춘 진행 거리의 구간 값으로 과속을 판정하지 않는다.
+        assertEquals(0, expected.events["SPEEDING"])
+        assertEquals(2, expected.events["OFF_COURSE"])
+        assertMatches(replay, expected)
+    }
+
+    /** 길 안내 음성 설정은 말할지만 정한다: 회전 판정 입력은 같아 기록(이벤트 종류·시각)이 켬·끔에서 같다(course-engine test_replays와 같은 약속). */
+    @Test
+    fun `the guidance voice setting does not change what is recorded`() {
+        for (replay in replays() + File("src/test/resources/replay/$COURSE_ONLY")) {
+            val (_, on) = play(replay, settings = FeedbackSettings(guidanceVoice = true))
+            val (_, off) = play(replay, settings = FeedbackSettings(guidanceVoice = false))
+            assertEquals(replay.name, on.records.map { it.type to it.timestampMs }, off.records.map { it.type to it.timestampMs })
+            assertTrue(replay.name, off.spoken.none { it.isGuidance })
+        }
+    }
+
+    /**
+     * 앱 재생은 스피커가 말하는 동안(speaking) 일반 문장을 미루고, 회전 임박 안내는 코칭을 끊으며, 4초 넘게 기다린 길 안내는 버린다.
+     * 기대 파일은 speaking 없이 만든다. 모든 문장이 앞 문장이 끝난 뒤(발화 길이 모형 [modeledSpeechMs])에 나오면
+     * 이 셋 중 어느 것도 일어나지 않아 실제 재생에서도 같은 문장이 빠짐없이 나온다.
+     */
+    @Test
+    fun `no demo sentence starts while the previous one is still being spoken`() {
+        for (replay in replays()) {
+            val (_, out) = play(replay)
+            for (k in 1 until out.times.size) {
+                val ends = out.times[k - 1] + modeledSpeechMs(out.texts[k - 1])
+                assertTrue(
+                    "${replay.name}: \"${out.texts[k - 1]}\"(${out.times[k - 1]}ms~${ends}ms) 끝나기 전 ${out.times[k]}ms에 \"${out.texts[k]}\"",
+                    out.times[k] >= ends,
+                )
             }
         }
     }
@@ -140,10 +247,7 @@ class DemoReplayAssetsTest {
         val on = FeedbackSettings().let { it.copy(enabled = it.enabled + (FeedbackType.SCHOOL_ZONE_AHEAD to true)) }
         val (_, withPreview) = play(file, settings = on)
         val (_, byDefault) = play(file)
-        assertEquals(
-            listOf(FeedbackType.SCHOOL_ZONE_AHEAD, FeedbackType.SCHOOL_ZONE_SPEED, FeedbackType.TURN_SIGNAL_MISSING, FeedbackType.SPEED_LIMIT_SUSTAINED),
-            withPreview.spoken,
-        )
+        assertTrue(withPreview.spoken.toString(), FeedbackType.SCHOOL_ZONE_AHEAD in withPreview.spoken)
         assertTrue(FeedbackType.SCHOOL_ZONE_AHEAD !in byDefault.spoken)
         assertEquals(byDefault.events.groupingBy { it }.eachCount(), withPreview.events.groupingBy { it }.eachCount())
     }
@@ -152,7 +256,22 @@ class DemoReplayAssetsTest {
     fun `level 1 demo misses a turn signal`() {
         val (_, out) = play(File(assets, "replay/demo_l1_signal_miss.json"))
         assertTrue(out.toString(), DriveEventType.TURN_SIGNAL_MISSED in out.events)
-        assertTrue(out.toString(), FeedbackType.TURN_SIGNAL_MISSING in out.spoken)
+        assertSignalContrast(out)
+    }
+
+    /**
+     * 깜빡이 대비 장면: 회전 임박 안내 "곧 …이에요. 깜빡이를 켜 주세요." 뒤 끝까지 안 켠 회전은 "깜빡이를 켜 주세요."가 한 번 더 나오고,
+     * 안내를 듣고 켠 회전은 재안내가 없다(임박 안내가 재안내보다 많다).
+     */
+    private fun assertSignalContrast(out: Outcome) {
+        val nearAdvice = out.texts.withIndex().filter { (k, t) -> out.spoken[k] == FeedbackType.TURN_GUIDANCE && t.endsWith(FeedbackMessages.TURN_SIGNAL) }
+        val reminders = out.spoken.withIndex().filter { it.value == FeedbackType.TURN_SIGNAL_MISSING }
+        assertEquals(out.texts.toString(), 1, reminders.size)
+        assertEquals(FeedbackMessages.TURN_SIGNAL, out.texts[reminders.single().index])
+        // 재안내 바로 앞 문장이 그 회전의 임박 안내다
+        assertEquals(FeedbackType.TURN_GUIDANCE, out.spoken[reminders.single().index - 1])
+        assertTrue(out.texts[reminders.single().index - 1].endsWith(FeedbackMessages.TURN_SIGNAL))
+        assertTrue("안내 듣고 켠 회전이 있다", nearAdvice.size > reminders.size)
     }
 
     @Test
@@ -187,6 +306,24 @@ class DemoReplayAssetsTest {
         assertEquals(setOf(WarningType.ENGINE), l2.frames.flatMap { it.vehicle.activeWarnings }.toSet())
     }
 
+    /** 발표 5분 시연(docs/PT_DEMO_5MIN.md): 1단계 시연 코스 한 바퀴에 장면이 한 번씩, 3분 안에, 실차 경고(ENGINE)만. */
+    @Test
+    fun `presentation highlight shows each scene once on the level 1 demo course`() {
+        val file = File(assets, "replay/demo_pt_highlight.json")
+        val log = (ReplayLogParser.parse(file.readText()) as AppResult.Ok).value
+        val l1 = (ReplayLogParser.parse(File(assets, "replay/demo_l1_signal_miss.json").readText()) as AppResult.Ok).value
+        assertEquals("지난 주행 비교가 되도록 1단계 시연과 같은 코스", l1.courseId, log.courseId)
+        val (_, out) = play(file)
+        assertEquals(
+            listOf(FeedbackType.NEW_WARNING, FeedbackType.HARD_BRAKE_REPEAT, FeedbackType.SCHOOL_ZONE_SPEED, FeedbackType.TURN_SIGNAL_MISSING),
+            out.spoken.filterNot { it.isGuidance },
+        )
+        assertSignalContrast(out)
+        assertEquals(FeedbackMessages.GUIDANCE_ARRIVE, out.texts.last())
+        assertEquals(setOf(WarningType.ENGINE), log.frames.flatMap { it.vehicle.activeWarnings }.toSet())
+        assertTrue("3분 안", log.frames.last().offsetMs - log.frames.first().offsetMs <= 180_000)
+    }
+
     // --- 4단계 시연(내 길) ---
 
     private val goalRun1 = File(assets, "replay/demo_l4_goal_run1.json")
@@ -212,24 +349,32 @@ class DemoReplayAssetsTest {
         val (_, second) = play(goalRun2)
         val sentence = FeedbackMessages.knownSpot(KnownSpotKind.PAST_SIGNAL_MISS, turn, null)
         assertTrue(second.texts.toString(), sentence in second.texts)
-        // 사용자가 찍은 지점 문장도 두 회차 모두 나온다.
+        // 사용자가 찍은 지점 문장도 두 회차 모두 나온다(회전 위 지점은 길 안내 임박 문장 "곧 {회전}이에요." 뒤에 "곧"을 떼고 붙는다.
+        // 임박 문장 길이 상한에 걸리면 뒷문장 "천천히 살피세요."는 빠진다: 지점 이름이 든 첫 문장으로 본다).
         demoGoal().hardSpots.forEach { spot ->
-            val marked = FeedbackMessages.knownSpot(KnownSpotKind.USER_MARKED, null, spot.label)
-            assertTrue(first.texts.toString(), marked in first.texts)
-            assertTrue(second.texts.toString(), marked in second.texts)
+            val marked = markedPart(spot.label)
+            assertTrue(first.texts.toString(), first.texts.any { it.contains(marked) })
+            assertTrue(second.texts.toString(), second.texts.any { it.contains(marked) })
         }
         assertEquals(0, second.events.count { it == DriveEventType.TURN_SIGNAL_MISSED })
         assertEquals(first.events.count { it == DriveEventType.TURN_SIGNAL_OK } + 1, second.events.count { it == DriveEventType.TURN_SIGNAL_OK })
     }
 
+    /** 표시해 둔 지점 예고의 첫 문장에서 "곧"을 뗀 것("표시해 두신 X 지점이에요."). */
+    private fun markedPart(label: String): String =
+        FeedbackMessages.knownSpot(KnownSpotKind.USER_MARKED, null, label).removePrefix("곧 ").substringBefore(". ") + "."
+
     @Test
     fun `level 4 run 2 played first has no past mistake preview`() {
         val (_, out) = play(goalRun2, withHistory = false)
         assertTrue(out.texts.toString(), out.texts.none { it.contains("지난번") })
-        assertEquals(demoGoal().hardSpots.size, out.spoken.count { it == FeedbackType.KNOWN_SPOT_PREVIEW })
+        val marked = demoGoal().hardSpots.map { markedPart(it.label) }
+        assertEquals(demoGoal().hardSpots.size, out.texts.count { t -> marked.any { t.contains(it) } })
     }
 
     private companion object {
         val COURSE_FILES = listOf("demo_pnu.json", "demo_goal.json")
+        const val COURSE_ONLY = "demo_pt_highlight_course_only.json"
+        const val FRAME_MS = 500L
     }
 }

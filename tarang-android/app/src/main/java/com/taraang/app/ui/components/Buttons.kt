@@ -171,7 +171,7 @@ fun LargeIconButton(icon: ImageVector, contentDescription: String, onClick: () -
 private fun ButtonsPreview() {
     TaraangTheme {
         Row(Modifier.padding(24.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            PrimaryButton("내비로 코스 시작", {}, size = ButtonSize.Large)
+            PrimaryButton("코스 시작", {}, size = ButtonSize.Large)
             SecondaryButton("시연 모드로 주행", {}, size = ButtonSize.Large)
             SecondaryButton("궤적 재생", {}, icon = Icons.Filled.PlayArrow, enabled = false)
         }

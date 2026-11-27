@@ -38,7 +38,8 @@ private class Harness(
     var availability: SignalAvailability = allAvailable(),
     memory: CourseMemory = CourseMemory.EMPTY,
 ) {
-    val engine = FeedbackEngine("s1", course, settings, memory = memory)
+    // 코칭 규칙만 따로 본다: 길 안내(기본 켬)는 GuidanceTest가 본다.
+    val engine = FeedbackEngine("s1", course, settings, memory = memory, guidance = false)
     var speaking = false
     var now = 10_000L
     var position: LatLng = START
@@ -60,7 +61,7 @@ private class Harness(
             traveledM += step
             position = position.north(step * heading.first).east(step * heading.second)
             each()
-            val r = engine.tick(vehicle, navi.copy(timestampMs = now, position = position), availability, now, speaking)
+            val r = engine.tick(vehicle, navi.copy(timestampMs = now, position = position, nextTurnAtMs = if (navi.nextTurn != null) now else 0), availability, now, speaking)
             r.message?.let(messages::add)
             events += r.events
             lastSpeed = r.speedKmh

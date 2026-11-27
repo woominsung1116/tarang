@@ -319,7 +319,7 @@ private fun GuidanceArea(state: DriveUiState, wide: Boolean, modifier: Modifier,
             Spacer(Modifier.width(gap))
             VerticalRule(Modifier.height(if (compact) 240.dp else if (wide) 320.dp else 200.dp))
             Spacer(Modifier.width(gap))
-            SpeedLimitSign(state.speedLimitKmh, if (compact) 240.dp else if (wide) 320.dp else 180.dp)
+            SpeedLimitSign(state.speedLimitKmh, if (compact) 240.dp else if (wide) 320.dp else 180.dp, faint = state.speedLimitEstimated)
         }
     }
 }
@@ -405,14 +405,16 @@ private fun EndButton(state: DriveUiState, onEnd: () -> Unit, modifier: Modifier
 
 /** 제한속도 표지. 빨강은 차량 경고 전용이라 흑연 두꺼운 테두리로 그린다. */
 @Composable
-private fun SpeedLimitSign(limitKmh: Int, diameter: Dp) {
+private fun SpeedLimitSign(limitKmh: Int, diameter: Dp, faint: Boolean = false) {
+    // faint: 도로 표지 관측값이 아닌 코스의 어림 제한속도. 문구 없이 표지를 옅게만 그려 구분한다(엔진 사정은 글로 쓰지 않는다, 8장).
+    val ink = if (faint) Graphite2 else Graphite
     val description = stringResource(R.string.drive_speed_limit_a11y, limitKmh)
     Box(
         Modifier
             .size(diameter)
             .clip(CircleShape)
             .background(White)
-            .border(diameter / 8, Graphite, CircleShape)
+            .border(diameter / 8, ink, CircleShape)
             .semantics(mergeDescendants = true) { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
@@ -423,7 +425,7 @@ private fun SpeedLimitSign(limitKmh: Int, diameter: Dp) {
         Text(
             "$limitKmh",
             style = TaraangDisplay.SpeedSign.copy(fontSize = fontSize, lineHeight = fontSize).tabular,
-            color = Graphite,
+            color = ink,
             maxLines = 1,
             softWrap = false,
         )

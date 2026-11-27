@@ -53,7 +53,33 @@ data class Course(
     val dataNotes: List<String> = emptyList(),
     /** 이 코스를 준 응답의 데이터 출처 표기(4.1 `attributions`, 맨 끝은 OSM). 옛 응답은 빈 목록. */
     val attributions: List<String> = emptyList(),
+    /** 구간별 제한속도(4.1 `speedLimits`, 선택). 진행 거리 오름차순·겹침 없음으로 검증된 것만. 모르는 구간은 빠져 있다. */
+    val speedLimits: List<SpeedLimitSpan> = emptyList(),
 )
+
+/**
+ * 코스 구간 제한속도의 근거(4.1). 쓰임(ARCHITECTURE.md 5장): 내비 제한속도가 있으면 그것이 먼저이고, 없을 때
+ * [OBSERVED]만 과속 판정·기록, [ZONE_ESTIMATED]는 보호구역 안내 문장만(기록 없음), [ESTIMATED]는 화면 표지만. 모르는 값은 [ESTIMATED].
+ */
+enum class SpeedLimitSource { OBSERVED, ESTIMATED, ZONE_ESTIMATED }
+
+/** 코스 출발점부터 [fromM]~[toM](m, 끝 제외) 구간의 제한속도. */
+data class SpeedLimitSpan(val fromM: Double, val toM: Double, val kmh: Int, val source: SpeedLimitSource)
+
+/** 진행 거리 [progressM]이 든 구간. 모르면 null. */
+fun List<SpeedLimitSpan>.at(progressM: Double?): SpeedLimitSpan? =
+    progressM?.let { p -> firstOrNull { p >= it.fromM && p < it.toM } }
+
+/** 주행 화면 제한속도 표지: 판정 엔진이 쓴 값(내비 값 우선, 없으면 코스 구간 값)과 그 값이 어림값인지(옅게 그린다). */
+data class ShownSpeedLimit(val kmh: Int, val estimated: Boolean)
+
+/**
+ * 주행 시작 방식이 정한 길 안내·회전 판정 입력(ARCHITECTURE.md 5장). 설정 "차량 내비에도 코스 보내기"를 코스 시작 때 한 번 읽어 정한다.
+ * - [COURSE_LINE]: 내비에 코스를 보내지 않았다. 차량 내비에 다른 경로가 살아 있어도 그 회전(TBT)·경로 상태는 이 코스가 아니라 쓰지 않는다
+ *   (길 안내·판정은 코스 선, 주행은 코스 끝에서 끝난다). 제한속도는 지금 도로 값이라 쓰고, 주의 지점은 지금 구역 안(남은 거리 0 이하)만 쓴다.
+ * - [NAVI]: 코스를 내비에 넘겼다(시연 재생 로그도 이것). 내비 TBT가 1순위이고 내비 경로 도착·취소로 주행이 끝난다.
+ */
+enum class GuidanceInput { COURSE_LINE, NAVI }
 
 /** 내 길 지점 예고(4단계 기억)를 쓰는 코스. P0은 4단계만이라 1~3단계 연습 코스와 리허설한 시연은 그대로다(ARCHITECTURE.md 5장). */
 fun Course.usesCourseMemory(): Boolean = level == LevelProgress.MAX_LEVEL
@@ -68,9 +94,15 @@ const val KNOWN_SPOT_ON_PATH_M = 40.0
 /** 지금 위치가 코스 출발점에서 이보다 멀면 출발 전에 알린다(주행은 막지 않는다). */
 const val FAR_FROM_START_M = 1_000.0
 
-/** 출발점에서 [FAR_FROM_START_M]보다 멀면 그 거리, 아니면(위치 모름 포함) null. */
-fun Course.farFromStartM(position: LatLng?): Double? =
-    position?.let { Geo.distanceM(origin, it) }?.takeIf { it > FAR_FROM_START_M }
+/**
+ * 코스의 실제 출발점: 코스 선의 첫 점. 선이 없으면 요청 좌표([Course.origin]).
+ * 구성 코스는 요청 좌표에서 최대 1km 떨어진 곳에서 시작하므로 origin으로 재면 틀린다.
+ */
+val Course.startPoint: LatLng get() = path.firstOrNull() ?: origin
+
+/** 출발점에서 [minM]보다 멀면 그 거리, 아니면(위치 모름 포함) null. */
+fun Course.farFromStartM(position: LatLng?, minM: Double = FAR_FROM_START_M): Double? =
+    position?.let { Geo.distanceM(startPoint, it) }?.takeIf { it > minM }
 
 fun List<Course>.demoReplayFirst(demoCourseIds: Set<String>): List<Course> = sortedBy { it.id !in demoCourseIds }
 
@@ -231,12 +263,29 @@ data class FeedbackSettings(
     val enabled: Map<FeedbackType, Boolean> = FeedbackType.entries.associateWith { it.defaultEnabled },
     val voiceEnabled: Boolean = true,
     val courseServerUrl: String = DEFAULT_SERVER_URL,
+    /**
+     * 길 안내 음성: 내비가 준 다음 회전(없으면 코스 회전 지점)을 타랑 목소리로 코칭과 함께 말한다(ARCHITECTURE.md 5장 "길 안내").
+     * 차량 내비 음성을 SDK로 끌 수 없어 켤 때 내비 안내 음량을 꺼 달라고 안내한다. 끄면 예전처럼 코칭만 말한다.
+     * 기본은 켬([GUIDANCE_VOICE_DEFAULT]). 시연 재생 기대 결과도 켠 상태로 만든다.
+     */
+    val guidanceVoice: Boolean = GUIDANCE_VOICE_DEFAULT,
+    /**
+     * "차량 내비에도 코스 보내기". 끄면(기본) "코스 시작"이 내비 경로 요청 없이 바로 주행을 시작하고, 타랑이 코스 선 기준으로
+     * 길 안내와 코칭을 한 목소리로 말한다(겹칠 내비 음성이 없다). 켜면 코스를 차량 내비에 넘기고 내비 TBT를 읽는다(내비 안내 음량은 꺼 달라고 안내).
+     */
+    val sendCourseToNavi: Boolean = SEND_COURSE_TO_NAVI_DEFAULT,
 ) {
     fun isEnabled(type: FeedbackType): Boolean = !type.userToggleable || (enabled[type] ?: type.defaultEnabled)
 
     companion object {
         /** 빌드의 기본 코스 서버 주소. 값은 app/build.gradle.kts 한 곳에서 정한다(BuildConfig). */
         val DEFAULT_SERVER_URL: String get() = BuildConfig.COURSE_SERVER_URL
+
+        /** 길 안내 음성 기본값(켬). 시연 재생 기대 파일(assets/replay의 X.expected.json)이 이 값으로 만들어진다. */
+        const val GUIDANCE_VOICE_DEFAULT = true
+
+        /** 차량 내비에도 코스 보내기 기본값(끔: 타랑만 안내한다). */
+        const val SEND_COURSE_TO_NAVI_DEFAULT = false
     }
 }
 
@@ -254,6 +303,19 @@ enum class FeedbackType(val priority: Int, val label: String, val userToggleable
     KNOWN_SPOT_PREVIEW(5, "내 길 지점 예고", true),
     SKILL_PREVIEW(5, "연습 기술 예고", true),
     HARD_BRAKE_REPEAT(6, "급제동 반복", true),
+
+    /**
+     * 길 안내(설정 "길 안내 음성", [FeedbackSettings.guidanceVoice]). 코칭과 별개 계열이라 주행당 상한·최소 간격·쿨다운에 들지 않는다.
+     * 회전 임박 안내는 새 경고 다음으로 우선하고 말하는 중인 코칭 문장을 끊는다.
+     */
+    TURN_GUIDANCE(2, "길 안내(회전 임박)", false),
+
+    /** 먼 예고·직진·도착·코스 이탈·출발점 안내. 가장 낮은 우선순위로, 말하는 중이면 기다린다. */
+    ROUTE_GUIDANCE(7, "길 안내", false),
+    ;
+
+    /** 길 안내 계열(코칭 발화 제한 밖). */
+    val isGuidance: Boolean get() = this == TURN_GUIDANCE || this == ROUTE_GUIDANCE
 }
 
 data class FeedbackMessage(val type: FeedbackType, val text: String, val timestampMs: Long)

@@ -33,3 +33,9 @@ fun testCourse(maneuvers: List<Maneuver> = emptyList(), lengthM: Double = 5_000.
     warnings = emptyList(),
     source = CourseSource.BUNDLED,
 )
+
+/**
+ * 문장 하나가 스피커를 차지하는 시간 모형(ms): 알림음 자리·사전 무음 0.4초 + 재생. 재생은 Pleos TTS 에뮬레이터 실측
+ * (2026-11-26, 11~43자 문장: 11자 1.55초, 17자 2.2초, 31자 3.83초, 43자 5.5초)에 맞춘 0.19초 + 글자당 0.123초. 실차 미검증.
+ */
+fun modeledSpeechMs(text: String): Long = 400L + 190L + 123L * text.length

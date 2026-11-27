@@ -314,6 +314,96 @@ class SpeechQueueTest {
     }
 
     @Test
+    fun `a near turn guidance cuts a coaching sentence but keeps the waiting ones after it`() {
+        say(FeedbackType.SKILL_PREVIEW, "코칭")
+        say(FeedbackType.HARD_BRAKE_REPEAT, "기다림")
+        scheduler.advance(gap)
+        queue.onStart()
+        say(FeedbackType.TURN_GUIDANCE, "곧 우회전")
+        assertEquals("stop", engine.calls.last())
+        queue.onStop()
+        scheduler.advance(SpeechQueue.FADE_OUT_MS + gap)
+        queue.onDone()
+        scheduler.advance(gap)
+        assertEquals(listOf("코칭", "곧 우회전", "기다림"), engine.spoken)
+    }
+
+    @Test
+    fun `a coaching sentence cut by a near turn guidance is said again first, a turn-bound one is not`() {
+        // 과속·보호구역·급제동 코칭은 회전과 무관해 끊겨도 아직 맞는 말이다: 길 안내 뒤 맨 앞에서 다시 말한다(한 번만).
+        for (type in listOf(FeedbackType.SCHOOL_ZONE_SPEED, FeedbackType.SPEED_LIMIT_SUSTAINED, FeedbackType.HARD_BRAKE_REPEAT, FeedbackType.SCHOOL_ZONE_AHEAD)) {
+            engine.calls.clear()
+            say(type, "코칭")
+            say(FeedbackType.ROUTE_GUIDANCE, "기다림")
+            scheduler.advance(gap)
+            say(FeedbackType.TURN_GUIDANCE, "곧 우회전")
+            queue.onStop()
+            scheduler.advance(SpeechQueue.FADE_OUT_MS + gap)
+            queue.onDone()
+            scheduler.advance(gap)
+            // 다시 말하는 중에 또 임박 안내가 끊으면 더는 되살리지 않는다
+            say(FeedbackType.TURN_GUIDANCE, "곧 좌회전")
+            queue.onStop()
+            scheduler.advance(SpeechQueue.FADE_OUT_MS + gap)
+            queue.onDone()
+            scheduler.advance(gap)
+            queue.onDone()
+            scheduler.advance(gap)
+            assertEquals(type.name, listOf("코칭", "곧 우회전", "코칭", "곧 좌회전", "기다림"), engine.spoken)
+            queue.onDone()
+            scheduler.advance(gap)
+            assertFalse(activity.isSpeaking)
+        }
+        // 깜빡이 안내·예고는 그 회전(지점)에 묶인 말이라 지나간 뒤 다시 하지 않는다
+        for (type in listOf(FeedbackType.TURN_SIGNAL_MISSING, FeedbackType.SKILL_PREVIEW, FeedbackType.KNOWN_SPOT_PREVIEW, FeedbackType.ROUTE_GUIDANCE)) {
+            engine.calls.clear()
+            say(type, "묶인 말")
+            scheduler.advance(gap)
+            say(FeedbackType.TURN_GUIDANCE, "곧 우회전")
+            queue.onStop()
+            scheduler.advance(SpeechQueue.FADE_OUT_MS + gap)
+            queue.onDone()
+            scheduler.advance(gap)
+            assertEquals(type.name, listOf("묶인 말", "곧 우회전"), engine.spoken)
+            assertFalse(activity.isSpeaking)
+        }
+    }
+
+    @Test
+    fun `turn guidance waits behind a warning, and is dropped if it waited too long`() {
+        say(FeedbackType.NEW_WARNING, "경고")
+        scheduler.advance(gap)
+        say(FeedbackType.TURN_GUIDANCE, "곧 우회전")
+        assertFalse(engine.calls.contains("stop"))
+        scheduler.advance(SpeechQueue.GUIDANCE_STALE_MS + 1)
+        queue.onDone()
+        scheduler.advance(gap)
+        assertEquals(listOf("경고"), engine.spoken) // 회전에 너무 가까워진 안내는 하지 않는다
+        assertFalse(activity.isSpeaking)
+    }
+
+    @Test
+    fun `turn guidance that waited exactly the stale limit is still said, one millisecond more is dropped`() {
+        say(FeedbackType.NEW_WARNING, "경고")
+        scheduler.advance(gap)
+        say(FeedbackType.TURN_GUIDANCE, "곧 우회전")
+        scheduler.advance(SpeechQueue.GUIDANCE_STALE_MS)
+        queue.onDone()
+        scheduler.advance(gap)
+        assertEquals(listOf("경고", "곧 우회전"), engine.spoken)
+    }
+
+    @Test
+    fun `a warning still cuts turn guidance, and guidance does not cut guidance`() {
+        say(FeedbackType.TURN_GUIDANCE, "곧 우회전")
+        scheduler.advance(gap)
+        say(FeedbackType.TURN_GUIDANCE, "곧 좌회전")
+        assertFalse(engine.calls.contains("stop"))
+        say(FeedbackType.NEW_WARNING, "경고")
+        assertEquals("stop", engine.calls.last())
+    }
+
+    @Test
     fun `text goes through the spoken transform`() {
         val q = SpeechQueue(engine, scheduler, focus, earcon, activity, Logger.Noop, spoken = SpokenNumbers::normalize)
         activity.begin("x")

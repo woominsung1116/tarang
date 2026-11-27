@@ -1,5 +1,14 @@
 package com.taraang.app.ui.review
 
+import androidx.compose.ui.text.withStyle
+
+import androidx.compose.ui.text.buildAnnotatedString
+
+import androidx.compose.ui.text.SpanStyle
+
+import androidx.compose.ui.text.AnnotatedString
+
+import com.taraang.app.ui.components.fadingVerticalScroll
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -140,45 +149,63 @@ private fun ReviewBody(
     val headline = remember(summary, metrics) { ReviewSummary.headline(summary, metrics) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= UiConfig.WideLayoutMinWidth
+        // 넓고 충분히 높은 화면(차량 화면)은 스크롤 없이 한 화면: 위 결론·지표는 고정, 아래 남는 높이를 궤적 카드(그림이 늘고 줄어
+        // "궤적 재생"이 늘 보임)와 구간 표(이 표만 스크롤)가 나눠 쓴다. 그 밖은 전체가 한 번에 스크롤.
+        val fixed = wide && maxHeight >= FixedLayoutMinHeight
         val gutter = if (wide) ScreenGutter else NarrowGutter
+        val columns = (maxWidth / MetricCellMinWidth).toInt().coerceIn(1, metrics.size.coerceAtLeast(1))
+        val compares = ReviewSummary.compares(headline)
+        val top: @Composable () -> Unit = {
+            SessionHeader(summary)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 견주지 않을 때는 결론 줄에 이번 결과를 쓰고, 견주지 않는 이유는 그 아래 작게 한 번만.
+                Text(
+                    if (compares) headlineText(headline) else thisDriveText(ReviewSummary.thisDrive(summary)),
+                    style = TaraangDisplay.Hero.koreanPhrase,
+                    color = Graphite,
+                )
+                if (!compares) Text(headlineText(headline), style = MaterialTheme.typography.bodyMedium.koreanPhrase, color = Graphite2)
+            }
+            // 칸 수 = 지표 수와 폭 / 220dp 중 작은 것(좁으면 다음 줄로).
+            MetricsRow(metrics, columns = columns, showTrend = compares)
+        }
         Column(Modifier.fillMaxSize()) {
-            Column(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = gutter, end = gutter, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
-            ) {
-                SessionHeader(summary)
-                val compares = ReviewSummary.compares(headline)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // 견주지 않을 때는 결론 줄에 이번 결과를 쓰고, 견주지 않는 이유는 그 아래 작게 한 번만.
-                    Text(
-                        if (compares) headlineText(headline) else thisDriveText(ReviewSummary.thisDrive(summary)),
-                        style = TaraangDisplay.Hero.koreanPhrase,
-                        color = Graphite,
-                    )
-                    if (!compares) Text(headlineText(headline), style = MaterialTheme.typography.bodyMedium.koreanPhrase, color = Graphite2)
+            if (fixed) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = gutter), verticalArrangement = Arrangement.spacedBy(24.dp)) { top() }
+                Row(Modifier.weight(1f).fillMaxWidth().padding(start = gutter, end = gutter, top = 24.dp)) {
+                    RouteCard(summary, state.hardSpots, Modifier.weight(0.27f).fillMaxHeight(), fillHeight = true)
+                    Spacer(Modifier.width(24.dp))
+                    Segments(summary, state, onFeeling, Modifier.weight(0.73f).fillMaxHeight().fadingVerticalScroll())
                 }
-                // 칸 수 = 지표 수와 폭 / 220dp 중 작은 것(좁으면 다음 줄로).
-                val columns = (this@BoxWithConstraints.maxWidth / MetricCellMinWidth).toInt().coerceIn(1, metrics.size.coerceAtLeast(1))
-                MetricsRow(metrics, columns = columns, showTrend = compares)
-                if (wide) {
-                    Row {
-                        RouteCard(summary, state.hardSpots, Modifier.weight(0.27f))
-                        Spacer(Modifier.width(24.dp))
-                        Segments(summary, state, onFeeling, Modifier.weight(0.73f))
+            } else {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .fadingVerticalScroll()
+                        .padding(start = gutter, end = gutter, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
+                    top()
+                    if (wide) {
+                        Row {
+                            RouteCard(summary, state.hardSpots, Modifier.weight(0.27f))
+                            Spacer(Modifier.width(24.dp))
+                            Segments(summary, state, onFeeling, Modifier.weight(0.73f))
+                        }
+                    } else {
+                        RouteCard(summary, state.hardSpots, Modifier.fillMaxWidth())
+                        Segments(summary, state, onFeeling, Modifier.fillMaxWidth())
                     }
-                } else {
-                    RouteCard(summary, state.hardSpots, Modifier.fillMaxWidth())
-                    Segments(summary, state, onFeeling, Modifier.fillMaxWidth())
                 }
             }
             NextCourse(summary, state.progress, onPracticeLevel, Modifier.padding(start = gutter, end = gutter, top = 16.dp, bottom = 24.dp))
         }
     }
 }
+
+/** 스크롤 없는 한 화면 배치를 쓰는 최소 높이(궤적 그림 약 240dp + 재생 버튼 + 범례가 들어가는 높이). */
+private val FixedLayoutMinHeight = 900.dp
 
 /** 코스 이름·날짜·시간·주행 시간과 상태 배지. 결론보다 조용하게. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -333,7 +360,7 @@ private fun trendText(metric: ReviewSummary.Metric): String {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RouteCard(summary: DriveSummary, hardSpots: List<HardSpot>, modifier: Modifier) {
+private fun RouteCard(summary: DriveSummary, hardSpots: List<HardSpot>, modifier: Modifier, fillHeight: Boolean = false) {
     val path = summary.course?.path.orEmpty()
     if (path.size < 2) return
     val hasWarning = summary.events.any { it.type == DriveEventType.NEW_WARNING }
@@ -358,7 +385,8 @@ private fun RouteCard(summary: DriveSummary, hardSpots: List<HardSpot>, modifier
     ) {
         RouteCanvas(
             path,
-            Modifier.fillMaxWidth().height(480.dp),
+            // fillHeight: 남는 높이에 맞춰 그림이 줄고, 아래 재생 버튼·범례는 늘 온전히 보인다.
+            if (fillHeight) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(480.dp),
             pins = pins,
             progress = if (played || playing) progress.value else null,
             contentDescription = description,
@@ -429,13 +457,19 @@ private fun Segments(summary: DriveSummary, state: ReviewUiState, onFeeling: (In
     }
 }
 
-/** 이 폭 이상이면 한 행에 세 열(이름 240 + 선 + 도로·기록 약 280 + 느낌 564)을 둔다. */
-private val SegmentSideBySideMinWidth = 1100.dp
-
 /** 느낌 3칸 폭. 칸당 약 180: 체크 28 + 4 + 30sp 굵은 4글자(약 118) + 좌우 8씩. */
 private val FeelingChoiceWidth = 564.dp
 
-private val SegmentNameWidth = 240.dp
+private val SegmentNameWidth = 300.dp
+
+/** 도로·기록 칸의 최소 폭: 28sp 기록 한 개("방향지시등 미사용 1회", 약 11자 ≈ 280)가 한 줄에 들어가는 폭. */
+private val SegmentDetailMinWidth = 280.dp
+
+/**
+ * 이 폭 이상이면 한 행에 세 열(이름 300 + 선 1 + 여백 24 + 도로·기록 최소 280 + 여백 16 + 느낌 564 = 1185)을 둔다.
+ * 더 좁으면 느낌을 아래 줄로 내려 기록 칸이 좁아지지 않게 한다(이름 칸은 가장 긴 이름 때문에 줄이지 않는다).
+ */
+private val SegmentSideBySideMinWidth = SegmentNameWidth + 1.dp + 24.dp + SegmentDetailMinWidth + 16.dp + FeelingChoiceWidth
 
 @Composable
 private fun SegmentRow(
@@ -450,22 +484,32 @@ private fun SegmentRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${label.number}", style = TaraangDisplay.RowTitle.tabular, color = Graphite)
                 Spacer(Modifier.width(16.dp))
-                Text(label.action, style = TaraangDisplay.RowTitle.koreanPhrase, color = Graphite)
+                // 가장 긴 이름("어린이보호구역")도 한 줄에 들어가게 폭을 잡았다. 그래도 넘치면 줄을 바꾸지 않고 줄인다.
+                Text(label.action, style = TaraangDisplay.RowTitle.koreanPhrase, color = Graphite, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
             if (label.tag != null) Text(label.tag, style = MaterialTheme.typography.bodySmall, color = Graphite2)
         }
     }
     val detail: @Composable (Modifier) -> Unit = { m ->
-        val toReview = events.any { ReviewSummary.isToReview(it.first) }
-        val parts = events.map { (type, n) -> stringResource(R.string.review_segment_event_count, type.label, n) }
+        val parts = events.map { (type, n) -> ReviewSummary.isToReview(type) to stringResource(R.string.review_segment_event_count, type.label, n) }
         Column(m) {
             Text(label.street, style = TaraangDisplay.RowSub.koreanPhrase, color = Graphite, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // 다시 볼 기록만 주황 굵게, 잘한 기록(회전 전 방향지시등 등)은 보통 색. 기록 줄은 2줄까지.
             Text(
-                if (events.isEmpty()) stringResource(R.string.review_segment_none)
-                else parts.joinToString(" · "),
+                if (events.isEmpty()) {
+                    AnnotatedString(stringResource(R.string.review_segment_none))
+                } else {
+                    buildAnnotatedString {
+                        parts.forEachIndexed { k, (toReview, text) ->
+                            if (k > 0) append(" · ")
+                            withStyle(if (toReview) SpanStyle(color = OrangeText, fontWeight = FontWeight.SemiBold) else SpanStyle(color = Graphite2)) { append(text) }
+                        }
+                    }
+                },
                 style = TaraangDisplay.RowSub.tabular.koreanPhrase,
-                fontWeight = if (toReview) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (toReview) OrangeText else Graphite2,
+                color = Graphite2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

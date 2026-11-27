@@ -52,7 +52,7 @@ class FeedbackContractTest {
             t += 250
             traveled += kmh / 3.6 * 0.25
             val (v, n) = frame(traveled)
-            val r = engine.tick(v, n.copy(timestampMs = t, position = START.north(traveled)), availability, t)
+            val r = engine.tick(v, n.copy(timestampMs = t, position = START.north(traveled), nextTurnAtMs = if (n.nextTurn != null) t else 0), availability, t)
             r.message?.let(messages::add)
             events += r.events
         }

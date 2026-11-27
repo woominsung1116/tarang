@@ -174,6 +174,15 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun `level 1 rows never say they practise the goal route, levels 2 and 3 still do`() {
+        // 1단계(출발·정지)는 목표 경로 기술을 연습하는 단계가 아니라 이 줄이 단계 이름과 어긋난다.
+        val vm = HomeViewModel(TestContainer(courseRepository = courses), 0)
+        assertTrue(vm.state.value.goalSkillsIn(PreviewData.course.copy(level = 1)).isEmpty())
+        assertEquals(listOf(Skill.LEFT_TURN_SIGNALIZED), vm.state.value.goalSkillsIn(PreviewData.course.copy(level = 2)))
+        assertEquals(listOf(Skill.LEFT_TURN_SIGNALIZED), vm.state.value.goalSkillsIn(PreviewData.course.copy(level = 3)))
+    }
+
+    @Test
     fun `level 4 never asks for recommendations and shows the goal stage`() {
         val goals = EmptyGoalRepository()
         val vm = HomeViewModel(TestContainer(courseRepository = courses, goalRepository = goals), requestedLevel = 4)
@@ -440,5 +449,33 @@ class HomeViewModelTest {
         val none = HomeViewModel(TestContainer(courseRepository = courses, goalRepository = EmptyGoalRepository()), 0)
         assertTrue(none.state.value.goalLoaded)
         assertNull(none.state.value.goal)
+    }
+
+    @Test
+    fun `the presentation demo row opens the course that carries the highlight log, remembered as a demo course`() {
+        val id = PreviewData.course.id
+        courses.demoResult = AppResult.Ok(listOf(PreviewData.course.copy(source = CourseSource.DEMO_FAR)))
+        val controller = ScriptedDriveController(
+            assets = { listOf("demo_l1_signal_miss.json", com.taraang.app.ui.UiConfig.PT_HIGHLIGHT_REPLAY) },
+            demoIds = { setOf(id) },
+        )
+        val vm = HomeViewModel(TestContainer(courseRepository = courses, driveController = controller), 0)
+        assertEquals(id, vm.state.value.ptDemoCourseId)
+        assertTrue(courses.demoCalls.isEmpty())
+        // 누르는 순간 그 단계 시연 코스를 다시 기억시킨 뒤(상세가 시연 모드로 열리게) 연다
+        val opened = mutableListOf<String>()
+        vm.openPtDemo { opened += it }
+        assertEquals(listOf(PreviewData.course.level), courses.demoCalls)
+        assertEquals(listOf(id), opened)
+    }
+
+    @Test
+    fun `without the highlight log the presentation demo row is hidden`() {
+        val controller = ScriptedDriveController(assets = { listOf("demo_l1_signal_miss.json") }, demoIds = { setOf(PreviewData.course.id) })
+        val vm = HomeViewModel(TestContainer(courseRepository = courses, driveController = controller), 0)
+        assertNull(vm.state.value.ptDemoCourseId)
+        vm.openPtDemo { throw AssertionError("열면 안 됨") }
+        val failing = ScriptedDriveController(demoIds = { throw IllegalStateException("assets") })
+        assertNull(HomeViewModel(TestContainer(courseRepository = courses, driveController = failing), 0).state.value.ptDemoCourseId)
     }
 }

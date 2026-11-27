@@ -53,11 +53,21 @@ class SpeechQueue(
     private val spoken: (String) -> String = { it },
 ) : SpeechEngine.Events {
 
-    private class Item(val id: String, val type: FeedbackType, val text: String?) {
+    private class Item(val id: String, val type: FeedbackType, val text: String?, val submittedAt: Long) {
         val warning get() = type.priority == 1
+
+        /** 끊을 수 있는 순위: 새 경고 2, 회전 임박 길 안내 1, 나머지 0. 높은 순위만 낮은 순위를 끊는다. */
+        val rank get() = when {
+            warning -> 2
+            type == FeedbackType.TURN_GUIDANCE -> 1
+            else -> 0
+        }
         var speaking = false
         var sentAt = 0L
         var heard = false
+
+        /** 회전 임박 길 안내에 끊겨 대기열 맨 앞에 다시 넣었다(한 번만). */
+        var resaid = false
     }
 
     private var current: Item? = null
@@ -84,16 +94,31 @@ class SpeechQueue(
     /** [requestId]는 호출자가 이미 [SpeechActivity.begin]한 id다. 끝나면 여기서 end한다. */
     fun submit(message: FeedbackMessage, voiceEnabled: Boolean, requestId: String) {
         val text = if (voiceEnabled) spoken(message.text).trim().takeIf { it.isNotEmpty() } else null
-        val item = Item(requestId, message.type, text)
+        val item = Item(requestId, message.type, text, scheduler.nowMs())
         if (warming) endWarming(ok = true, stopEngine = true)
         val now = current
         when {
             now == null -> start(item, leadMs = 0)
-            item.warning && now.warning -> {
-                val at = pending.indexOfFirst { !it.warning }.let { if (it < 0) pending.size else it }
+            item.rank <= now.rank -> {
+                // 같거나 높은 순위가 말하는 중이면 끊지 않고, 기다리는 것 중 낮은 순위보다 앞에 선다.
+                val at = pending.indexOfFirst { it.rank < item.rank }.let { if (it < 0) pending.size else it }
                 pending.add(at, item)
             }
-            item.warning -> {
+            item.rank == 1 -> {
+                // 회전 임박 길 안내는 말하는 중인 코칭 문장을 끊는다(기다리던 문장은 그대로 뒤에 둔다).
+                val wasSpeaking = now.speaking
+                interrupt(now, "길 안내가 끊음")
+                // 회전과 무관한 코칭(과속·보호구역·급제동)은 끊겨도 아직 맞는 말이라 길 안내 뒤 맨 앞에서 한 번 더 말한다.
+                // 깜빡이 안내·예고·다른 길 안내는 그 회전(지점)에 묶여 있어 지난 뒤에 다시 하지 않는다.
+                if (now.type in RESAY_AFTER_GUIDANCE && !now.resaid) {
+                    now.resaid = true
+                    now.speaking = false
+                    now.heard = false
+                    pending.addFirst(now)
+                }
+                start(item, leadMs = if (wasSpeaking) FADE_OUT_MS else 0)
+            }
+            else -> {
                 val dropped = pending.filter { !it.warning }
                 dropped.forEach { activity.end(it.id) }
                 pending.removeAll { !it.warning }
@@ -102,7 +127,6 @@ class SpeechQueue(
                 interrupt(now, "경고가 끊음")
                 start(item, leadMs = if (wasSpeaking) FADE_OUT_MS else 0)
             }
-            else -> pending.addLast(item)
         }
     }
 
@@ -170,6 +194,14 @@ class SpeechQueue(
     }
 
     private fun start(item: Item, leadMs: Long) {
+        if (item.type == FeedbackType.TURN_GUIDANCE && scheduler.nowMs() - item.submittedAt > GUIDANCE_STALE_MS) {
+            // 앞 문장(경고 등)을 기다리는 사이 회전에 너무 가까워졌다. 늦은 길 안내는 하지 않는다.
+            logger.d(TAG, "늦은 길 안내 버림")
+            activity.end(item.id)
+            val next = pending.removeFirstOrNull()
+            if (next != null) start(next, leadMs = 0) else abandonFocus()
+            return
+        }
         current = item
         logger.d(TAG, "차례 ${item.type}${if (item.text == null) " 알림음만" else ""}")
         // 장부의 10초 상한을 이 항목이 차례를 받은 때부터 다시 잰다(기다린 시간 때문에 말하는 중에 풀리지 않게).
@@ -295,6 +327,17 @@ class SpeechQueue(
 
         /** 엔진이 stop() 뒤 소리를 줄이는 시간(실측 약 200ms). 경고가 끊을 때 이만큼 기다린 뒤 알림음을 낸다. */
         const val FADE_OUT_MS = 200L
+
+        /** 회전 임박 길 안내가 기다릴 수 있는 시간. 50km/h로 약 55m: 임박 안내 거리([80, 180]m) 안에서 회전 전에 말이 끝나게. */
+        const val GUIDANCE_STALE_MS = 4_000L
+
+        /** 회전 임박 길 안내에 끊기면 그 뒤 다시 말하는 코칭. 회전·지점에 묶이지 않아 몇 초 뒤에도 맞는 말이다. */
+        val RESAY_AFTER_GUIDANCE = setOf(
+            FeedbackType.SCHOOL_ZONE_AHEAD,
+            FeedbackType.SCHOOL_ZONE_SPEED,
+            FeedbackType.SPEED_LIMIT_SUSTAINED,
+            FeedbackType.HARD_BRAKE_REPEAT,
+        )
 
         const val WARM_UP_TEXT = "네."
         /** 실측 첫 기동(모델 읽기)이 약 3.5초라 넉넉히. 넘으면 데우기 실패로 보고 다음에 다시 데운다. */

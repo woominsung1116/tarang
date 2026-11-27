@@ -51,11 +51,94 @@ object FeedbackMessages {
         KnownSpotKind.PAST_TENSE -> "곧 지난번 긴장됐던 ${spokenOrPlace(maneuver)}이에요. 천천히요."
     }
 
+    /** [knownSpot] 문장이 그 회전 지점의 이름(우회전 구간 등)을 말하는가. 표시해 둔 지점·급하게 멈춘 곳은 말하지 않는다. */
+    fun knownSpotNamesTurn(kind: KnownSpotKind, maneuver: Maneuver?): Boolean =
+        maneuver != null && kind != KnownSpotKind.USER_MARKED && kind != KnownSpotKind.PAST_HARD_BRAKE
+
+    // ---- 길 안내(ARCHITECTURE.md 5장 "길 안내"). 숫자는 100m 단위로 반올림하고 단위는 한글("미터")로 쓴다(음성 엔진이 "m"을 영어로 읽지 않게).
+
+    /** 먼 예고. [distanceM]은 반올림 전 거리. */
+    fun guidanceFar(kind: GuidanceTurn, distanceM: Double): String = "${roundedMeters(distanceM)}미터 앞에서 ${kind.nounIs}."
+
+    /**
+     * 회전 임박 안내. [lead]는 이 회전에 대해 따로 하려던 예고(연습 기술·내 길 지점, 없으면 null)로, 합쳐 한 문장으로 한다
+     * (같은 회전에 예고와 임박 안내가 따로 나오지 않게). 예고가 이 회전 이름을 말하지 않으면([leadNamesTurn] false: 표시해 둔 지점,
+     * 급하게 멈춘 곳) "곧 {회전}이에요."를 앞에 두고 예고는 "곧"을 떼어 뒤에 잇는다: 임박 안내는 항상 회전 방향을 말한다.
+     * 사용자 지점 이름에 다른 회전 이름이 들어 있을 수 있어 글자로 판단하지 않는다. [then]은 바로 이어지는 다음 회전.
+     * [signal]이면(맞는 깜빡이가 아직 안 켜짐) "깜빡이를 켜 주세요."를 덧붙인다. 그래도 안 켠 채 50m 안에 들면
+     * 깜빡이 안내([TURN_SIGNAL])가 한 번 더 따로 말한다.
+     */
+    fun guidanceNear(kind: GuidanceTurn, then: GuidanceTurn?, lead: String?, signal: Boolean, thenLead: String? = null, leadNamesTurn: Boolean = false): String {
+        val plain = if (then != null) "곧 ${kind.verb} 뒤 바로 ${then.nounIs}." else "곧 ${kind.nounIs}."
+        // 길면 줄인다: 이어지는 회전의 예고 → 예고의 뒷문장 → 예고 순으로 뺀다(GUIDANCE_NEAR_MAX_CHARS).
+        val options = sequenceOf(
+            compose(plain, then, lead, thenLead, leadNamesTurn),
+            compose(plain, then, lead, null, leadNamesTurn),
+            compose(plain, then, lead?.firstSentence(), null, leadNamesTurn),
+            plain,
+        ).distinct().map { first -> if (signal && !first.contains("깜빡이")) "$first $TURN_SIGNAL" else first }
+        return options.firstOrNull { it.length <= GUIDANCE_NEAR_MAX_CHARS } ?: options.last()
+    }
+
+    /**
+     * 임박 문장 최대 글자 수. 임박 안내는 깜빡이 재안내 시점(50m) 약 6.5초 전에 나가고, 재안내는 회전 20m 전까지만 나갈 수 있다.
+     * 50자는 Pleos TTS 에뮬레이터 실측(11~43자 문장: 약 0.19초 + 글자당 0.123초)으로 약 6.3초라 50km/h에서도 재안내가 회전 전에 나온다
+     * (`GuidanceTest`의 발화 길이 모형 시험). 실차 TTS 속도는 미검증.
+     */
+    const val GUIDANCE_NEAR_MAX_CHARS = 50
+
+    private fun compose(plain: String, then: GuidanceTurn?, lead: String?, thenLead: String?, leadNamesTurn: Boolean): String = when {
+        // 이어지는 회전: 두 회전을 한 문장으로, 각 회전의 예고는 "곧"을 떼고 뒤에 잇는다.
+        then != null -> listOfNotNull(plain, lead?.withoutSoon(), thenLead?.withoutSoon()).joinToString(" ")
+        lead != null && leadNamesTurn -> lead
+        lead != null -> "$plain ${lead.withoutSoon()}"
+        else -> plain
+    }
+
+    /** 첫 문장만("…요." 까지). */
+    private fun String.firstSentence(): String = indexOf(". ").let { if (it < 0) this else substring(0, it + 1) }
+
+    private fun String.withoutSoon(): String = removePrefix("곧 ")
+
+    const val GUIDANCE_STRAIGHT = "한동안 직진이에요. 차로를 지키며 편하게 가세요."
+    const val GUIDANCE_ARRIVE = "곧 코스 끝이에요. 안전한 곳에 세워 주세요."
+    const val GUIDANCE_OFF_COURSE = "코스에서 벗어났어요. 화면의 코스 선으로 돌아와 주세요."
+    const val GUIDANCE_BACK_ON_COURSE = "코스로 돌아왔어요."
+
+    /** 아직 코스에 오르기 전 출발점 안내. */
+    fun guidanceToStart(distanceM: Double): String =
+        if (distanceM >= 1_000) {
+            "출발점이 1킬로미터 넘게 떨어져 있어요. 지도에 표시된 출발점으로 가 주세요."
+        } else {
+            "출발점까지 약 ${roundedMeters(distanceM)}미터예요. 지도에 표시된 출발점으로 가 주세요."
+        }
+
+    /** 100m 단위 반올림, 최소 100. */
+    internal fun roundedMeters(distanceM: Double): Int = maxOf(100, ((distanceM + 50) / 100).toInt() * 100)
+
     /** 사용자 입력이라 음성으로 읽기 전에 한 번 더 정리한다: 제어문자 제거, 앞뒤 공백 제거, [KNOWN_SPOT_LABEL_MAX]자로 자름. 비면 null. */
     internal fun cleanLabel(label: String?): String? =
         label?.filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }?.trim()?.take(KNOWN_SPOT_LABEL_MAX)?.trim()?.ifEmpty { null }
 
     private fun spokenOrPlace(maneuver: Maneuver?): String = maneuver?.let { "${spoken(it.skill)} 구간" } ?: "곳"
+
+    /** 길 안내의 회전 종류와 그 말(명사 "우회전", 이어 말하기 "우회전한"). */
+    enum class GuidanceTurn(val noun: String, val verb: String) {
+        RIGHT("우회전", "우회전한"),
+        LEFT("좌회전", "좌회전한"),
+        UTURN("유턴", "유턴한"),
+        ROUNDABOUT("회전교차로", "회전교차로를 지난"),
+        ;
+
+        /** "우회전이에요", "회전교차로예요": 끝 글자 받침에 맞춘 서술격 조사. */
+        val nounIs: String get() = noun + copula(noun)
+    }
+
+    /** 받침이 있으면 "이에요", 없으면 "예요". 한글 음절이 아니면 "이에요". */
+    internal fun copula(word: String): String {
+        val last = word.lastOrNull() ?: return "이에요"
+        return if (last in '가'..'힣' && (last - '가') % 28 == 0) "예요" else "이에요"
+    }
 
     /** 화면 라벨과 달리 귀로 듣기 좋은 말. */
     private fun spoken(skill: Skill): String = when (skill) {

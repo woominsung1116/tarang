@@ -1,11 +1,37 @@
 {
  "schemaVersion": 1,
  "replay": "demo_l2_warning_brake.json",
- "courseId": "L2-35.2310-129.0840-s78-1e51d757",
+ "courseId": "L2-35.2310-129.0840-s1006-b5ea8d8a",
  "spoken": [
-  "SKILL_PREVIEW",
+  "ROUTE_GUIDANCE",
+  "TURN_GUIDANCE",
+  "ROUTE_GUIDANCE",
+  "TURN_GUIDANCE",
+  "ROUTE_GUIDANCE",
+  "TURN_GUIDANCE",
   "NEW_WARNING",
-  "HARD_BRAKE_REPEAT"
+  "HARD_BRAKE_REPEAT",
+  "ROUTE_GUIDANCE"
+ ],
+ "spokenAt": [
+  19000,
+  32000,
+  71500,
+  85000,
+  106500,
+  114000,
+  143000,
+  206000,
+  224500
+ ],
+ "guidance": [
+  "far",
+  "near",
+  "far",
+  "near",
+  "far",
+  "near",
+  "arrive"
  ],
  "events": {
   "TURN_SIGNAL_OK": 5,

@@ -156,7 +156,7 @@ class FeedbackArbiterTest {
 
     @Test
     fun `cap per drive stops non urgent messages`() {
-        val types = FeedbackType.entries.filter { it.priority > 1 }
+        val types = FeedbackType.entries.filter { it.priority > 1 && !it.isGuidance } // 길 안내는 상한에 들지 않는다(별개 계열)
         var t = 0L
         repeat(config.maxMessagesPerDrive) { i ->
             assertEquals(types[i % types.size], arbiter.select(listOf(c(types[i % types.size])), t, false)?.type)

@@ -18,6 +18,7 @@ import com.taraang.app.domain.model.SegmentFeeling
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.model.Skill
 import com.taraang.app.domain.signal.NaviSnapshot
+import com.taraang.app.domain.signal.NextTurn
 import com.taraang.app.domain.signal.SignalAvailability
 import com.taraang.app.domain.signal.VehicleSnapshot
 import com.taraang.app.domain.signal.WarningType
@@ -109,6 +110,10 @@ data class LiveDriveState(
     val naviUnconfirmed: Boolean = false,
     /** 코스 선을 따라 진행한 거리(주행 지도의 지나온 구간 표시용). 코스 선이 없으면 null. 판정에는 쓰지 않는다. */
     val progressAlongM: Double? = null,
+    /** 회전 입력이 코스 선일 때의 다음 회전(화면 화살표·거리). null이면 화면은 내비 [NaviSnapshot.nextTurn]을 쓴다(코스 선 시작이면 주행 루프가 그 값을 비운다). */
+    val guidanceTurn: NextTurn? = null,
+    /** 화면 제한속도 표지. 판정 엔진이 쓴 값([com.taraang.app.feedback.TickResult.shownSpeedLimit])을 그대로 받는다. */
+    val speedLimit: com.taraang.app.domain.model.ShownSpeedLimit? = null,
 )
 
 /** 실차 시작 때 내비 단계에서 알게 된 것. 주행 화면 안내에 쓴다. */
@@ -116,6 +121,13 @@ data class LiveStart(
     val naviUnconfirmed: Boolean = false,
     /** 경로 요청 직전 내비가 준 현재 위치. 첫 위치 신호가 오기 전 출발점 거리 안내에 쓴다. */
     val positionHint: LatLng? = null,
+    /** 길 안내·판정 입력. 기본은 내비에 보내지 않은 시작(코스 선). 코스 상세가 설정을 한 번 읽어 정한다. */
+    val guidanceInput: com.taraang.app.domain.model.GuidanceInput = com.taraang.app.domain.model.GuidanceInput.COURSE_LINE,
+    /**
+     * 내비가 경로 요청에 시작(onRouteStarted/onRoutingCompleted)으로 답했다. 그 콜백은 런처 리스너가 받고 신호 소스는 받지 못하므로,
+     * 주행 루프가 경로 상태를 모르는(UNKNOWN) 동안 ACTIVE로 본다(취소·도착 콜백은 신호 소스가 받는다).
+     */
+    val naviStarted: Boolean = false,
 )
 
 /**

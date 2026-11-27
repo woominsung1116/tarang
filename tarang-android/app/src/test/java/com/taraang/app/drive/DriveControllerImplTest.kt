@@ -162,7 +162,8 @@ class DriveControllerImplTest {
     private val speaker = RecordingSpeaker()
 
     private fun TestScope.controller(
-        settings: FeedbackSettings = FeedbackSettings(),
+        // 주행 오케스트레이션만 본다: 길 안내 문장은 GuidanceTest·DemoReplayAssetsTest가 본다.
+        settings: FeedbackSettings = FeedbackSettings(guidanceVoice = false),
         factory: ((SignalMode, String?) -> SignalSource)? = null,
         scope: CoroutineScope = backgroundScope,
         settingsRepository: SettingsRepository = FakeSettings(settings),

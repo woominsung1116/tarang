@@ -131,4 +131,27 @@ class TurnSignalJudgeTest {
         tracker.update(NextTurn(TurnKind.LEFT, 370.0), START.north(80.0), 1_500)
         assertFalse(tracker.nearTurn)
     }
+
+    @Test
+    fun `a same kind turn whose distance grows by exactly the jump limit is the same turn, a little more is a new one`() {
+        val jump = FeedbackConfig().newTurnDistanceJumpM
+        val a = tracker.update(NextTurn(TurnKind.RIGHT, 300.0), START, 0)!!
+        assertEquals(a.id, tracker.update(NextTurn(TurnKind.RIGHT, 300.0 + jump), START, 500)!!.id)
+        assertNotEquals(a.id, tracker.update(NextTurn(TurnKind.RIGHT, 300.0 + jump + jump + 0.01), START, 1_000)!!.id)
+    }
+
+    @Test
+    fun `a turn missing for up to the gap hold comes back as the same turn, not after it and not after passing it`() {
+        val hold = FeedbackConfig().turnGapHoldMs
+        val a = tracker.update(NextTurn(TurnKind.RIGHT, 200.0), START, 0)!!
+        assertNull(tracker.update(null, START, 250))
+        assertEquals(a.id, tracker.update(NextTurn(TurnKind.RIGHT, 195.0), START, 250 + hold)!!.id)
+        assertNull(tracker.update(null, START, 3_000))
+        assertNotEquals(a.id, tracker.update(NextTurn(TurnKind.RIGHT, 190.0), START, 3_000 + hold + 1)!!.id)
+        // 판정 거리 안에서 사라진 회전은 지난 것이다: 곧바로 온 같은 종류 회전은 새 회전
+        val near = TurnTracker()
+        val b = near.update(NextTurn(TurnKind.RIGHT, 30.0), START, 0)!!
+        assertNull(near.update(null, START, 250))
+        assertNotEquals(b.id, near.update(NextTurn(TurnKind.RIGHT, 40.0), START, 500)!!.id)
+    }
 }

@@ -1,5 +1,6 @@
 package com.taraang.app.ui.goal
 
+import com.taraang.app.ui.components.fadeBottomEdge
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -61,7 +62,6 @@ import com.taraang.app.ui.Format
 import com.taraang.app.ui.UiConfig
 import com.taraang.app.ui.components.ButtonSize
 import com.taraang.app.ui.components.ConfirmDialog
-import com.taraang.app.ui.components.CourseCredit
 import com.taraang.app.ui.components.CourseMap
 import com.taraang.app.ui.components.Hairline
 import com.taraang.app.ui.components.LargeIconButton
@@ -280,7 +280,7 @@ private fun GoalFormBody(state: GoalEditUiState, actions: GoalEditActions, wide:
     LaunchedEffect(state.errors.keys) { if (state.errors.isNotEmpty()) scroll.animateScrollTo(0) }
     Column(Modifier.fillMaxSize()) {
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(start = gutter, end = gutter, top = 8.dp, bottom = 24.dp),
+            Modifier.weight(1f).fillMaxWidth().fadeBottomEdge(scroll).verticalScroll(scroll).padding(start = gutter, end = gutter, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(32.dp),
         ) {
             Text(stringResource(R.string.goal_intro), style = TaraangDisplay.RowName.koreanPhrase, color = Graphite)
@@ -350,9 +350,7 @@ private fun GoalCourse(course: Course, spots: List<HardSpotForm>, state: GoalEdi
             stringResource(R.string.course_map_a11y, course.title, course.maneuvers.size),
             Modifier.fillMaxWidth().height(360.dp),
             onTap = if (state.canAddSpot) actions.onTapMap else null,
-            showAttribution = false,
         )
-        CourseCredit(course)
         MapLegend(Graphite, stringResource(R.string.map_legend_my_spot))
         Text(stringResource(R.string.goal_spot_how), style = MaterialTheme.typography.bodyMedium.koreanPhrase, color = Graphite2)
         if (state.spotTooFar) {

@@ -1,6 +1,5 @@
 package com.taraang.app.audio
 
-import android.speech.tts.TextToSpeech
 import com.taraang.app.domain.model.FeedbackType
 import com.taraang.app.feedback.FeedbackArbiter
 import com.taraang.app.feedback.FeedbackCandidate
@@ -10,16 +9,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 새 경고는 이전 문장을 끊되, 말하는 중인 다른 경고는 끊지 않는다(코드 리뷰 M3). */
+/** 말하는 중 표시와 중재기의 맞물림. 끊기·순서 규칙은 두 음성 경로가 같이 쓰는 [SpeechQueue](SpeechQueueTest)가 맡는다. */
 class VoiceQueueTest {
-    @Test
-    fun `warning flushes ordinary speech but queues behind another warning`() {
-        assertEquals(TextToSpeech.QUEUE_FLUSH, VoiceFeedbackPlayer.queueModeFor(warning = true, warningSpeaking = false))
-        assertEquals(TextToSpeech.QUEUE_ADD, VoiceFeedbackPlayer.queueModeFor(warning = true, warningSpeaking = true))
-        assertEquals(TextToSpeech.QUEUE_ADD, VoiceFeedbackPlayer.queueModeFor(warning = false, warningSpeaking = false))
-        assertEquals(TextToSpeech.QUEUE_ADD, VoiceFeedbackPlayer.queueModeFor(warning = false, warningSpeaking = true))
-    }
-
     @Test
     fun `a nag right after a priority 2 sentence waits for the speaker instead of queueing behind it`() {
         // 리뷰 M(3차): 우선순위 2 문장 다음 틱에 깜빡이 안내가 골라지면 알림음이 앞 문장 위에 겹치고 문장은 약 3초 뒤 회전 직전에 들렸다.

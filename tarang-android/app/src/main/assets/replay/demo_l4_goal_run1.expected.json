@@ -3,10 +3,39 @@
  "replay": "demo_l4_goal_run1.json",
  "courseId": "L4-G-35.231-129.084-35.221-129.087-2a8636f9",
  "spoken": [
-  "KNOWN_SPOT_PREVIEW",
-  "SKILL_PREVIEW",
+  "TURN_GUIDANCE",
+  "TURN_GUIDANCE",
+  "TURN_GUIDANCE",
+  "ROUTE_GUIDANCE",
+  "TURN_GUIDANCE",
   "TURN_SIGNAL_MISSING",
-  "KNOWN_SPOT_PREVIEW"
+  "ROUTE_GUIDANCE",
+  "TURN_GUIDANCE",
+  "ROUTE_GUIDANCE",
+  "TURN_GUIDANCE"
+ ],
+ "spokenAt": [
+  11000,
+  30000,
+  51500,
+  77000,
+  89000,
+  96500,
+  122500,
+  130000,
+  153000,
+  162000
+ ],
+ "guidance": [
+  "near",
+  "near",
+  "near",
+  "far",
+  "near",
+  "far",
+  "near",
+  "far",
+  "near"
  ],
  "events": {
   "TURN_SIGNAL_OK": 5,

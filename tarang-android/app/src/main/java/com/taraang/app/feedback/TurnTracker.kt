@@ -19,6 +19,10 @@ class TurnTracker(private val config: FeedbackConfig = FeedbackConfig()) {
 
     private var current: TrackedTurn? = null
     private var nextId = 0
+
+    /** 지나지 않은 채 잠깐 사라진 회전과 그 시각([FeedbackConfig.turnGapHoldMs] 안에 다시 오면 잇는다). */
+    private var gone: TrackedTurn? = null
+    private var goneAtMs = 0L
     private var passedAt: LatLng? = null
     private var passedAtMs: Long? = null
 
@@ -32,11 +36,17 @@ class TurnTracker(private val config: FeedbackConfig = FeedbackConfig()) {
 
     fun update(nextTurn: NextTurn?, position: LatLng?, nowMs: Long): TrackedTurn? {
         val prev = current
+        val base = prev ?: gone?.takeIf { nowMs - goneAtMs <= config.turnGapHoldMs }
         val next = when {
             nextTurn == null -> null
-            prev == null || prev.kind != nextTurn.kind || nextTurn.distanceM > prev.distanceM + config.newTurnDistanceJumpM ->
+            base == null || base.kind != nextTurn.kind || nextTurn.distanceM > base.distanceM + config.newTurnDistanceJumpM ->
                 TrackedTurn(nextId++, nextTurn.kind, nextTurn.distanceM, nextTurn.distanceM)
-            else -> prev.copy(distanceM = nextTurn.distanceM, maxSeenM = maxOf(prev.maxSeenM, nextTurn.distanceM))
+            else -> base.copy(distanceM = nextTurn.distanceM, maxSeenM = maxOf(base.maxSeenM, nextTurn.distanceM))
+        }
+        if (next != null) gone = null
+        if (next == null && prev != null && prev.distanceM > config.turnSignalJudgeDistanceM) {
+            gone = prev
+            goneAtMs = nowMs
         }
         // 가까이 있던 회전이 사라지거나 바뀌었으면 방금 그 회전을 지난 것이다.
         if (prev != null && prev.kind.isManeuver && prev.id != next?.id && prev.distanceM <= config.turnSignalJudgeDistanceM) {
@@ -51,6 +61,7 @@ class TurnTracker(private val config: FeedbackConfig = FeedbackConfig()) {
 
     fun reset() {
         current = null
+        gone = null
         passedAt = null
         passedAtMs = null
         nearTurn = false

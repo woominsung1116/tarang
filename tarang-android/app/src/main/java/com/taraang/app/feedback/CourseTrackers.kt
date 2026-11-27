@@ -121,7 +121,7 @@ class ManeuverTracker(
 ) {
 
     private val ordered = maneuvers.sortedBy { it.index }
-    private val alongTrusted = BooleanArray(ordered.size) { i -> path != null && path.isUsable && isOnPathAt(path, ordered[i]) }
+    private val alongTrusted = BooleanArray(ordered.size) { i -> path != null && path.isUsable && isOnPathAt(path, ordered[i], config) }
     private var cursor = 0
 
     /**
@@ -150,22 +150,29 @@ class ManeuverTracker(
         return ManeuverProgress(next, distanceM)
     }
 
-    /** 지점 위치가 코스 선 위 distanceFromStartM 근처([FeedbackConfig.maneuverMatchM] 안)에 실제로 있는가. */
-    private fun isOnPathAt(path: CoursePath, m: Maneuver): Boolean {
-        val window = config.maneuverMatchM
-        val proj = path.project(m.position, m.distanceFromStartM - window, m.distanceFromStartM + window) ?: return false
-        return proj.offsetM <= config.maneuverReachedM && abs(proj.alongM - m.distanceFromStartM) <= window
+
+    companion object {
+        /** 지점 위치가 코스 선 위 distanceFromStartM 근처([FeedbackConfig.maneuverMatchM] 안)에 실제로 있는가. */
+        fun isOnPathAt(path: CoursePath, m: Maneuver, config: FeedbackConfig): Boolean {
+            val window = config.maneuverMatchM
+            val proj = path.project(m.position, m.distanceFromStartM - window, m.distanceFromStartM + window) ?: return false
+            return proj.offsetM <= config.maneuverReachedM && abs(proj.alongM - m.distanceFromStartM) <= window
+        }
     }
 
-    /** 이벤트를 붙일 코스 지점: 현재 위치에서 가장 가까운 지점이 일정 거리 안일 때만. */
-    fun nearestIndex(position: LatLng?): Int? {
+    /** 이벤트를 붙일 코스 지점: 현재 위치에서 가장 가까운 지점([accept]인 것만)이 [maxM] 안일 때만. */
+    fun nearestIndex(position: LatLng?, maxM: Double = config.maneuverMatchM, accept: (Maneuver) -> Boolean = { true }): Int? {
         if (position == null) return null
-        val nearest = ordered.minByOrNull { Geo.distanceM(position, it.position) } ?: return null
-        return nearest.index.takeIf { Geo.distanceM(position, nearest.position) <= config.maneuverMatchM }
+        val nearest = ordered.filter(accept).minByOrNull { Geo.distanceM(position, it.position) } ?: return null
+        return nearest.index.takeIf { Geo.distanceM(position, nearest.position) <= maxM }
     }
 }
 
-data class SchoolZoneState(val aheadM: Int?, val inside: Boolean, val cautionPresent: Boolean)
+/**
+ * [estimatedLimitKmh]: 내비 주의 지점이 아니라 코스의 보호구역 어림 구간(`zone_estimated`) 안이라서 [inside]다. 그 구역 제한속도.
+ * 이때 보호구역 안내 문장은 하되 과속 기록은 남기지 않는다(구역 경계가 어림값이다).
+ */
+data class SchoolZoneState(val aheadM: Int?, val inside: Boolean, val cautionPresent: Boolean, val estimatedLimitKmh: Int? = null)
 
 /**
  * 어린이보호구역 판정(ARCHITECTURE.md 4.3): SCHOOL_ZONE caution의 remainM이 0(이하)이면 구역 안, 양수면 접근 중.
@@ -201,9 +208,17 @@ class OffCourseDetector(private val path: CoursePath, private val config: Feedba
     var joined: Boolean = false
         private set
 
+    /**
+     * 마지막 위치가 코스 선에서 [FeedbackConfig.offCourseM]보다 멀다(이탈 확정 전 포함, 위치를 모르면 직전 값).
+     * 이때 [PathProgress]는 마지막 진행 거리를 돌려주므로 그 거리로 찾는 구간 값(제한속도)을 쓰지 않는다.
+     */
+    var beyond: Boolean = false
+        private set
+
     /** 이탈이 새로 확정된 순간에만 true. */
     fun update(position: LatLng?, nowMs: Long): Boolean {
         val offset = if (position != null && path.isUsable) path.project(position)?.offsetM else null
+        if (offset != null) beyond = offset > config.offCourseM
         if (offset != null && offset <= config.offCourseM) joined = true
         if (offset == null || offset <= config.offCourseM || !joined) {
             farSince = null

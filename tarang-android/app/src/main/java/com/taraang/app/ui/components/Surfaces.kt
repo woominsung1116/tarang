@@ -304,21 +304,3 @@ fun courseSourceLabel(source: CourseSource): String? = when (source) {
     CourseSource.DEMO_FAR -> stringResource(R.string.course_source_demo_far)
 }
 
-/**
- * 지도 바로 아래 데이터 출처 줄(조용한 Graphite2 작은 글씨). 서버가 준 출처 표기([Course.attributions], 서버 문구 그대로,
- * 맨 끝은 OSM)를 " · "로 이어 한두 줄에 담는다. 출처를 따로 주지 않던 옛 형식 코스는 앱 기본 문구.
- * 이 줄이 OSM 표기를 포함하므로 같은 화면의 지도는 `CourseMap(showAttribution = false)`로 둔다.
- */
-@Composable
-fun CourseCredit(course: Course, modifier: Modifier = Modifier) {
-    val line = course.attributions.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" · ")
-        .ifEmpty { stringResource(R.string.course_data_credit) }
-    Text(
-        line,
-        style = MaterialTheme.typography.labelSmall.koreanPhrase,
-        color = Graphite2,
-        maxLines = 3,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier.padding(top = 8.dp),
-    )
-}

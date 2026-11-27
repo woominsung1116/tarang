@@ -86,6 +86,8 @@ fun SettingsDestination(onBack: () -> Unit) {
         onBack = onBack,
         onToggle = vm::setEnabled,
         onVoice = vm::setVoice,
+        onGuidanceVoice = vm::setGuidanceVoice,
+        onSendCourseToNavi = vm::setSendCourseToNavi,
         onUrl = vm::editUrl,
         onSaveUrl = vm::saveUrl,
         onResetUrl = vm::resetUrl,
@@ -100,6 +102,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onToggle: (FeedbackType, Boolean) -> Unit,
     onVoice: (Boolean) -> Unit,
+    onGuidanceVoice: (Boolean) -> Unit,
+    onSendCourseToNavi: (Boolean) -> Unit = {},
     onUrl: (String) -> Unit,
     onSaveUrl: () -> Unit,
     onResetUrl: () -> Unit,
@@ -135,7 +139,23 @@ fun SettingsScreen(
                             checked = state.settings.voiceEnabled,
                             onChange = onVoice,
                         )
-                        FeedbackType.entries.sortedBy { it.priority }.forEach { type ->
+                        ToggleRow(
+                            title = stringResource(R.string.settings_guidance_voice),
+                            // 내비 안내 음량 문구는 코스를 내비에도 보낼 때만(그때만 두 목소리가 겹칠 수 있다)
+                            subtitle = stringResource(
+                                if (state.settings.sendCourseToNavi) R.string.settings_guidance_voice_hint else R.string.settings_guidance_voice_hint_solo,
+                            ),
+                            checked = state.settings.guidanceVoice,
+                            onChange = onGuidanceVoice,
+                        )
+                        ToggleRow(
+                            title = stringResource(R.string.settings_send_to_navi),
+                            subtitle = stringResource(R.string.settings_send_to_navi_hint),
+                            checked = state.settings.sendCourseToNavi,
+                            onChange = onSendCourseToNavi,
+                        )
+                        // 길 안내 계열은 위 "길 안내 음성" 한 항목으로 켜고 끈다.
+                        FeedbackType.entries.filterNot { it.isGuidance }.sortedBy { it.priority }.forEach { type ->
                             ToggleRow(
                                 title = type.label,
                                 subtitle = if (type.userToggleable) null else stringResource(R.string.settings_locked_hint),
@@ -226,7 +246,6 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Graphite,
                             )
-                            Text(stringResource(R.string.osm_attribution_full), style = MaterialTheme.typography.bodyMedium, color = Graphite)
                             Text(stringResource(R.string.settings_about_body), style = MaterialTheme.typography.bodySmall, color = Graphite2)
                         }
                     }
@@ -354,7 +373,7 @@ private fun SettingsPreview() {
                 urlDraft = BuildConfig.COURSE_SERVER_URL,
                 urlStatus = UrlStatus.SAVED,
             ),
-            onBack = {}, onToggle = { _, _ -> }, onVoice = {}, onUrl = {}, onSaveUrl = {}, onResetUrl = {}, onDeleteHistory = {}, onDismissError = {},
+            onBack = {}, onToggle = { _, _ -> }, onVoice = {}, onGuidanceVoice = {}, onUrl = {}, onSaveUrl = {}, onResetUrl = {}, onDeleteHistory = {}, onDismissError = {},
         )
     }
 }

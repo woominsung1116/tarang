@@ -61,6 +61,11 @@ data class NaviSnapshot(
     val headingDeg: Double? = null,
     val speedLimitKmh: Int? = null,
     val nextTurn: NextTurn? = null,
+    /**
+     * [nextTurn]을 마지막으로 받은 때(내비 TBT 콜백 시각, 주행 틱과 같은 단조 시계). 0이면 모른다.
+     * 스냅샷의 [nextTurn]은 취소·도착 때만 지워지므로, 내비가 멈춰도 남은 값을 "지금 내비가 말하는 회전"으로 보지 않게 이 시각으로 신선도를 잰다.
+     */
+    val nextTurnAtMs: Long = 0,
     val cautions: List<Caution> = emptyList(),
 )
 

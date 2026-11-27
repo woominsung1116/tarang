@@ -87,8 +87,10 @@ class SchoolZoneSpeedRule(private val config: FeedbackConfig) : FeedbackRule {
             spokenInZone = false
             return null
         }
-        val limit = ctx.navi.speedLimitKmh?.takeIf { it > 0 }?.toDouble() ?: config.schoolZoneFallbackLimitKmh
-        if (over.update(ctx.speedKmh, limit, ctx.nowMs)) {
+        val estimated = ctx.schoolZone.estimatedLimitKmh
+        val limit = ctx.navi.speedLimitKmh?.takeIf { it > 0 }?.toDouble() ?: estimated?.toDouble() ?: config.schoolZoneFallbackLimitKmh
+        // 코스의 어림 구역(zone_estimated)에서는 안내 문장만 하고 기록하지 않는다.
+        if (over.update(ctx.speedKmh, limit, ctx.nowMs) && estimated == null) {
             events += RuleEvent(DriveEventType.SCHOOL_ZONE_SPEEDING, "제한 ${limit.toInt()}km/h, 추정 ${ctx.speedKmh?.toInt()}km/h")
         }
         if (!over.inEpisode || spokenInZone) return null
@@ -117,7 +119,8 @@ class SpeedLimitRule(private val config: FeedbackConfig) : FeedbackRule {
     private var spokenInEpisode = false
 
     override fun evaluate(ctx: TickContext, events: MutableList<RuleEvent>): FeedbackCandidate? {
-        val limit = ctx.navi.speedLimitKmh?.takeIf { it > 0 }
+        // 내비 제한속도가 먼저, 없으면 코스의 관측 제한속도(observed). 어림값(estimated·zone_estimated)으로는 판정하지 않는다.
+        val limit = ctx.navi.speedLimitKmh?.takeIf { it > 0 } ?: ctx.observedLimitKmh
         val threshold = limit?.let { it + config.speedOverLimitKmh }
         if (over.update(ctx.speedKmh, threshold, ctx.nowMs)) {
             spokenInEpisode = false

@@ -19,6 +19,8 @@ import com.taraang.app.domain.repository.DriveRepository
 import com.taraang.app.domain.repository.SettingsRepository
 import com.taraang.app.domain.signal.NaviSnapshot
 import com.taraang.app.domain.signal.RouteStatus
+import com.taraang.app.domain.model.GuidanceInput
+import com.taraang.app.domain.repository.LiveStart
 import com.taraang.app.domain.signal.SignalAvailability
 import com.taraang.app.domain.signal.SignalKey
 import com.taraang.app.domain.signal.SignalSource
@@ -28,6 +30,7 @@ import com.taraang.app.domain.signal.VehicleSnapshot
 import com.taraang.app.domain.signal.WarningType
 import com.taraang.app.feedback.START
 import com.taraang.app.feedback.east
+import com.taraang.app.feedback.north
 import com.taraang.app.feedback.testCourse
 import com.taraang.app.vehicle.MemoryReplayAssets
 import kotlinx.coroutines.CoroutineStart
@@ -153,7 +156,7 @@ class DriveControllerCancellationTest {
         val src = Source()
         val c = controller(repo, src)
         val course = testCourse()
-        c.start(course, SignalMode.LIVE, null)
+        c.start(course, SignalMode.LIVE, null, LiveStart(guidanceInput = GuidanceInput.NAVI, naviStarted = true))
         src.navi.value = NaviSnapshot(timestampMs = 1, position = START, route = RouteStatus.ACTIVE)
         advanceTimeBy(1_000)
         // 경로를 닫은 뒤 위치는 코스에서 한참 벗어나도 이탈로 기록하지 않는다.
@@ -169,6 +172,57 @@ class DriveControllerCancellationTest {
     }
 
     @Test
+    fun `a drive not sent to the navi ignores the navi route - cancel or arrival does not end it, the course end does`() = runTest {
+        val repo = Repo()
+        val src = Source()
+        val c = controller(repo, src)
+        c.start(testCourse(lengthM = 300.0), SignalMode.LIVE, null, LiveStart(guidanceInput = GuidanceInput.COURSE_LINE))
+        // 차량 내비에 남아 있던 다른 경로가 취소·도착해도 이 주행과 무관하다. 그 경로의 다음 회전은 화면에 넘기지 않는다.
+        src.navi.value = NaviSnapshot(timestampMs = 1, position = START, route = RouteStatus.ACTIVE, nextTurn = com.taraang.app.domain.signal.NextTurn(com.taraang.app.domain.signal.TurnKind.LEFT, 80.0), nextTurnAtMs = 1)
+        advanceTimeBy(1_000)
+        assertEquals(null, c.state.value.navi.nextTurn)
+        src.navi.value = NaviSnapshot(timestampMs = 2, position = START.north(10.0), route = RouteStatus.CANCELLED)
+        advanceTimeBy(1_000)
+        src.navi.value = NaviSnapshot(timestampMs = 3, position = START.north(20.0), route = RouteStatus.ARRIVED)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(DrivePhase.RUNNING, c.phase.value)
+        // 코스 끝(남은 회전 없음, 끝 30m 안)에 닿으면 내비 경로 상태와 무관하게 끝난다(살아 있는 다른 경로가 ACTIVE여도).
+        var m = 20.0
+        while (m < 295.0) {
+            m += 5.0
+            src.navi.value = NaviSnapshot(timestampMs = 4 + m.toLong(), position = START.north(m), route = RouteStatus.ACTIVE)
+            advanceTimeBy(500)
+        }
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(DrivePhase.FINISHED, c.phase.value)
+    }
+
+    @Test
+    fun `a navi that answered the route request counts as an active route until the source says otherwise`() = runTest {
+        // 시작 콜백은 런처 리스너가 받아 신호 소스는 모른다(UNKNOWN). 그동안 ACTIVE로 보아 코스 끝 근처에서 스스로 끝내지 않는다(도착은 내비 몫).
+        val repo = Repo()
+        val src = Source()
+        val c = controller(repo, src)
+        c.start(testCourse(lengthM = 300.0), SignalMode.LIVE, null, LiveStart(guidanceInput = GuidanceInput.NAVI, naviStarted = true))
+        var m = 0.0
+        while (m < 295.0) {
+            m += 5.0
+            src.navi.value = NaviSnapshot(timestampMs = 1 + m.toLong(), position = START.north(m))
+            advanceTimeBy(500)
+        }
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(RouteStatus.ACTIVE, c.state.value.navi.route)
+        assertEquals(DrivePhase.RUNNING, c.phase.value)
+        src.navi.value = NaviSnapshot(timestampMs = 999, position = START.north(300.0), route = RouteStatus.ARRIVED)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(DrivePhase.FINISHED, c.phase.value)
+    }
+
+    @Test
     fun `stored event and message times come from the wall clock, not the tick clock`() = runTest {
         val repo = Repo()
         val src = Source()
@@ -179,9 +233,10 @@ class DriveControllerCancellationTest {
         advanceTimeBy(1_000)
         src.vehicle.value = src.vehicle.value.copy(activeWarnings = setOf(WarningType.ENGINE))
         advanceTimeBy(1_000)
-        val event = repo.events.single()
+        // 실차는 길 안내가 켜져 있어(코스 회전 판정·안내 문장) 경고 하나만 골라 본다.
+        val event = repo.events.single { it.type == DriveEventType.NEW_WARNING }
         assertTrue("event at ${event.timestampMs}", event.timestampMs >= wallBase)
-        assertTrue(spoken.single().timestampMs >= wallBase)
+        assertTrue(spoken.isNotEmpty() && spoken.all { it.timestampMs >= wallBase })
         c.stop()
     }
 }

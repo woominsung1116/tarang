@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.PinDrop
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -107,6 +108,7 @@ fun HomeDestination(
         onRetry = vm::retry,
         onSelectLevel = vm::selectLevel,
         onToggleDemo = { if (state.demoView) vm.showNearbyCourses() else vm.showDemoCourses() },
+        onOpenPtDemo = { vm.openPtDemo(onOpenCourse) },
         onOpenCourse = onOpenCourse,
         onOpenHistory = onOpenHistory,
         onOpenGoal = onOpenGoal,
@@ -124,6 +126,7 @@ fun HomeScreen(
     onRetry: () -> Unit,
     onSelectLevel: (Int) -> Unit = {},
     onToggleDemo: () -> Unit = {},
+    onOpenPtDemo: () -> Unit = {},
     onOpenCourse: (String) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenGoal: () -> Unit,
@@ -145,7 +148,7 @@ fun HomeScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(vertical = 32.dp),
                 ) {
-                    SummaryPanel(state, onSelectLevel, onOpenGoal, onOpenHistory, onOpenSettings)
+                    SummaryPanel(state, onSelectLevel, onOpenGoal, onOpenHistory, onOpenSettings, onOpenPtDemo)
                 }
                 Spacer(Modifier.width(48.dp))
                 LazyColumn(
@@ -162,7 +165,7 @@ fun HomeScreen(
             ) {
                 item(key = "summary") {
                     Column(Modifier.padding(bottom = 32.dp)) {
-                        SummaryPanel(state, onSelectLevel, onOpenGoal, onOpenHistory, onOpenSettings)
+                        SummaryPanel(state, onSelectLevel, onOpenGoal, onOpenHistory, onOpenSettings, onOpenPtDemo)
                     }
                 }
                 courseSection(state, onRetry, onOpenCourse, onOpenGoal, onToggleDemo)
@@ -179,6 +182,7 @@ private fun SummaryPanel(
     onOpenGoal: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPtDemo: () -> Unit = {},
 ) {
     BrandLockup()
     Spacer(Modifier.height(32.dp))
@@ -191,6 +195,15 @@ private fun SummaryPanel(
     if (state.goalLoaded) GoalRow(state.goal, onOpenGoal) else SkeletonBlock(160.dp, Modifier.padding(vertical = 16.dp))
     NavRow(Icons.Outlined.History, stringResource(R.string.home_history), onClick = onOpenHistory)
     NavRow(Icons.Outlined.Settings, stringResource(R.string.home_settings), onClick = onOpenSettings)
+    // 발표 5분 시연: 하이라이트 로그가 붙은 코스 상세로 바로 간다(가는 선 행, 주 버튼 아님). 로그가 없으면 숨긴다.
+    if (state.ptDemoCourseId != null) {
+        NavRow(
+            Icons.Outlined.Slideshow,
+            stringResource(R.string.home_pt_demo),
+            subtitle = listOf(stringResource(R.string.home_pt_demo_sub)),
+            onClick = onOpenPtDemo,
+        )
+    }
 }
 
 @Composable
@@ -335,7 +348,7 @@ private fun LazyListScope.courseSection(
             item(key = "note") {
                 Text(
                     // 4단계 코스는 "고른" 연습 코스가 아니라 내 길 그 자체다.
-                    stringResource(if (state.level == LevelProgress.MAX_LEVEL) R.string.course_disclaimer_goal else R.string.course_disclaimer),
+                    stringResource(R.string.course_disclaimer),
                     style = MaterialTheme.typography.bodySmall,
                     color = Graphite2,
                     modifier = Modifier.padding(top = 24.dp),

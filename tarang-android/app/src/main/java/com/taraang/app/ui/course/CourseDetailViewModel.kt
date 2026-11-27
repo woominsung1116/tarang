@@ -13,8 +13,11 @@ import com.taraang.app.core.userMessage
 import com.taraang.app.di.AppContainer
 import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
+import com.taraang.app.domain.model.FeedbackSettings
+import com.taraang.app.domain.model.GuidanceInput
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.repository.LiveStart
+import com.taraang.app.ui.UiConfig
 import com.taraang.app.ui.guard
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -110,7 +113,9 @@ class CourseDetailViewModel(
     fun dismissError() = _state.update { it.copy(errorMessage = null, offerReplay = false, replayMissing = false) }
 
     /**
-     * 내비에 코스를 넘긴 뒤 실제 차량 신호로 주행을 시작한다. 내비 실패 시 주행을 시작하지 않는다.
+     * "코스 시작": 실제 차량 신호로 주행을 시작한다. 설정 "차량 내비에도 코스 보내기"([FeedbackSettings.sendCourseToNavi])가
+     * 꺼져 있으면(기본) 내비 경로 요청 없이 바로 시작한다: 타랑이 코스 선 기준으로 길 안내와 코칭을 한 목소리로 말한다.
+     * 켜져 있으면 내비에 코스를 넘긴 뒤 시작한다. 내비 실패 시 주행을 시작하지 않는다.
      * 내비가 답하지 않은 것(요청은 갔을 수 있음)은 실패가 아니라 안내만 하고 주행을 시작한다.
      */
     fun startWithNavigation() {
@@ -121,14 +126,23 @@ class CourseDetailViewModel(
         controller.prepareLiveStart()
         viewModelScope.launch {
             try {
+                // 설정을 못 읽으면 기본값(내비에 보내지 않음)으로 간다.
+                val sendToNavi = container.logger.guard(TAG, "settings") { container.settingsRepository.settings.first() }
+                    .getOrNull()?.sendCourseToNavi ?: FeedbackSettings.SEND_COURSE_TO_NAVI_DEFAULT
+                // 시작 방식(길 안내·판정 입력)은 여기서 한 번 정해 주행에 넘긴다(주행 쪽은 이 설정을 다시 읽지 않는다).
+                if (!sendToNavi) {
+                    startDrive(course, SignalMode.LIVE, null, LiveStart(guidanceInput = GuidanceInput.COURSE_LINE))
+                    return@launch
+                }
                 // 내비 응답 없음·출발점 거리 안내는 주행 화면이 보여 준다(내비가 앞에 있는 동안 토스트는 안 보인다).
                 val liveStart = when (val navi = container.navigationLauncher.startCourse(course.destination, course.waypoints, course.title)) {
-                    is AppResult.Ok -> LiveStart(positionHint = navi.value.currentPosition)
+                    is AppResult.Ok -> LiveStart(positionHint = navi.value.currentPosition, guidanceInput = GuidanceInput.NAVI, naviStarted = true)
                     is AppResult.Err -> {
                         val error = navi.error
                         if (error is AppError.Navigation && error.unconfirmed) {
                             container.logger.w(TAG, "navi unconfirmed: ${error.debugMessage}")
-                            LiveStart(naviUnconfirmed = true)
+                            // 요청은 갔을 수 있다: 내비 입력으로 두되 경로 상태는 신호 소스가 실제로 받은 값만 믿는다.
+                            LiveStart(naviUnconfirmed = true, guidanceInput = GuidanceInput.NAVI)
                         } else {
                             fail(error)
                             return@launch
@@ -194,7 +208,7 @@ class CourseDetailViewModel(
     private suspend fun replayAssets(course: Course): List<String> =
         container.logger.guard(TAG, "replayAssets") {
             withContext(io) { container.driveController.replayAssets(course.id) }
-        }.getOrNull().orEmpty()
+        }.getOrNull().orEmpty().sortedBy { !UiConfig.isPtHighlight(it) } // 발표용 하이라이트가 있으면 맨 위(기본값)
 
     private suspend fun startDrive(course: Course, mode: SignalMode, asset: String?, liveStart: LiveStart = LiveStart()) {
         when (val result = container.driveController.start(course, mode, asset, liveStart)) {

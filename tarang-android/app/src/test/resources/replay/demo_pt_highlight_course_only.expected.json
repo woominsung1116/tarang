@@ -1,0 +1,84 @@
+{
+ "schemaVersion": 1,
+ "replay": "demo_pt_highlight_course_only.json",
+ "courseId": "L1-35.2310-129.0840-s1002-f7d240c9",
+ "spoken": [
+  "ROUTE_GUIDANCE",
+  "NEW_WARNING",
+  "ROUTE_GUIDANCE",
+  "ROUTE_GUIDANCE",
+  "ROUTE_GUIDANCE",
+  "TURN_GUIDANCE",
+  "TURN_GUIDANCE",
+  "ROUTE_GUIDANCE",
+  "TURN_GUIDANCE",
+  "ROUTE_GUIDANCE",
+  "ROUTE_GUIDANCE",
+  "TURN_SIGNAL_MISSING",
+  "ROUTE_GUIDANCE"
+ ],
+ "spokenAt": [
+  0,
+  20500,
+  22500,
+  29000,
+  32000,
+  48000,
+  69500,
+  102000,
+  106500,
+  112500,
+  113500,
+  116000,
+  138000
+ ],
+ "guidance": [
+  "start",
+  "far",
+  "off",
+  "back",
+  "near",
+  "near",
+  "far",
+  "near",
+  "off",
+  "back",
+  "arrive"
+ ],
+ "events": {
+  "TURN_SIGNAL_OK": 1,
+  "TURN_SIGNAL_MISSED": 0,
+  "SPEEDING": 0,
+  "SCHOOL_ZONE_SPEEDING": 0,
+  "HARD_BRAKE": 2,
+  "NEW_WARNING": 1,
+  "OFF_COURSE": 2
+ },
+ "eventManeuvers": [
+  [
+   "NEW_WARNING",
+   null
+  ],
+  [
+   "OFF_COURSE",
+   null
+  ],
+  [
+   "HARD_BRAKE",
+   null
+  ],
+  [
+   "TURN_SIGNAL_OK",
+   2
+  ],
+  [
+   "OFF_COURSE",
+   null
+  ],
+  [
+   "HARD_BRAKE",
+   3
+  ]
+ ],
+ "finishedAt": 147500
+}

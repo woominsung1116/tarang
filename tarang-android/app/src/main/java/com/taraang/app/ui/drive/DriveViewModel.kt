@@ -1,5 +1,6 @@
 package com.taraang.app.ui.drive
 
+
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -62,6 +63,8 @@ data class DriveUiState(
     /** 다음 회전이 [UiConfig.TURN_ARROW_NEAR_M] 안에 들어왔는지. 한 번 들어오면 그 회전을 지날 때까지 유지([TurnNearLatch]). */
     val turnNear: Boolean = false,
     val speedLimitKmh: Int? = null,
+    /** 표지 숫자가 내비·관측값이 아니라 코스의 어림값(estimated·zone_estimated)이다. 화면은 표지를 옅게 그린다(문구 없음). */
+    val speedLimitEstimated: Boolean = false,
     val turnSignal: TurnSignalState? = null,
     val turnSignalDisplay: SignalDisplay = SignalDisplay.UNAVAILABLE,
     val brakeDisplay: SignalDisplay = SignalDisplay.UNAVAILABLE,
@@ -153,9 +156,9 @@ class DriveViewModel(private val container: AppContainer) : ViewModel() {
     /** combine이 한 번에 하나씩 부르므로 따로 잠그지 않는다. */
     private val turnLatch = TurnNearLatch()
 
-    val state: StateFlow<DriveUiState> = combine(controller.state, local) { live, l -> toUiState(live, l, turnLatch.update(live.navi.nextTurn)) }
+    val state: StateFlow<DriveUiState> = combine(controller.state, local) { live, l -> toUiState(live, l, turnLatch.update(live.guidanceTurn ?: live.navi.nextTurn)) }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, toUiState(controller.state.value, local.value, turnLatch.update(controller.state.value.navi.nextTurn)))
+        .stateIn(viewModelScope, SharingStarted.Eagerly, toUiState(controller.state.value, local.value, turnLatch.update(controller.state.value.let { it.guidanceTurn ?: it.navi.nextTurn })))
 
     /** 주행 지도 칸에서만 collect한다. */
     val mapPose: StateFlow<MapPose> = controller.state
@@ -241,7 +244,8 @@ class DriveViewModel(private val container: AppContainer) : ViewModel() {
         internal fun toUiState(live: LiveDriveState, local: Local, turnNear: Boolean = false): DriveUiState {
             val status = live.availability.status
             fun available(key: SignalKey) = status[key] == SignalStatus.AVAILABLE
-            val turn = live.navi.nextTurn
+            // 코스 선 기준 길 안내 중이면 말하는 회전과 같은 회전을 가리킨다.
+            val turn = live.guidanceTurn ?: live.navi.nextTurn
             return DriveUiState(
                 hasSession = live.session != null || live.finished,
                 ending = local.ending,
@@ -257,7 +261,9 @@ class DriveViewModel(private val container: AppContainer) : ViewModel() {
                 turnKind = turn?.kind,
                 turnDistanceM = turn?.distanceM?.let(::roundDistance),
                 turnNear = turnNear,
-                speedLimitKmh = live.navi.speedLimitKmh?.takeIf { it in 1..200 },
+                // 우선순위(내비 값 → 코스 구간 값, 이탈 중에는 구간 값 없음)는 판정 엔진 한 곳에서 정한다.
+                speedLimitKmh = live.speedLimit?.kmh,
+                speedLimitEstimated = live.speedLimit?.estimated == true,
                 turnSignal = live.vehicle.turnSignal.takeIf { available(SignalKey.TURN_SIGNAL) },
                 turnSignalDisplay = when {
                     !available(SignalKey.TURN_SIGNAL) -> SignalDisplay.UNAVAILABLE
