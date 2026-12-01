@@ -1,6 +1,6 @@
 {
- "generated": "2026-12-01T10:36:13Z",
- "gitCommit": "4fb90f68ae26acdf567b2a73ccc272316f66636f+dirty",
+ "generated": "2026-12-01T10:50:36Z",
+ "gitCommit": "c392eb40130a27f1880d0893de23a04bae46b559",
  "osm": {
   "file": "data/south-korea-latest.osm.pbf",
   "source": "Geofabrik south-korea-latest.osm.pbf",
