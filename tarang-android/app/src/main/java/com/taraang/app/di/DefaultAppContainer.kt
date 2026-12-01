@@ -14,6 +14,7 @@ import com.taraang.app.drive.DriveControllerImpl
 import com.taraang.app.drive.ForegroundServiceKeepAlive
 import com.taraang.app.data.DriveRepositoryImpl
 import com.taraang.app.data.GoalRepositoryImpl
+import com.taraang.app.data.HomeAreaRepositoryImpl
 import com.taraang.app.data.SettingsRepositoryImpl
 import com.taraang.app.data.course.AssetBundledCourses
 import com.taraang.app.data.course.CourseApiClient
@@ -27,6 +28,7 @@ import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.repository.DriveController
 import com.taraang.app.domain.repository.DriveRepository
 import com.taraang.app.domain.repository.GoalRepository
+import com.taraang.app.domain.repository.HomeAreaRepository
 import com.taraang.app.domain.repository.SettingsRepository
 import com.taraang.app.domain.signal.NavigationLauncher
 import com.taraang.app.domain.signal.SignalSource
@@ -58,7 +60,7 @@ class DefaultAppContainer(
     val appScope: CoroutineScope,
     override val logger: Logger,
     /** 벽시계: 저장되는 시각(세션·이벤트·캐시). */
-    private val clock: Clock = Clock.System,
+    override val clock: Clock = Clock.System,
     /** 단조 시계: 엔진 틱·신호 시각·리플레이 진행. 벽시계 변경(시간대·NTP)에 흔들리지 않는다. */
     private val tickClock: Clock = Clock { SystemClock.elapsedRealtime() },
 ) : AppContainer {
@@ -86,13 +88,18 @@ class DefaultAppContainer(
         )
         CourseRepositoryImpl(
             remote = api,
-            cache = FileCourseCache(File(appContext.filesDir, "course_cache")),
+            cache = courseCache,
             bundled = AssetBundledCourses(appContext.assets),
             logger = logger,
             demoGoalBundle = AssetBundledCourses(appContext.assets, AssetBundledCourses.DEMO_GOAL_PATH),
             goalCourses = { database.goalDao().courseJsons().mapNotNull(CourseSnapshot::decode) },
+            placeCache = courseCache.places,
         )
     }
+
+    private val courseCache by lazy { FileCourseCache(File(appContext.filesDir, "course_cache")) }
+
+    override val homeAreaRepository: HomeAreaRepository by lazy { HomeAreaRepositoryImpl(database.homeAreaDao(), logger) }
     override val courseRepository get() = courseRepositoryImpl
 
     override val goalRepository: GoalRepository by lazy { GoalRepositoryImpl(database.goalDao(), logger) }

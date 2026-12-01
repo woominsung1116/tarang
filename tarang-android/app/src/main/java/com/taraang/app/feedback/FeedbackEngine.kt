@@ -15,6 +15,7 @@ import com.taraang.app.domain.model.FeedbackType
 import com.taraang.app.domain.model.GuidanceInput
 import com.taraang.app.domain.model.ShownSpeedLimit
 import com.taraang.app.domain.model.Maneuver
+import com.taraang.app.domain.model.PracticeAreaKind
 import com.taraang.app.domain.model.Skill
 import com.taraang.app.domain.model.SpeedLimitSource
 import com.taraang.app.domain.model.SpeedLimitSpan
@@ -60,6 +61,8 @@ data class TickResult(
     val shownSpeedLimit: ShownSpeedLimit? = null,
     /** 이번 틱에 판정을 마친 감속 시설(복기 코칭, 말하지 않는다). 시각은 엔진 시각이라 저장할 때 바꾼다. */
     val facilityPasses: List<FacilityPass> = emptyList(),
+    /** 장소 연습 세션에서 장소 밖에 [FeedbackConfig.placeLeaveSustainMs] 넘게 머문 채다. 돌아오면 false. 보통 코스는 늘 false. */
+    val outsideArea: Boolean = false,
 )
 
 /**
@@ -97,8 +100,21 @@ class FeedbackEngine(
     private val facilityJudge = FacilityPassJudge(course.facilities, config)
     private val arbiter = FeedbackArbiter(config)
 
+    // 장소 연습 세션(course.area): 경로가 없어 회전·코스 이탈·구간 제한속도는 저절로 꺼지고, 도로 제한속도 대신 장소 권장 상한을 쓴다.
+    private val area = course.area
+    private val placeCapKmh: Int? = area?.let {
+        when (it.kind) {
+            PracticeAreaKind.PARKING_LOT -> config.placeLotSpeedCapKmh
+            PracticeAreaKind.HOME_COMPLEX -> config.placeComplexSpeedCapKmh
+        }
+    }
+    private var outsideSince: Long? = null
+    private var outsideArea = false
+    private var leaveSpoken = false
+
     // 길 안내(설정 guidanceVoice). 꺼져 있으면 아래는 쓰이지 않고 판정은 예전과 같다.
-    private val guideOn = guidance
+    // 장소 연습 세션은 길 안내가 없다(경로가 없다).
+    private val guideOn = guidance && course.area == null
     private val courseTurns = CourseTurns(course.maneuvers, coursePath, config)
     private val guide = RouteGuide(config)
     private val spotByManeuver = knownSpots.spots.mapNotNull { spot -> spot.maneuver?.let { it.index to spot } }.toMap()
@@ -165,12 +181,13 @@ class FeedbackEngine(
         // 구간 제한속도(4.1 speedLimits): 내비 제한속도가 있으면 그것이 먼저. 없으면 observed만 과속 판정, zone_estimated는 보호구역 안내만.
         // 코스를 벗어나 있으면(이탈 확정, 또는 지금 선에서 offCourseM 밖) 진행 거리가 마지막 값에 멈춰 있어 그 구간 값을 쓰지 않는다(판정·안내·표지).
         val span = if (offCourseDetector.offCourse || offCourseDetector.beyond) null else course.speedLimits.at(progressM)
-        val naviLimit = navi.speedLimitKmh?.takeIf { it > 0 && availability.isAvailable(SignalKey.SPEED_LIMIT) }
+        // 장소 안은 도로가 아니라 내비의 도로 제한속도(옆 도로 값일 수 있다)를 쓰지 않는다.
+        val naviLimit = navi.speedLimitKmh?.takeIf { it > 0 && placeCapKmh == null && availability.isAvailable(SignalKey.SPEED_LIMIT) }
         val observedLimit = span?.takeIf { naviLimit == null && it.source == SpeedLimitSource.OBSERVED }?.kmh
         val zoneLimit = span?.takeIf { naviLimit == null && it.source == SpeedLimitSource.ZONE_ESTIMATED }?.kmh
         val courseFills = buildMap {
             if (courseTurnInput && !availability.isAvailable(SignalKey.NEXT_TURN)) put(SignalKey.NEXT_TURN, SignalStatus.AVAILABLE)
-            if (observedLimit != null && !availability.isAvailable(SignalKey.SPEED_LIMIT)) put(SignalKey.SPEED_LIMIT, SignalStatus.AVAILABLE)
+            if ((observedLimit != null || placeCapKmh != null) && !availability.isAvailable(SignalKey.SPEED_LIMIT)) put(SignalKey.SPEED_LIMIT, SignalStatus.AVAILABLE)
             if (zoneLimit != null && !availability.isAvailable(SignalKey.CAUTIONS)) put(SignalKey.CAUTIONS, SignalStatus.AVAILABLE)
         }
         val effective = if (courseFills.isEmpty()) availability else availability.copy(status = availability.status + courseFills)
@@ -231,6 +248,7 @@ class FeedbackEngine(
             offCourse = offCourseDetector.offCourse,
             lastPassedTurnId = turnTracker.lastPassedId,
             observedLimitKmh = observedLimit,
+            placeCapKmh = placeCapKmh,
         )
 
         candidates.clear()
@@ -244,6 +262,11 @@ class FeedbackEngine(
         if (guideCandidate != null) {
             candidates += guideCandidate
             candidateRules += GUIDE_MARKER
+        }
+        updateArea(position, nowMs)
+        if (outsideArea && !leaveSpoken) {
+            candidates += FeedbackCandidate(FeedbackType.ROUTE_GUIDANCE, FeedbackMessages.PLACE_LEFT)
+            candidateRules += LEAVE_MARKER
         }
         for (rule in rules) {
             if (!rule.requires.all(effective::isAvailable)) {
@@ -261,7 +284,11 @@ class FeedbackEngine(
         if (chosen != null) {
             // 고른 후보 그 자체의 자리(같은 타입·문장의 후보가 둘이어도 고른 쪽 규칙을 찾게 동일성으로 본다).
             val rule = candidateRules[candidates.indexOfFirst { it === chosen }]
-            if (rule === GUIDE_MARKER) guide.onSpoken(nowMs) else rule.onSpoken(ctx)
+            when {
+                rule === GUIDE_MARKER -> guide.onSpoken(nowMs)
+                rule === LEAVE_MARKER -> leaveSpoken = true
+                else -> rule.onSpoken(ctx)
+            }
         }
 
         val drafted = if (events.isEmpty()) {
@@ -303,11 +330,31 @@ class FeedbackEngine(
             guidanceTurn = if (courseTurnInput) nextTurn else null,
             speedLimitSpan = span,
             facilityPasses = facilityPasses,
-            shownSpeedLimit = naviLimit?.let { ShownSpeedLimit(it, estimated = false) } ?: span?.let { ShownSpeedLimit(it.kmh, it.source != SpeedLimitSource.OBSERVED) },
+            // 장소 권장 상한은 법정 제한속도가 아니라 어림값처럼 옅게 그린다.
+            shownSpeedLimit = placeCapKmh?.let { ShownSpeedLimit(it, estimated = true) }
+                ?: naviLimit?.let { ShownSpeedLimit(it, estimated = false) } ?: span?.let { ShownSpeedLimit(it.kmh, it.source != SpeedLimitSource.OBSERVED) },
+            outsideArea = outsideArea,
             // 코스 끝 종료는 흐름이라 길 안내 음성 설정과 무관하다(내비 없이 시작한 주행은 이것으로 끝난다).
             courseFinished = courseTurnInput && offCourseDetector.joined && courseNext == null &&
                 progressM != null && coursePath.lengthM - progressM <= COURSE_END_M,
         )
+    }
+
+    /**
+     * 장소 연습 세션: 장소 밖에 [FeedbackConfig.placeLeaveSustainMs] 넘게 있으면 벗어난 것으로 보고 한 번 말한다(종료는 운전자가 정한다).
+     * 다시 들어오면 풀고, 또 나가면 다시 말한다. 위치를 모르는 틱은 상태를 바꾸지 않는다.
+     */
+    private fun updateArea(position: com.taraang.app.core.LatLng?, nowMs: Long) {
+        val a = area ?: return
+        val p = position ?: return
+        if (a.contains(p)) {
+            outsideSince = null
+            outsideArea = false
+            leaveSpoken = false
+            return
+        }
+        val since = outsideSince ?: nowMs.also { outsideSince = it }
+        if (nowMs - since >= config.placeLeaveSustainMs) outsideArea = true
     }
 
     private fun guideInput(
@@ -470,6 +517,14 @@ class FeedbackEngine(
         const val COURSE_END_M = 30.0
 
         /** 후보 목록에서 길 안내 후보 자리를 표시한다(규칙이 아니다). */
+        val LEAVE_MARKER = object : FeedbackRule {
+            override val type = FeedbackType.ROUTE_GUIDANCE
+            override val requires = emptySet<SignalKey>()
+            override fun evaluate(ctx: TickContext, events: MutableList<RuleEvent>): FeedbackCandidate? = null
+            override fun onSpoken(ctx: TickContext) = Unit
+            override fun reset() = Unit
+        }
+
         val GUIDE_MARKER = object : FeedbackRule {
             override val type = FeedbackType.ROUTE_GUIDANCE
             override val requires = emptySet<SignalKey>()

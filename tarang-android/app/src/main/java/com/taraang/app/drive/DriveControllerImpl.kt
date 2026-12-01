@@ -83,7 +83,17 @@ class DriveControllerImpl(
     private val goalRepository: GoalRepository = NoGoals,
 ) : DriveController {
 
-    private class ActiveDrive(val session: DriveSession, val source: SignalSource, val engine: FeedbackEngine, val job: Job)
+    private class ActiveDrive(val session: DriveSession, val source: SignalSource, val engine: FeedbackEngine, val job: Job, val maxSpeed: MaxSpeed)
+
+    /** 이 주행의 최고 추정 속도(엔진의 평활 속도). 루프가 쓰고, 루프가 끝난(join) 뒤 종료가 읽는다. */
+    private class MaxSpeed {
+        @Volatile var kmh: Double? = null
+
+        fun update(speed: Double?) {
+            if (speed == null || !speed.isFinite()) return
+            if (kmh.let { it == null || speed > it }) kmh = speed
+        }
+    }
 
     private val mutex = Mutex()
     private var active: ActiveDrive? = null
@@ -215,7 +225,8 @@ class DriveControllerImpl(
 
         // 새 세션을 만들기 전에 읽어 "직전 주행"이 이번 주행이 되지 않게 한다. 4단계 코스만(1~3단계·시연은 그대로).
         val memory = if (course.usesCourseMemory()) loadMemory(course, mode) else CourseMemory.EMPTY
-        val session = when (val created = driveRepository.startSession(course.id, mode)) {
+        // 넘긴 코스 그대로 스냅샷을 남긴다(장소 연습 세션은 코스 저장소에 없다).
+        val session = when (val created = driveRepository.startSession(course, mode)) {
             is AppResult.Ok -> created.value
             is AppResult.Err -> {
                 source.stop()
@@ -232,8 +243,9 @@ class DriveControllerImpl(
             farFromStartM = course.farFromStartM(liveStart.positionHint),
             naviUnconfirmed = liveStart.naviUnconfirmed,
         )
-        val job = scope.launch { runLoop(session, source, engine, settings, guidanceInput, naviStarted) }
-        active = ActiveDrive(session, source, engine, job)
+        val maxSpeed = MaxSpeed()
+        val job = scope.launch { runLoop(session, source, engine, settings, guidanceInput, naviStarted, maxSpeed) }
+        active = ActiveDrive(session, source, engine, job, maxSpeed)
         moveTo(DrivePhase.RUNNING)
         logger.d(TAG, "주행 시작: mode=$mode course=${course.id}")
         return AppResult.Ok(session)
@@ -284,7 +296,7 @@ class DriveControllerImpl(
         // 짝 내비를 기다리며 보류한 시설 결과는 세션을 닫기 전에 저장한다. 모든 종료 경로(코스 끝·사용자 종료·내비 도착/취소·재생 끝·루프 오류)가 여기를 지난다.
         writeHeldFacilityPasses(drive.engine)
         // 실패로 끝난 주행은 중단으로 저장한다(단계 진행·"지난 주행" 비교에서 빠진다).
-        val finished = driveRepository.finishSession(drive.session.id, drive.engine.drivenAlongCourseM, interrupted = failed)
+        val finished = driveRepository.finishSession(drive.session.id, drive.engine.drivenAlongCourseM, failed, drive.maxSpeed.kmh)
         _state.update { it.copy(finished = true, session = (finished as? AppResult.Ok)?.value ?: it.session) }
         moveTo(if (failed || finished is AppResult.Err) DrivePhase.FAILED else DrivePhase.FINISHED)
         when (finished) {
@@ -304,6 +316,7 @@ class DriveControllerImpl(
         settings: FeedbackSettings,
         guidanceInput: GuidanceInput,
         naviStarted: Boolean,
+        maxSpeed: MaxSpeed,
     ) {
         val naviInput = guidanceInput == GuidanceInput.NAVI
         var failed = false
@@ -328,6 +341,7 @@ class DriveControllerImpl(
                 }
                 val availability = source.availability.value
                 val result = engine.tick(vehicle, navi, availability, tickClock.nowMs(), speaking = speaker.isSpeaking)
+                maxSpeed.update(result.speedKmh)
                 // 엔진 시각은 단조 시계라 저장·표시용으로는 벽시계로 바꾼다.
                 val wallNow = clock.nowMs()
                 val message = result.message?.copy(timestampMs = wallNow)
@@ -359,6 +373,7 @@ class DriveControllerImpl(
                         progressAlongM = if (result.joinedCourse) engine.drivenAlongCourseM else null,
                         guidanceTurn = result.guidanceTurn,
                         speedLimit = result.shownSpeedLimit,
+                        outsideArea = result.outsideArea,
                     )
                 }
                 if (replayDone) break

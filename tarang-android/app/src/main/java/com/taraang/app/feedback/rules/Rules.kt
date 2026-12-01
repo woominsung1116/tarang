@@ -119,15 +119,18 @@ class SpeedLimitRule(private val config: FeedbackConfig) : FeedbackRule {
     private var spokenInEpisode = false
 
     override fun evaluate(ctx: TickContext, events: MutableList<RuleEvent>): FeedbackCandidate? {
-        // 내비 제한속도가 먼저, 없으면 코스의 관측 제한속도(observed). 어림값(estimated·zone_estimated)으로는 판정하지 않는다.
+        // 장소 연습 세션은 권장 상한 자체가 기준이다(여유 없음). 그 밖은 내비 제한속도가 먼저, 없으면 코스의 관측 제한속도(observed).
+        // 어림값(estimated·zone_estimated)으로는 판정하지 않는다.
+        val cap = ctx.placeCapKmh
         val limit = ctx.navi.speedLimitKmh?.takeIf { it > 0 } ?: ctx.observedLimitKmh
-        val threshold = limit?.let { it + config.speedOverLimitKmh }
+        val threshold = cap?.toDouble() ?: limit?.let { it + config.speedOverLimitKmh }
         if (over.update(ctx.speedKmh, threshold, ctx.nowMs)) {
             spokenInEpisode = false
-            events += RuleEvent(DriveEventType.SPEEDING, "제한 ${limit}km/h, 추정 ${ctx.speedKmh?.toInt()}km/h")
+            val basis = if (cap != null) "장소 권장 ${cap}km/h" else "제한 ${limit}km/h"
+            events += RuleEvent(DriveEventType.SPEEDING, "$basis, 추정 ${ctx.speedKmh?.toInt()}km/h")
         }
         if (!over.inEpisode || spokenInEpisode) return null
-        return FeedbackCandidate(type, FeedbackMessages.SPEED_LIMIT)
+        return FeedbackCandidate(type, if (cap != null) FeedbackMessages.placeSpeed(cap) else FeedbackMessages.SPEED_LIMIT)
     }
 
     override fun onSpoken(ctx: TickContext) {

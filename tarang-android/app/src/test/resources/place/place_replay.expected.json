@@ -1,0 +1,51 @@
+{
+ "replay": "place_replay.json",
+ "area": {
+  "lat": 35.23,
+  "lon": 129.08,
+  "radiusM": 150.0,
+  "kind": "PARKING_LOT"
+ },
+ "events": [
+  [
+   9500,
+   "SPEEDING"
+  ],
+  [
+   26000,
+   "SPEEDING"
+  ],
+  [
+   26500,
+   "HARD_BRAKE"
+  ],
+  [
+   61500,
+   "SPEEDING"
+  ]
+ ],
+ "spoken": [
+  [
+   9500,
+   "SPEED_LIMIT_SUSTAINED"
+  ],
+  [
+   39500,
+   "ROUTE_GUIDANCE"
+  ],
+  [
+   69500,
+   "SPEED_LIMIT_SUSTAINED"
+  ]
+ ],
+ "outside": [
+  [
+   39500,
+   true
+  ],
+  [
+   69000,
+   false
+  ]
+ ]
+}

@@ -35,8 +35,11 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE id = :id")
     suspend fun get(id: String): SessionEntity?
 
-    @Query("UPDATE sessions SET endedAtMs = :endedAtMs, interrupted = :interrupted, drivenM = :drivenM WHERE id = :id AND endedAtMs IS NULL")
-    suspend fun finish(id: String, endedAtMs: Long, interrupted: Boolean, drivenM: Double?): Int
+    @Query(
+        "UPDATE sessions SET endedAtMs = :endedAtMs, interrupted = :interrupted, drivenM = :drivenM, maxSpeedKmh = :maxSpeedKmh " +
+            "WHERE id = :id AND endedAtMs IS NULL",
+    )
+    suspend fun finish(id: String, endedAtMs: Long, interrupted: Boolean, drivenM: Double?, maxSpeedKmh: Double?): Int
 
     /**
      * 같은 코스·같은 방식([mode], LIVE/REPLAY)에서 이 세션 직전에 정상 종료된 주행.
@@ -124,6 +127,18 @@ interface GoalDao {
     /** 저장된 4단계 목표 코스 스냅샷. 코스 저장소가 id로 코스를 찾을 때 쓴다(캐시는 7일이면 버려지므로). */
     @Query("SELECT courseJson FROM goals WHERE courseJson IS NOT NULL")
     suspend fun courseJsons(): List<String>
+}
+
+@Dao
+interface HomeAreaDao {
+    @Query("SELECT * FROM home_area WHERE id = ${HomeAreaEntity.SINGLE_ID}")
+    fun observe(): Flow<HomeAreaEntity?>
+
+    @Upsert
+    suspend fun upsert(area: HomeAreaEntity)
+
+    @Query("DELETE FROM home_area")
+    suspend fun deleteAll(): Int
 }
 
 /** [EventDao.countsBySessionAndType]의 한 줄. */

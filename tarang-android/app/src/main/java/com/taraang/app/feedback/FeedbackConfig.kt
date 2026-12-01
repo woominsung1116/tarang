@@ -147,6 +147,17 @@ data class FeedbackConfig(
     /** 내비 목록에서 빠진 시설이 이보다 멀리 남아 있었으면 지나지 않은 것(경로 변경)으로 보고 버린다. */
     val facilityNaviLostM: Double = 50.0,
 
+    // 장소 연습 세션(연습 장소·내 단지, ARCHITECTURE.md 5장). 경로·회전·코스 이탈 없이 속도·급제동만 본다.
+    /**
+     * 주차장 안 권장 상한(코칭 가설값). 주차장 안 법정 제한속도는 없고(도로가 아닐 수 있다, 도로교통법 제2조), 한국교통안전공단 연구원이
+     * 지하주차장 10km/h를 지킬 속도로 든 보도(머니투데이 2020-03-21)와 주차장 사고 속도 대부분이 8km/h 이하라는 분석이 근거다(FACT_CHECK 10).
+     */
+    val placeLotSpeedCapKmh: Int = 10,
+    /** 아파트 단지 안 권장 상한. 「주택건설기준 등에 관한 규정」 제26조: 단지 안 도로는 설계속도 시속 20km 이하가 되게 한다(FACT_CHECK 10). */
+    val placeComplexSpeedCapKmh: Int = 20,
+    /** 장소 밖에 이만큼 머물면 종료를 제안한다(위치 튐에 바로 말하지 않게, 코스 이탈 확정과 같은 값). */
+    val placeLeaveSustainMs: Long = 5_000,
+
     // 코스 이탈
     val offCourseM: Double = 60.0,
     /**

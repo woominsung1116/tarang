@@ -1,0 +1,71 @@
+"""장소 연습 세션(앱 FeedbackEngine의 course.area 분기)이 시뮬레이터와 같은지: 시험 전용 자산
+(tarang-android/app/src/test/resources/place, scripts/build_place_fixture.py가 만든다)의 기대 파일을 두 쪽이 같이 본다."""
+
+import json
+from pathlib import Path
+
+import feedback_sim
+
+FIXTURE = Path(__file__).resolve().parents[2] / "tarang-android" / "app" / "src" / "test" / "resources" / "place"
+COURSE = {"id": "P-fixture", "level": 1, "distanceM": 0, "path": [], "maneuvers": []}
+
+
+def _load():
+    expected = json.loads((FIXTURE / "place_replay.expected.json").read_text())
+    frames = json.loads((FIXTURE / expected["replay"]).read_text())["frames"]
+    return expected, frames
+
+
+def test_simulator_matches_the_shared_place_expectation():
+    expected, frames = _load()
+    r = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area=expected["area"])
+    assert [[e.t, e.type] for e in r.events] == expected["events"]
+    assert [[t, c] for t, c in r.spoken] == expected["spoken"]
+    assert [[t, o] for t, o in r.outside] == expected["outside"]
+    # 경로가 없어 회전·코스 이탈 기록이 없다. 급제동은 그대로 센다.
+    assert {e.type for e in r.events} <= {"SPEEDING", "HARD_BRAKE"}
+    assert r.guidance == [(t, "place_left") for t, c in r.spoken if c == "ROUTE_GUIDANCE"]
+
+
+def test_road_speed_limit_is_not_used_inside_a_place():
+    """같은 로그를 장소 없이 돌리면 내비 제한속도 50(+10)으로는 과속이 없다: 과속 기록은 장소 상한에서만 나온다."""
+    _, frames = _load()
+    plain = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE")
+    assert "SPEEDING" not in plain.event_types()
+    assert plain.outside == []
+
+
+def test_home_complex_uses_the_higher_cap():
+    expected, frames = _load()
+    lot = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area=expected["area"])
+    home = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area={**expected["area"], "kind": "HOME_COMPLEX"})
+    # 시속 18·20 구간은 단지 상한(20) 아래라 25 구간 한 번만 남는다.
+    assert lot.event_types().count("SPEEDING") > home.event_types().count("SPEEDING") == 1
+    assert home.outside == lot.outside
+
+
+def test_leaving_is_suggested_once_per_exit():
+    """밖에 5초 머물면 한 번 말하고, 돌아왔다가 다시 나가면 또 말한다. 종료는 하지 않는다(finished_at 없음)."""
+    area = {"lat": 35.23, "lon": 129.08, "radiusM": 50.0, "kind": "PARKING_LOT"}
+    m = 1 / (111_320.0 * 0.8168)  # 북위 35.23도 경도 1m
+
+    def frame(t, east_m):
+        return {"t": t, "lat": 35.23, "lon": 129.08 + east_m * m, "heading": 90.0, "speedLimitKmh": None, "turnSignal": "OFF",
+                "brake": False, "warnings": [], "nextTurn": None, "caution": []}
+
+    xs = [0] * 4 + [80] * 30 + [0] * 10 + [80] * 30  # 0.5초 간격: 안 → 밖 15초 → 안 5초 → 밖 15초
+    r = feedback_sim.run(COURSE, [frame(i * 500, x) for i, x in enumerate(xs)], guidance_input="COURSE_LINE", area=area)
+    assert [c for _, c in r.spoken].count("ROUTE_GUIDANCE") == 2
+    assert [o for _, o in r.outside] == [True, False, True]
+    assert r.finished_at is None
+
+
+def test_place_constants_match_the_app_config():
+    import re
+
+    from test_replays import KOTLIN_CONFIG
+
+    values = {m[1]: float(m[2].replace("_", "")) for m in re.finditer(r"val (\w+): (?:Double|Long|Int) = ([\d_.]+)", KOTLIN_CONFIG.read_text())}
+    assert values["placeLotSpeedCapKmh"] == feedback_sim.PLACE_LOT_CAP_KMH
+    assert values["placeComplexSpeedCapKmh"] == feedback_sim.PLACE_COMPLEX_CAP_KMH
+    assert values["placeLeaveSustainMs"] == feedback_sim.PLACE_LEAVE_SUSTAIN_MS

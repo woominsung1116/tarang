@@ -11,6 +11,7 @@ import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.DemoGoal
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.NEARBY_COURSE_M
+import com.taraang.app.domain.model.PracticePlace
 import com.taraang.app.domain.model.Skill
 import com.taraang.app.domain.repository.CourseRepository
 import com.taraang.app.data.db.asGoalCourse
@@ -36,6 +37,10 @@ fun interface CourseRemote {
     suspend fun goalCourse(origin: LatLng, destination: LatLng): AppResult<CourseFetch> =
         AppResult.Err(AppError.Server(0, SERVER_DISABLED, "목표 코스 미지원"))
 
+    /** 1단계 연습 장소(`/v1/practice-places`, 4.4). 기본은 미지원(Err): 홈은 연습 장소 묶음을 숨긴다. */
+    suspend fun practicePlaces(origin: LatLng, limit: Int): AppResult<PlaceFetch> =
+        AppResult.Err(AppError.Server(0, SERVER_DISABLED, "연습 장소 미지원"))
+
     /** false면 서버를 부르지 않고 바로 캐시·번들로 간다(서버 주소 미설정). 오류가 아니다. */
     suspend fun isEnabled(): Boolean = true
 
@@ -55,6 +60,20 @@ data class CachedCourses(val body: String, val savedAtMs: Long)
 interface CourseCacheStore {
     suspend fun read(level: Int): CachedCourses?
     suspend fun write(level: Int, entry: CachedCourses)
+}
+
+/** 연습 장소 마지막 성공 응답 하나(4.4 원문과 저장 시각). 없으면 null. */
+interface PlaceCacheStore {
+    suspend fun read(): CachedCourses?
+    suspend fun write(entry: CachedCourses)
+
+    companion object {
+        /** 캐시를 두지 않는 구성(시험). */
+        val NONE = object : PlaceCacheStore {
+            override suspend fun read(): CachedCourses? = null
+            override suspend fun write(entry: CachedCourses) = Unit
+        }
+    }
 }
 
 /** 앱 번들 코스(assets/courses) 원문. */
@@ -81,6 +100,8 @@ class CourseRepositoryImpl(
     private val demoGoalBundle: BundledCourseSource = BundledCourseSource { null },
     /** 목표에 저장된 4단계 코스(Room goals.courseJson). [get]이 캐시보다 먼저 찾는다. */
     private val goalCourses: suspend () -> List<Course> = { emptyList() },
+    /** 연습 장소 마지막 성공 응답(4.4). 서버 실패 때 근처([NEARBY_COURSE_M])·[CACHE_MAX_AGE_MS] 안이면 쓴다. */
+    private val placeCache: PlaceCacheStore = PlaceCacheStore.NONE,
 ) : CourseRepository {
 
     private val mutex = Mutex()
@@ -221,6 +242,63 @@ class CourseRepositoryImpl(
 
     override fun demoOrigin(): LatLng = bundledParsed?.origin ?: DEFAULT_DEMO_ORIGIN
 
+    /** 마지막으로 보여 준 연습 장소(장소 상세가 id로 찾는다). 화면 하나 분량이라 마지막 응답만 둔다. */
+    @Volatile
+    private var knownPlaces: List<PracticePlace> = emptyList()
+
+    /**
+     * 연습 장소(ARCHITECTURE.md 4.4): 서버 → 근처의 마지막 성공 캐시. 번들은 없다(장소는 지역마다 다르다).
+     * 서버 실패 기억은 코스와 같은 기억을 쓴다(같은 서버, 3장): 기억 중이면 서버를 부르지 않고 캐시로, 404(장소 없음·기능 꺼짐)·400은 기억하지 않는다.
+     * 캐시에서 꺼낸 장소는 "지금 운영 중"(`openNow`)을 모른다(받은 시각의 값이라).
+     * 장소가 없으면 [AppError.NoCourse], 그 밖의 실패는 서버 오류를 그대로 준다. 화면은 둘 다 그 묶음만 숨긴다.
+     */
+    override suspend fun practicePlaces(origin: LatLng): AppResult<List<PracticePlace>> = withContext(workDispatcher) {
+        val result = practicePlacesInternal(origin)
+        if (result is AppResult.Ok) knownPlaces = result.value
+        result
+    }
+
+    override suspend fun practicePlace(id: String): PracticePlace? = knownPlaces.firstOrNull { it.id == id }
+
+    private suspend fun practicePlacesInternal(origin: LatLng): AppResult<List<PracticePlace>> {
+        if (!remote.isEnabled()) {
+            return loadCachedPlaces(origin)?.let { AppResult.Ok(it) } ?: AppResult.Err(AppError.NoCourse("코스 서버 미사용, 저장된 장소 없음"))
+        }
+        val key = endpointKey()
+        val remembered = serverFailure?.takeIf { it.key == key && clock.nowMs() - it.atMs in 0 until it.forMs }
+        if (remembered != null) {
+            logger.d(TAG, "최근 서버 실패를 기억해 장소는 저장본으로")
+            return loadCachedPlaces(origin)?.let { AppResult.Ok(it) } ?: AppResult.Err(remembered.error)
+        }
+        val error = when (val server = safely { remote.practicePlaces(origin, PLACE_LIMIT) }) {
+            is AppResult.Ok -> {
+                serverFailure = null
+                val parsed = server.value.parsed
+                if (parsed.dropped > 0) logger.w(TAG, "연습 장소 응답에서 검증 실패 ${parsed.dropped}곳 버림")
+                if (parsed.places.isNotEmpty()) {
+                    safely { placeCache.write(CachedCourses(server.value.body, clock.nowMs())); AppResult.Ok(Unit) }
+                        .let { if (it is AppResult.Err) logger.w(TAG, "장소 캐시 저장 실패: ${it.error.debugMessage}") }
+                    return AppResult.Ok(parsed.places)
+                }
+                AppError.NoCourse("연습 장소 응답이 비었음")
+            }
+            is AppResult.Err -> server.error.also { noteServerFailure(key, it) }
+        }
+        // 장소 없음(404)은 서버가 정상으로 답한 것: 옛 저장본으로 덮지 않는다(장소가 없어졌거나 기능을 껐다).
+        if (error is AppError.NoCourse) return AppResult.Err(error)
+        logger.w(TAG, "연습 장소 실패, 저장본 확인: ${error.debugMessage}")
+        return loadCachedPlaces(origin)?.let { AppResult.Ok(it) } ?: AppResult.Err(error)
+    }
+
+    /** 코스 캐시와 같은 규칙: [CACHE_MAX_AGE_MS] 안, 받은 출발지가 [near]에서 [NEARBY_COURSE_M] 안. 깨졌으면 없는 것. */
+    private suspend fun loadCachedPlaces(near: LatLng): List<PracticePlace>? {
+        val entry = safely { AppResult.Ok(placeCache.read()) }.let { (it as? AppResult.Ok)?.value } ?: return null
+        if (clock.nowMs() - entry.savedAtMs !in 0..CACHE_MAX_AGE_MS) return null
+        val parsed = (PracticePlaceJson.parse(entry.body) as? AppResult.Ok)?.value ?: return null
+        if (Geo.distanceM(parsed.origin, near) > NEARBY_COURSE_M) return null
+        return parsed.places.map { it.copy(openNow = null, distanceM = Geo.distanceM(near, it.position).toInt()) }.takeIf { it.isNotEmpty() }
+    }
+
     private suspend fun remember(course: Course): Course {
         mutex.withLock { known[course.id] = course }
         return course
@@ -329,6 +407,8 @@ class CourseRepositoryImpl(
         const val CACHE_FRESH_MS = 24 * 60 * 60 * 1000L
         const val CACHE_MAX_AGE_MS = 7 * CACHE_FRESH_MS
         private const val MAX_REMEMBERED = 50
+        /** 연습 장소 요청 개수(4.4 limit 기본값). */
+        const val PLACE_LIMIT = 3
         /** 시연 목표와 같은 경로로 보는 출발·도착 거리. 서버로 보내는 좌표 반올림(약 100m)보다 넉넉하게. */
         const val DEMO_MATCH_M = 200.0
         /**

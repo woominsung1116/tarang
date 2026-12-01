@@ -15,6 +15,7 @@ import com.taraang.app.data.db.TransactionRunner
 import com.taraang.app.data.db.toDomain
 import com.taraang.app.data.db.toDomainOrNull
 import com.taraang.app.data.db.toEntity
+import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSession
@@ -60,14 +61,22 @@ class DriveRepositoryImpl(
 
     /** 시작 시점 코스를 통째로 저장한다(4.1: 같은 id가 나중에 다른 경로가 돼도 기록은 원래 코스를 보여 준다). */
     override suspend fun startSession(courseId: String, mode: SignalMode): AppResult<DriveSession> = storage {
-        val course = courseRepository.get(courseId)
+        insertSession(courseId, courseRepository.get(courseId), mode)
+    }
+
+    /** 주행할 코스 그대로 스냅샷을 남긴다(장소 연습 세션처럼 코스 저장소에 없는 코스도). id 규칙·거리 규칙은 [startSession]과 같다. */
+    override suspend fun startSession(course: Course, mode: SignalMode): AppResult<DriveSession> = storage {
+        insertSession(course.id, course, mode)
+    }
+
+    private suspend fun insertSession(courseId: String, course: Course?, mode: SignalMode): DriveSession {
         val entity = SessionEntity(
             newId(), courseId, course?.level ?: levelFromId(courseId), mode.name, clock.nowMs(), endedAtMs = null, interrupted = false,
             courseJson = course?.let(CourseSnapshot::encode),
             courseDistanceM = course?.distanceM,
         )
         sessionDao.insert(entity)
-        entity.toDomain()
+        return entity.toDomain()
     }
 
     /** 같은 이벤트가 다시 와도 한 줄만 남는다(유니크 인덱스 + IGNORE). */
@@ -85,11 +94,19 @@ class DriveRepositoryImpl(
         }
     }
 
-    override suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double?, interrupted: Boolean): AppResult<DriveSession> {
+    override suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double?, interrupted: Boolean): AppResult<DriveSession> =
+        finishSession(sessionId, drivenAlongCourseM, interrupted, maxSpeedKmh = null)
+
+    /** 값이 이상하면(NaN·음수·추정 상한 밖) 그 값만 버리고 세션은 닫는다. */
+    override suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double?, interrupted: Boolean, maxSpeedKmh: Double?): AppResult<DriveSession> {
         // 이미 끝난 세션이면 종료 시각을 바꾸지 않고 그대로 돌려준다(멱등).
         val result = storage {
             tx.run {
-                sessionDao.finish(sessionId, clock.nowMs(), interrupted = interrupted, drivenM = drivenAlongCourseM?.takeIf { it.isFinite() && it >= 0 })
+                sessionDao.finish(
+                    sessionId, clock.nowMs(), interrupted = interrupted,
+                    drivenM = drivenAlongCourseM?.takeIf { it.isFinite() && it >= 0 },
+                    maxSpeedKmh = maxSpeedKmh?.takeIf { it.isFinite() && it in 0.0..MAX_PLAUSIBLE_KMH },
+                )
                 sessionDao.get(sessionId)?.toDomain()
             }
         }
@@ -154,7 +171,7 @@ class DriveRepositoryImpl(
                 sessionDao.openStartedBefore(processStartMs).count { s ->
                     // 마지막 이벤트 시각을 종료 시각으로 쓴다. 이벤트가 없으면 시작 시각.
                     val endedAt = eventDao.lastTimestamp(s.id) ?: s.startedAtMs
-                    sessionDao.finish(s.id, endedAt, interrupted = true, drivenM = null) > 0
+                    sessionDao.finish(s.id, endedAt, interrupted = true, drivenM = null, maxSpeedKmh = null) > 0
                 }
             }
         }
@@ -219,6 +236,8 @@ class DriveRepositoryImpl(
         /** 진행 거리가 없는 v1 행만 이 시간 이상이면 센다(v2 행은 진행 거리로 본다). */
         const val MIN_COUNTED_DURATION_MS = 3 * 60 * 1000L
         private const val MAX_DETAIL_LENGTH = 200
+        /** 속도 추정의 상한(FeedbackConfig.maxPlausibleKmh)과 같은 값. 넘는 최고 속도는 저장하지 않는다. */
+        private const val MAX_PLAUSIBLE_KMH = 180.0
         private const val TAG = "DriveRepo"
 
         /** 코스를 못 찾으면 id 규칙("L1-...")에서 단계를 읽는다. 그것도 안 되면 1. */

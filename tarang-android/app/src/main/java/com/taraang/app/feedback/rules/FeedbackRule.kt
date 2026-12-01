@@ -30,6 +30,11 @@ data class TickContext(
     val observedLimitKmh: Int? = null,
     /** 아직 예고할 수 있는 다음 내 길 지점([com.taraang.app.feedback.KnownSpotTracker]). 지점이 없거나 아직 코스 밖이면 null. */
     val nextKnownSpot: KnownSpotProgress? = null,
+    /**
+     * 장소 연습 세션의 권장 속도 상한(FeedbackConfig placeLot/placeComplex). 있으면 과속 규칙이 제한속도 대신 이 값 자체를 기준으로 본다
+     * (+10 여유 없음). 보통 코스는 null.
+     */
+    val placeCapKmh: Int? = null,
 )
 
 /** 기록할 주행 이벤트. 세션·위치·코스 지점은 엔진이 채운다. */

@@ -12,6 +12,7 @@ import com.taraang.app.domain.model.FacilitySource
 import com.taraang.app.domain.model.Feeling
 import com.taraang.app.domain.model.GoalRoute
 import com.taraang.app.domain.model.HardSpot
+import com.taraang.app.domain.model.HomeArea
 import com.taraang.app.domain.model.SegmentFeeling
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.model.Skill
@@ -32,6 +33,7 @@ internal fun SessionEntity.toDomain() = DriveSession(
     interrupted = interrupted,
     drivenM = drivenM,
     courseDistanceM = courseDistanceM,
+    maxSpeedKmh = maxSpeedKmh,
 )
 
 internal fun DriveEvent.toEntity() = EventEntity(
@@ -110,3 +112,7 @@ internal fun GoalEntity.toDomain(): GoalRoute {
     val course = courseJson?.let(CourseSnapshot::decode)?.asGoalCourse()
     return GoalRoute(id, name, LatLng(originLat, originLon), LatLng(destinationLat, destinationLon), skills, spots, createdAtMs, course)
 }
+
+internal fun HomeAreaEntity.toDomain() = HomeArea(LatLng(centerLat, centerLon), radiusM, createdAtMs)
+
+internal fun HomeArea.toEntity() = HomeAreaEntity(centerLat = center.lat, centerLon = center.lon, radiusM = radiusM, createdAtMs = createdAtMs)

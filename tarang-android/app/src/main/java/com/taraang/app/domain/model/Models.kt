@@ -57,6 +57,8 @@ data class Course(
     val speedLimits: List<SpeedLimitSpan> = emptyList(),
     /** 코스가 지나는 감속 시설(4.1 `facilities`, 선택). 진행 거리 오름차순. 목록에 없다고 시설이 없는 것은 아니다. */
     val facilities: List<Facility> = emptyList(),
+    /** 장소 연습 세션의 장소(연습 장소·내 단지). 있으면 경로·회전 없이 그 안에서 연습한다(ARCHITECTURE.md 5장). 보통 코스는 null. */
+    val area: PracticeArea? = null,
 )
 
 /**
@@ -242,6 +244,8 @@ data class DriveSession(
     val drivenM: Double? = null,
     /** 주행 시작 때 세션에 적은 코스 거리(sessions.courseDistanceM). 단계 진행 SQL과 같은 값. 모르면 null(v1 행). */
     val courseDistanceM: Int? = null,
+    /** v5: 이 주행의 최고 추정 속도(평활, km/h). 장소 연습 복기가 쓴다. 모르면 null(v4 이전 행·위치 없음). */
+    val maxSpeedKmh: Double? = null,
 ) {
     /**
      * 코스를 다 돌지 않고 끝난 주행(직접 종료·내비 경로 취소 등). 정상 종료했고 진행 거리를 아는데 코스 거리([courseDistanceM])의

@@ -13,6 +13,8 @@ import com.taraang.app.domain.model.FacilityPass
 import com.taraang.app.domain.model.FeedbackMessage
 import com.taraang.app.domain.model.FeedbackSettings
 import com.taraang.app.domain.model.GoalRoute
+import com.taraang.app.domain.model.HomeArea
+import com.taraang.app.domain.model.PracticePlace
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.PastMistake
 import com.taraang.app.domain.model.SegmentFeeling
@@ -53,6 +55,32 @@ interface CourseRepository {
      * 번들이 없는 구현(미리보기·테스트 가짜)은 코스 없음.
      */
     suspend fun demoCourses(level: Int): AppResult<List<Course>> = AppResult.Err(AppError.NoCourse("시연 코스 없음"))
+
+    /**
+     * [origin] 근처 1단계 연습 장소(ARCHITECTURE.md 4.4 `/v1/practice-places`). 서버 → 근처의 마지막 성공 캐시 순이고 번들은 없다.
+     * 실패 기억은 [recommend]와 같은 서버 기억을 쓴다(3장). 장소가 없거나(404) 실패하면 Err이고 홈은 그 묶음만 숨긴다.
+     * 장소가 없는 구현(미리보기·테스트 가짜)은 Err.
+     */
+    suspend fun practicePlaces(origin: LatLng): AppResult<List<PracticePlace>> = AppResult.Err(AppError.NoCourse("연습 장소 없음"))
+
+    /** [practicePlaces]가 마지막으로 준 장소를 id로 찾는다(장소 상세). 모르면 null. */
+    suspend fun practicePlace(id: String): PracticePlace? = null
+}
+
+/** 내 단지(사용자가 등록한 아파트 단지 하나, Room `home_area`). 앱 안에만 둔다. */
+interface HomeAreaRepository {
+    val area: Flow<HomeArea?>
+    suspend fun save(area: HomeArea): AppResult<Unit>
+    suspend fun delete(): AppResult<Unit>
+
+    companion object {
+        /** 저장소가 없는 구성(미리보기·테스트): 등록한 단지 없음, 저장은 실패. */
+        val NONE = object : HomeAreaRepository {
+            override val area: Flow<HomeArea?> = kotlinx.coroutines.flow.flowOf(null)
+            override suspend fun save(area: HomeArea): AppResult<Unit> = AppResult.Err(AppError.Storage("내 단지 저장소 없음"))
+            override suspend fun delete(): AppResult<Unit> = AppResult.Err(AppError.Storage("내 단지 저장소 없음"))
+        }
+    }
 }
 
 interface GoalRepository {
@@ -64,6 +92,12 @@ interface GoalRepository {
 interface DriveRepository {
     val sessions: Flow<List<DriveSession>>
     suspend fun startSession(courseId: String, mode: SignalMode): AppResult<DriveSession>
+
+    /**
+     * 이 코스로 세션을 연다. 스냅샷은 넘긴 코스로 남긴다(장소 연습 세션처럼 코스 저장소에 없는 코스도 복기가 읽게).
+     * 기본 구현(시험용 저장소)은 id로 연다.
+     */
+    suspend fun startSession(course: Course, mode: SignalMode): AppResult<DriveSession> = startSession(course.id, mode)
     suspend fun appendEvent(event: DriveEvent): AppResult<Unit>
     /** 감속 시설 판정 한 건(복기 "시설 앞 감속"). 같은 판정이 다시 와도 한 줄만 남는다. 기록을 남기지 않는 시험용 저장소는 무시한다. */
     suspend fun appendFacilityPass(pass: FacilityPass): AppResult<Unit> = AppResult.Ok(Unit)
@@ -72,6 +106,10 @@ interface DriveRepository {
      * [interrupted]: 정상 종료가 아니다(시작 중 취소·주행 루프 오류). 단계 진행과 "지난 주행" 비교에서 빠진다.
      */
     suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double? = null, interrupted: Boolean = false): AppResult<DriveSession>
+
+    /** [finishSession]에 이 주행의 최고 추정 속도([maxSpeedKmh], 모르면 null)를 함께 적는다. 기록을 남기지 않는 시험용 저장소는 버린다. */
+    suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double?, interrupted: Boolean, maxSpeedKmh: Double?): AppResult<DriveSession> =
+        finishSession(sessionId, drivenAlongCourseM, interrupted)
     suspend fun saveFeelings(feelings: List<SegmentFeeling>): AppResult<Unit>
     suspend fun summary(sessionId: String): AppResult<DriveSummary>
     /**
@@ -117,6 +155,8 @@ data class LiveDriveState(
     val guidanceTurn: NextTurn? = null,
     /** 화면 제한속도 표지. 판정 엔진이 쓴 값([com.taraang.app.feedback.TickResult.shownSpeedLimit])을 그대로 받는다. */
     val speedLimit: com.taraang.app.domain.model.ShownSpeedLimit? = null,
+    /** 장소 연습 세션에서 장소를 벗어난 채다(엔진 [com.taraang.app.feedback.TickResult.outsideArea]). 화면은 종료를 제안한다(종료는 하지 않는다). */
+    val outsideArea: Boolean = false,
 )
 
 /** 실차 시작 때 내비 단계에서 알게 된 것. 주행 화면 안내에 쓴다. */

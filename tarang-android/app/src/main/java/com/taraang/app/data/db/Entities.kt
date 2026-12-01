@@ -25,6 +25,8 @@ data class SessionEntity(
     val courseDistanceM: Int? = null,
     /** v2: 코스 경로를 따라 실제로 진행한 거리. 모르면 null. */
     val drivenM: Double? = null,
+    /** v5: 이 주행의 최고 추정 속도(km/h, 평활). 장소 연습 복기가 쓴다. v4 이전 행·위치를 못 받은 주행은 null. */
+    val maxSpeedKmh: Double? = null,
 )
 
 @Entity(
@@ -92,3 +94,20 @@ data class FacilityPassEntity(
     val slowed: Boolean,
     val source: String,
 )
+
+/**
+ * v5: 내 단지(사용자가 등록한 자기 아파트 단지). 한 사람에 하나라 행 id는 늘 [SINGLE_ID]다. 위치는 기기 안에만 있다(서버로 보내지 않는다).
+ * 주행 기록이 아니라 설정에 가까워 기록 전체 삭제는 지우지 않는다(목표 경로와 같다).
+ */
+@Entity(tableName = "home_area")
+data class HomeAreaEntity(
+    @PrimaryKey val id: Int = SINGLE_ID,
+    val centerLat: Double,
+    val centerLon: Double,
+    val radiusM: Int,
+    val createdAtMs: Long,
+) {
+    companion object {
+        const val SINGLE_ID = 1
+    }
+}

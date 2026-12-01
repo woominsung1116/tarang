@@ -16,8 +16,11 @@ private data class CacheEnvelope(val savedAtMs: Long, val body: String)
  */
 class FileCourseCache(private val dir: File) : CourseCacheStore {
 
-    override suspend fun read(level: Int): CachedCourses? = withContext(Dispatchers.IO) {
-        val file = fileFor(level)
+    override suspend fun read(level: Int): CachedCourses? = readFile(fileFor(level))
+
+    override suspend fun write(level: Int, entry: CachedCourses) = writeFile("courses_L$level.json", entry)
+
+    private suspend fun readFile(file: File): CachedCourses? = withContext(Dispatchers.IO) {
         // 우리가 쓴 파일은 한도 안이다. 그보다 크면 손상·변조로 보고 읽지 않는다.
         if (!file.exists() || file.length() > MAX_FILE_BYTES) return@withContext null
         runCatching { CourseJson.json.decodeFromString(CacheEnvelope.serializer(), file.readText()) }
@@ -25,12 +28,12 @@ class FileCourseCache(private val dir: File) : CourseCacheStore {
             ?.let { CachedCourses(it.body, it.savedAtMs) }
     }
 
-    override suspend fun write(level: Int, entry: CachedCourses) = withContext(Dispatchers.IO) {
+    private suspend fun writeFile(name: String, entry: CachedCourses) = withContext(Dispatchers.IO) {
         if (entry.body.length > MAX_BODY_CHARS) error("캐시 본문이 너무 큼")
         dir.mkdirs()
-        val tmp = File(dir, "courses_L$level.json.tmp")
+        val tmp = File(dir, "$name.tmp")
         tmp.writeText(CourseJson.json.encodeToString(CacheEnvelope.serializer(), CacheEnvelope(entry.savedAtMs, entry.body)))
-        if (!tmp.renameTo(fileFor(level))) {
+        if (!tmp.renameTo(File(dir, name))) {
             tmp.delete()
             error("캐시 파일 교체 실패")
         }
@@ -38,7 +41,14 @@ class FileCourseCache(private val dir: File) : CourseCacheStore {
 
     private fun fileFor(level: Int) = File(dir, "courses_L$level.json")
 
+    /** 연습 장소 마지막 성공 응답(4.4). 코스 캐시와 같은 폴더·형식·한도의 파일 하나. */
+    val places: PlaceCacheStore = object : PlaceCacheStore {
+        override suspend fun read(): CachedCourses? = readFile(File(dir, PLACES_FILE))
+        override suspend fun write(entry: CachedCourses) = writeFile(PLACES_FILE, entry)
+    }
+
     private companion object {
+        const val PLACES_FILE = "places.json"
         /** 코스 5개 응답은 수십 KB. 비정상적으로 큰 응답이 저장소를 채우지 않게 막는다. */
         const val MAX_BODY_CHARS = 2_000_000
         /** UTF-8 한글 3바이트 + JSON 이스케이프 여유. */

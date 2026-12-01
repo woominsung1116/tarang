@@ -30,6 +30,9 @@ import java.util.concurrent.TimeUnit
 /** 서버 응답 원문과 해석 결과. 원문은 마지막 성공 캐시에 그대로 쓴다. */
 data class CourseFetch(val body: String, val parsed: ParsedCourses)
 
+/** 연습 장소 응답 원문과 해석 결과(4.4). 원문은 장소 캐시에 그대로 쓴다. */
+data class PlaceFetch(val body: String, val parsed: ParsedPlaces)
+
 /**
  * 코스 서버 클라이언트(ARCHITECTURE.md 4.2): `/v1/courses`(선택 `focus`), `/v1/route-skills`, `/v1/goal-course`.
  * 연결 2초·시도당 8초 제한. GET만 재시도하며, 네트워크 오류(IOException)와 5xx에서만 최대 2회 지수 백오프로 다시 시도한다.
@@ -100,6 +103,21 @@ class CourseApiClient(
                 }
             }
         }
+    }
+
+    /**
+     * 1단계 연습 장소(`/v1/practice-places`, 4.4). 좌표는 소수점 3자리로 반올림해 보낸다. 장소 없음·기능 꺼짐은 404 `NO_PLACE`(→ [AppError.NoCourse]).
+     * 해석은 [PracticePlaceJson]이 하고 검증에 걸린 장소는 버린다.
+     */
+    override suspend fun practicePlaces(origin: LatLng, limit: Int): AppResult<PlaceFetch> {
+        if (!isValidPoint(origin)) return AppResult.Err(AppError.InvalidInput("출발지가 한국 범위 밖"))
+        if (limit !in 1..PracticePlaceJson.MAX_PLACES) return AppResult.Err(AppError.InvalidInput("limit=$limit"))
+        val url = endpoint("/v1/practice-places") {
+            addQueryParameter("lat", round3(origin.lat))
+            addQueryParameter("lon", round3(origin.lon))
+            addQueryParameter("limit", limit.toString())
+        } ?: return AppResult.Err(AppError.InvalidInput("허용되지 않는 서버 주소"))
+        return getWithRetry(url) { body -> PracticePlaceJson.parse(body).map { PlaceFetch(body, it) } }
     }
 
     /** 서버 실패 기억의 열쇠. 주소가 바뀌면 이전 주소의 실패는 쓰지 않는다. */
@@ -208,7 +226,7 @@ class CourseApiClient(
         val err = CourseJson.parseError(body)
         val code = err?.code ?: "HTTP_$status"
         return when (code) {
-            "NO_COURSE" -> AppError.NoCourse(err?.message.orEmpty())
+            "NO_COURSE", "NO_PLACE" -> AppError.NoCourse(err?.message.orEmpty())
             "INVALID_ARGUMENT" -> AppError.InvalidInput(err?.message.orEmpty())
             else -> AppError.Server(status, code, err?.message ?: "HTTP $status")
         }

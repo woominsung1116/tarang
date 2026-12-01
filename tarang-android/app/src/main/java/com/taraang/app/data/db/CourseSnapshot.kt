@@ -7,6 +7,8 @@ import com.taraang.app.domain.model.DataConfidence
 import com.taraang.app.domain.model.Facility
 import com.taraang.app.domain.model.FacilityKind
 import com.taraang.app.domain.model.Maneuver
+import com.taraang.app.domain.model.PracticeArea
+import com.taraang.app.domain.model.PracticeAreaKind
 import com.taraang.app.domain.model.Skill
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -34,6 +36,10 @@ internal object CourseSnapshot {
     @Serializable
     private data class FacilityJson(val kind: String, val at: Point, val alongM: Double)
 
+    /** 장소 연습 세션의 장소. 종류 이름을 모르면(다음 버전) 장소 없는 코스로 읽지 않고 스냅샷 전체를 버린다(경로 없는 코스가 되므로). */
+    @Serializable
+    private data class AreaJson(val center: Point, val radiusM: Double, val kind: String)
+
     @Serializable
     private data class CourseJson(
         val v: Int = 1,
@@ -54,6 +60,8 @@ internal object CourseSnapshot {
         val attributions: List<String> = emptyList(),
         /** 감속 시설(복기 코칭). 옛 스냅샷은 빈 목록. 4단계 목표 코스는 이 스냅샷으로 주행하므로 남겨야 한다. */
         val facilities: List<FacilityJson> = emptyList(),
+        /** 장소 연습 세션(연습 장소·내 단지). 보통 코스·옛 스냅샷은 없다. */
+        val area: AreaJson? = null,
     )
 
     fun encode(course: Course): String = json.encodeToString(
@@ -77,6 +85,7 @@ internal object CourseSnapshot {
             dataNotes = course.dataNotes,
             attributions = course.attributions,
             facilities = course.facilities.map { FacilityJson(it.kind.name, it.position.toPoint(), it.alongM) },
+            area = course.area?.let { AreaJson(it.center.toPoint(), it.radiusM, it.kind.name) },
         ),
     )
 
@@ -101,6 +110,7 @@ internal object CourseSnapshot {
             dataNotes = c.dataNotes,
             attributions = c.attributions,
             facilities = c.facilities.mapNotNull { f -> enumOrNull<FacilityKind>(f.kind)?.let { Facility(it, f.at.toLatLng(), f.alongM) } },
+            area = c.area?.let { a -> PracticeArea(a.center.toLatLng(), a.radiusM, requireNotNull(enumOrNull<PracticeAreaKind>(a.kind))) },
         )
     }.getOrNull()
 

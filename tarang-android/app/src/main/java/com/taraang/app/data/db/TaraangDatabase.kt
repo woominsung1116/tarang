@@ -17,8 +17,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * - 열 추가는 nullable 또는 기본값이 있는 ALTER TABLE, 그 밖의 변경은 새 테이블 생성 → 복사 → 교체 순서로 한다.
  */
 @Database(
-    entities = [SessionEntity::class, EventEntity::class, FeelingEntity::class, GoalEntity::class, FacilityPassEntity::class],
-    version = 4,
+    entities = [SessionEntity::class, EventEntity::class, FeelingEntity::class, GoalEntity::class, FacilityPassEntity::class, HomeAreaEntity::class],
+    version = 5,
     exportSchema = true,
 )
 abstract class TaraangDatabase : RoomDatabase() {
@@ -27,13 +27,14 @@ abstract class TaraangDatabase : RoomDatabase() {
     abstract fun feelingDao(): FeelingDao
     abstract fun goalDao(): GoalDao
     abstract fun facilityPassDao(): FacilityPassDao
+    abstract fun homeAreaDao(): HomeAreaDao
 
     companion object {
         private const val NAME = "taraang.db"
 
         fun create(context: Context): TaraangDatabase =
             Room.databaseBuilder(context.applicationContext, TaraangDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }
@@ -74,6 +75,22 @@ val MIGRATION_3_4_SQL = listOf(
 val MIGRATION_3_4 = object : Migration(3, 4) {
     override fun migrate(db: SupportSQLiteDatabase) {
         MIGRATION_3_4_SQL.forEach(db::execSQL)
+    }
+}
+
+/**
+ * v4 → v5: 내 단지 표(home_area, 행 하나) 추가 + 세션 최고 추정 속도 열(nullable, 기존 행은 null). 기존 행은 그대로다.
+ * SQL은 Room이 내보낸 5.json과 같다(MigrationSqlTest).
+ */
+val MIGRATION_4_5_SQL = listOf(
+    "ALTER TABLE `sessions` ADD COLUMN `maxSpeedKmh` REAL",
+    "CREATE TABLE IF NOT EXISTS `home_area` (`id` INTEGER NOT NULL, `centerLat` REAL NOT NULL, `centerLon` REAL NOT NULL, " +
+        "`radiusM` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+)
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_4_5_SQL.forEach(db::execSQL)
     }
 }
 

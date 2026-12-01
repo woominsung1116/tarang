@@ -22,6 +22,12 @@ object FeedbackMessages {
     /** [limitKmh]는 판정에 쓴 그 지점 제한속도(모르면 30). 20이나 야간 50인 구역에서 "30"이라고 말하지 않게. */
     fun schoolZoneSpeed(limitKmh: Int): String = "어린이보호구역이에요. 시속 $limitKmh 이하로 천천히요."
     const val SPEED_LIMIT = "제한속도보다 빨라요. 조금만 속도를 줄여 주세요."
+
+    /** 장소 연습 세션의 권장 상한 초과. 법정 제한속도가 아니라 "권해요"로 말한다. */
+    fun placeSpeed(capKmh: Int): String = "시속 $capKmh 이하로 천천히 다니는 걸 권해요."
+
+    /** 장소 연습 세션에서 장소를 벗어났다. 종료는 운전자가 정한다. */
+    const val PLACE_LEFT = "연습 장소를 벗어났어요. 연습을 마치려면 주행 종료를 눌러 주세요."
     const val TURN_SIGNAL = "깜빡이를 켜 주세요."
     const val HARD_BRAKE_REPEAT = "브레이크를 조금 일찍, 부드럽게 밟아 보세요."
 

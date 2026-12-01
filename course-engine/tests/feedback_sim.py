@@ -71,6 +71,11 @@ FACILITY_MAX_STEP_M = 50.0
 FACILITY_NAVI_MATCH_M = 25.0
 FACILITY_NAVI_LOST_M = 50.0
 MAX_FACILITIES = 40  # CourseJson.MAX_FACILITIES
+# 장소 연습 세션(FeedbackConfig place*, ARCHITECTURE.md 5장 "장소 연습 세션"). run(area=...)일 때만 돈다.
+PLACE_LOT_CAP_KMH = 10  # 주차장 권장 상한(코칭 가설값, FACT_CHECK 10)
+PLACE_COMPLEX_CAP_KMH = 20  # 아파트 단지 권장 상한(주택건설기준 등에 관한 규정 제26조 설계속도 20)
+PLACE_LEAVE_SUSTAIN_MS = 5_000  # 장소 밖에 이만큼 머물면 종료를 제안한다
+PLACE_CAP = {"PARKING_LOT": PLACE_LOT_CAP_KMH, "HOME_COMPLEX": PLACE_COMPLEX_CAP_KMH}
 # 길 안내(FeedbackConfig guidance*, ARCHITECTURE.md 5장 "길 안내"). run(guidance=True)일 때만 돈다.
 GUIDE_NEAR_LEAD_S = 6.5  # 깜빡이 안내 거리(NAG_M) + 속도 × 이 시간: 알림음 자리·사전 무음 0.4초 + 임박 문장 실측 약 3.8초(31자) + 숨 고르기 약 2.3초
 GUIDE_NEAR_MIN_M = 80.0
@@ -675,6 +680,7 @@ class Result:
     guidance: list = field(default_factory=list)  # (t ms, 종류 near/far/straight/arrive/start/off/back)
     finished_at: int | None = None  # 코스 선 입력으로 코스 끝에 닿은 첫 시각(TickResult.courseFinished)
     facility_passes: list = field(default_factory=list)  # (t ms, FacilityPass) 시설 앞 감속 판정(TickResult.facilityPasses)
+    outside: list = field(default_factory=list)  # (t ms, bool) 장소 연습 세션의 TickResult.outsideArea가 바뀐 시각
 
     def spoken_types(self) -> list[str]:
         return [t for _, t in self.spoken]
@@ -1027,16 +1033,24 @@ GUIDANCE_INPUTS = ("NAVI", "COURSE_LINE")  # 앱 GuidanceInput
 
 
 def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENABLED, hard_spots=(), last_mistakes=(), guidance: bool = GUIDANCE_DEFAULT,
-        guidance_input: str = "NAVI") -> Result:
+        guidance_input: str = "NAVI", area: dict | None = None) -> Result:
     """enabled: 설정에서 켠 피드백 타입(기본값 = 앱 기본 설정). NEW_WARNING은 끌 수 없다.
     꺼진 타입도 규칙 판정·기록(이벤트)은 그대로 하고 말할 후보에서만 뺀다(앱 FeedbackEngine과 같다).
     hard_spots·last_mistakes: CourseMemory(앱은 4단계 코스에서만 채운다, DriveControllerImpl). build_known_spots 참고.
     guidance: 길 안내(설정 guidanceVoice). 입력은 내비가 1순위: 프레임 route가 ACTIVE면 nextTurn이 비어도 내비, 아니면
     nextTurn이 있는 프레임(= TBT 콜백)이 NAVI_TURN_FRESH_MS 안에 있을 때 내비. 그 밖에는 코스 회전 지점.
     guidance_input: 시작 방식(앱 GuidanceInput). "NAVI"(코스를 내비에 넘김, 재생 로그도 이것)면 위 규칙, "COURSE_LINE"(내비에 보내지 않음)이면
-    내비 nextTurn·route를 길 안내·판정 입력으로 쓰지 않고 주의 지점은 지금 구역 안(remainM ≤ 0)만 쓴다. 제한속도는 지금 도로 값이라 그대로 쓴다."""
+    내비 nextTurn·route를 길 안내·판정 입력으로 쓰지 않고 주의 지점은 지금 구역 안(remainM ≤ 0)만 쓴다. 제한속도는 지금 도로 값이라 그대로 쓴다.
+    area: 장소 연습 세션(앱 Course.area) {"lat","lon","radiusM","kind": "PARKING_LOT"|"HOME_COMPLEX"}. 코스 path·maneuvers는 비어 있다.
+    길 안내를 끄고, 내비 제한속도 대신 장소 권장 상한 자체(+여유 없음)로 과속을 보고, 장소 밖에 PLACE_LEAVE_SUSTAIN_MS 머물면
+    ROUTE_GUIDANCE로 한 번 종료를 제안한다(다시 들어오면 풀린다)."""
     assert guidance_input in GUIDANCE_INPUTS, guidance_input
     navi_input = guidance_input == "NAVI"
+    place_cap = PLACE_CAP[area["kind"]] if area is not None else None
+    guidance = guidance and area is None
+    outside_since = None
+    outside_area = False
+    leave_spoken = False
     enabled = enabled | {"NEW_WARNING"}
     res = Result()
     speed_est = SpeedEstimator()
@@ -1167,7 +1181,8 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
         # 시설 앞 감속(FeedbackEngine과 같다): 코스 위 진행 거리는 코스 위에 있을 때만, 주의 지점은 위 school_zone과 같은 목록
         cautions = f["caution"] if navi_input else [c for c in f["caution"] if c["remainM"] <= 0]
         res.facility_passes += [(now, p) for p in fac_judge.update(now, pos, progress_m, not (off_course or beyond), speed, cautions)]
-        navi_limit = f["speedLimitKmh"] if f["speedLimitKmh"] and f["speedLimitKmh"] > 0 else None
+        # 장소 안은 도로가 아니라 내비의 도로 제한속도를 쓰지 않는다(FeedbackEngine과 같다)
+        navi_limit = f["speedLimitKmh"] if f["speedLimitKmh"] and f["speedLimitKmh"] > 0 and place_cap is None else None
         observed_limit = span[2] if span and navi_limit is None and span[3] == "observed" else None
         zone_limit = span[2] if span and navi_limit is None and span[3] == "zone_estimated" else None
         zone_estimated = not inside and zone_limit is not None
@@ -1202,6 +1217,19 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
             g = guide.evaluate(now, g_turn, speed, (not course_source) or joined, course_source and off_course, to_start, remain)
             if g is not None:
                 cands.append(g)
+        # 장소 연습 세션: 장소 밖에 PLACE_LEAVE_SUSTAIN_MS 넘게 있으면 한 번 종료를 제안한다(길 안내 다음, 규칙 앞)
+        if area is not None:
+            was_outside = outside_area
+            if dist((area["lat"], area["lon"]), pos) <= area["radiusM"]:
+                outside_since, outside_area, leave_spoken = None, False, False
+            else:
+                outside_since = now if outside_since is None else outside_since
+                if now - outside_since >= PLACE_LEAVE_SUSTAIN_MS:
+                    outside_area = True
+            if outside_area != was_outside:
+                res.outside.append((now, outside_area))
+            if outside_area and not leave_spoken:
+                cands.append("ROUTE_GUIDANCE")
         # NEW_WARNING
         active = set(f["warnings"])
         if prev_warn is not None:
@@ -1227,9 +1255,10 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
                 emit("SCHOOL_ZONE_SPEEDING")
             if school_over.in_episode and not school_spoken:
                 cands.append("SCHOOL_ZONE_SPEED")
-        # SPEED_LIMIT_SUSTAINED
+        # SPEED_LIMIT_SUSTAINED: 장소 연습 세션은 권장 상한 자체가 기준
         limit = navi_limit or observed_limit
-        if speed_over.update(speed, limit + OVER_LIMIT_KMH if limit else None, now):
+        threshold = float(place_cap) if place_cap is not None else (limit + OVER_LIMIT_KMH if limit else None)
+        if speed_over.update(speed, threshold, now):
             speed_spoken = False
             emit("SPEEDING")
         if speed_over.in_episode and not speed_spoken:
@@ -1289,7 +1318,11 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
             continue
         res.spoken.append((now, c))
         if c in GUIDANCE:
-            res.guidance.append((now, guide.on_spoken(now)))
+            if area is not None:  # 장소 세션은 길 안내가 꺼져 있어 길 안내 후보는 종료 제안뿐이다
+                leave_spoken = True
+                res.guidance.append((now, "place_left"))
+            else:
+                res.guidance.append((now, guide.on_spoken(now)))
             continue
         if c == "NEW_WARNING":
             pending_warn.clear()  # 동시에 켜진 경고는 한 문장으로 말한다(기록은 경고마다)

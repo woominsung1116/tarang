@@ -80,7 +80,7 @@ class MigrationSqlTest {
 
     private fun SqliteTestDb.assertMatchesSchema(version: Int) {
         SqliteTestDb.fromSchema(version).use { fresh ->
-            (if (version >= 4) tables + "facility_passes" else tables).forEach { t ->
+            (tables + listOfNotNull("facility_passes".takeIf { version >= 4 }, "home_area".takeIf { version >= 5 })).forEach { t ->
                 assertEquals("$t columns", fresh.columns(t), columns(t))
                 assertEquals("$t indices", fresh.indices(t), indices(t))
             }
@@ -168,6 +168,52 @@ class MigrationSqlTest {
             assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM sessions"))
             db.assertMatchesSchema(4)
         }
+    }
+
+    @Test
+    fun `v4 to v5 keeps every row, adds the home area and max speed, and matches the exported v5 schema`() {
+        SqliteTestDb.fromSchema(4).use { db ->
+            db.insertV2Rows()
+            db.exec(
+                "INSERT INTO facility_passes (sessionId, seq, kind, timestampMs, speedKmh, limitKmh, slowed, source) " +
+                    "VALUES ('s1', 0, 'SPEED_BUMP', 200, 22.5, 30, 1, 'NAVI')",
+            )
+
+            MIGRATION_4_5_SQL.forEach(db::exec)
+
+            // 옛 주행은 최고 속도를 모른다(null). 다른 값·표는 그대로다.
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM sessions WHERE id = 's1' AND courseDistanceM = 1000 AND drivenM = 800.0 AND maxSpeedKmh IS NULL"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM events WHERE type = 'TURN_SIGNAL_MISSED'"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM feelings WHERE feeling = 'TENSE'"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM goals WHERE id = 'g1'"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM facility_passes"))
+            assertEquals(0L, db.queryLong("SELECT COUNT(*) FROM home_area"))
+            // 내 단지는 한 행(id 고정): 다시 저장하면 덮어쓴다.
+            db.exec("INSERT OR REPLACE INTO home_area (id, centerLat, centerLon, radiusM, createdAtMs) VALUES (1, 35.23, 129.08, 200, 5)")
+            db.exec("INSERT OR REPLACE INTO home_area (id, centerLat, centerLon, radiusM, createdAtMs) VALUES (1, 35.24, 129.09, 300, 6)")
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM home_area WHERE radiusM = 300"))
+            db.exec("UPDATE sessions SET maxSpeedKmh = 18.5 WHERE id = 's1'")
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM sessions WHERE maxSpeedKmh = 18.5"))
+
+            db.assertMatchesSchema(5)
+        }
+    }
+
+    @Test
+    fun `v1 to v5 chain matches the exported v5 schema`() {
+        SqliteTestDb.fromSchema(1).use { db ->
+            db.exec("INSERT INTO sessions (id, courseId, courseLevel, mode, startedAtMs, endedAtMs, interrupted) VALUES ('s1', 'L2-x', 2, 'LIVE', 100, 400000, 0)")
+            (MIGRATION_1_2_SQL + MIGRATION_2_3_SQL + MIGRATION_3_4_SQL + MIGRATION_4_5_SQL).forEach(db::exec)
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM sessions WHERE maxSpeedKmh IS NULL"))
+            db.assertMatchesSchema(5)
+        }
+    }
+
+    @Test
+    fun `v4 schema file is frozen`() {
+        val text = SqliteTestDb.schemaFile(4).readText()
+        assertTrue(text.contains("\"version\": 4"))
+        assertTrue(text.contains("ac83c6fc0fc3008c208a5a7f54064262"))
     }
 
     @Test

@@ -47,10 +47,10 @@ class FakeDriveDb {
             sessions += session
         }
         override suspend fun get(id: String) = sessions.firstOrNull { it.id == id }
-        override suspend fun finish(id: String, endedAtMs: Long, interrupted: Boolean, drivenM: Double?): Int {
+        override suspend fun finish(id: String, endedAtMs: Long, interrupted: Boolean, drivenM: Double?, maxSpeedKmh: Double?): Int {
             val i = sessions.indexOfFirst { it.id == id && it.endedAtMs == null }
             if (i < 0) return 0
-            sessions[i] = sessions[i].copy(endedAtMs = endedAtMs, interrupted = interrupted, drivenM = drivenM)
+            sessions[i] = sessions[i].copy(endedAtMs = endedAtMs, interrupted = interrupted, drivenM = drivenM, maxSpeedKmh = maxSpeedKmh)
             return 1
         }
         override suspend fun previousCompleted(courseId: String, mode: String, before: Long): SessionEntity? =
