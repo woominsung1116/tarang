@@ -172,7 +172,7 @@ assets/map 내장 지도·스타일·글리프(8.1), tools/map 스타일 생성 
 ```
 - 장소가 없으면 404 NO_PLACE(기존 오류 형식). 서버가 이 기능을 끈 경우에도 404다.
 - 앱 요청: 좌표는 소수점 3자리로 반올림, `limit`은 3(`CourseRepositoryImpl.PLACE_LIMIT`). 타임아웃·재시도·실패 기억·캐시는 3장.
-- 앱 검증(`PracticePlaceJson`): 응답 전체를 거부: JSON 아님, `origin`이 한국 범위 밖이거나 숫자 아님, `places`가 배열 아님 또는 5개 초과. 그 장소만 버림: `id`가 `pp-` + 영숫자·`-`·`_`(64자 이하)가 아님, 이름 1~60자(제어 문자 없음)가 아님, 모르는 `kind`, 좌표·입구가 한국 범위 밖, 숫자 자리에 문자열, 소수 면수, 면수 1~100,000 밖, `distanceM` 0~50,000 밖, 불리언 자리에 문자열, `hours` 40자 초과, `approach` 모양이 틀림. 선택 필드는 없거나 null이면 모름이다. `attributions`·`approach.warnings`는 200자 넘는 것을 빼고 앞 10개만. 모르는 필드는 무시한다.
+- 앱 검증(`PracticePlaceJson`): 응답 전체를 거부: JSON 아님, `origin`이 한국 범위 밖이거나 숫자 아님, `places`가 배열 아님 또는 5개 초과. 그 장소만 버림: `id`가 `pp-` + 영숫자·`-`·`_`(64자 이하)가 아님, 이름 1~60자(제어 문자 없음)가 아님, 모르는 `kind`, 좌표·입구가 한국 범위 밖, 숫자 자리에 문자열, 소수 면수, 면수 1~100,000 밖, `distanceM` 0~50,000 밖, 불리언 자리에 문자열, `hours` 60자 초과, `approach` 모양이 틀림. 선택 필드는 없거나 null이면 모름이다. `attributions`·`approach.warnings`는 200자 넘는 것을 빼고 앞 10개만. 모르는 필드는 무시한다.
 - 화면(8장): 이름·거리·지금 운영 중 여부·무료 여부·지하 여부를 아는 값만 보인다. `hours`와 `approach.warnings`(서버 문구 그대로)는 장소 상세에만, `capacity`·`approach.distanceM`·`levelOk`는 그리지 않는다. `attributions`는 받아 세션 스냅샷에 남기고 화면에는 그리지 않는다(8.1).
 
 ## 5. 피드백 규칙 (IDEA 3.4, 3.6)

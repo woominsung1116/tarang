@@ -62,27 +62,43 @@ class PracticePlacesTest {
     }
 
     @Test
-    fun `a broken place is dropped and the others stay`() {
+    fun `a broken required field drops the place and the others stay`() {
         val bad = listOf(
-            place("pp-s", ""","capacity":"120""""), // 숫자 자리에 문자열
-            place("pp-f", ""","capacity":12.5"""), // 소수 면수
-            place("pp-z", ""","capacity":0"""),
-            place("pp-o", ""","free":"true""""), // 불리언 자리에 문자열
             place("pp-n", ""","distanceM":-1"""),
-            place("pp-d", ""","distanceM":"850""""),
-            place("pp-e", ""","entrance":{"lat":48.85,"lon":2.35}"""), // 입구가 한국 밖
+            place("pp-d", ""","distanceM":"850""""), // 숫자 자리에 문자열
             place("pp-l", ""","lat":"35.23""""),
             place("pp-k", ""","kind":"rooftop""""), // 모르는 종류
-            place("pp-a", ""","approach":{"distanceM":10}"""), // levelOk 없음
             place("x1"), // id 규칙(pp-)
-            place("pp-h", ""","hours":"${"가".repeat(41)}""""),
             place("pp-m", ""","name":"""""), // 빈 이름
+            place("pp-w", ""","name":"${"가".repeat(61)}""""), // 이름 60자 초과
+            place("pp-c", ""","name":"주차\u200b장""""), // 서식 문자(Unicode Cf)
         )
         // 뒤의 같은 키가 앞의 값을 덮는다(JSON 해석기 동작): 각 장소는 위 하나만 어긴다.
         val result = parsed(body(*bad.take(4).toTypedArray(), place("pp-ok")))
         assertEquals(listOf("pp-ok"), result.places.map { it.id })
         assertEquals(4, result.dropped)
         bad.forEach { assertTrue(it, parsed(body(it)).places.isEmpty()) }
+        assertEquals("가".repeat(60), parsed(body(place("pp-60", ""","name":"${"가".repeat(60)}""""))).places.single().name)
+    }
+
+    @Test
+    fun `a broken optional field becomes unknown and the place stays`() {
+        fun one(extra: String) = parsed(body(place("pp-x", extra))).places.single()
+        assertNull(one(""","capacity":"120"""").capacity) // 숫자 자리에 문자열
+        assertNull(one(""","capacity":12.5""").capacity) // 소수 면수
+        assertNull(one(""","capacity":0""").capacity)
+        assertNull(one(""","free":"true"""").free) // 불리언 자리에 문자열
+        assertNull(one(""","openNow":1""").openNow)
+        assertNull(one(""","entrance":{"lat":48.85,"lon":2.35}""").entrance) // 입구가 한국 밖
+        assertNull(one(""","approach":{"distanceM":10}""").approach) // levelOk 없음
+        assertNull(one(""","hours":"${"가".repeat(61)}"""").hours) // 60자 초과
+        assertNull(one(""","hours":"평일\u2066 09:00"""").hours) // 서식 문자
+        // 실제 운영 시간 문구(41~60자)는 그대로 받는다(서버와 같은 상한 60자).
+        val long = "평일 09:00-18:00, 토요일 09:00-13:00, 일요일·공휴일 휴무(설·추석 연휴 제외)"
+        assertTrue(long.length in 41..60)
+        assertEquals(long, one(""","hours":"$long"""").hours)
+        // 선택 필드가 틀려도 다른 값은 그대로다.
+        assertEquals(850, one(""","free":"true"""").distanceM)
     }
 
     @Test

@@ -22,9 +22,11 @@ data class ParsedPlaces(val origin: LatLng, val places: List<PracticePlace>, val
 /**
  * 연습 장소 응답(ARCHITECTURE.md 4.4) → 도메인. 서버·캐시 응답은 믿지 않는다(7장 6번).
  * - 응답 전체를 오류로: JSON이 아님, `origin`이 한국 밖·숫자 아님, `places`가 배열이 아니거나 [MAX_PLACES]개를 넘음(계약 위반).
- * - 그 장소만 버림: id(`pp-` + 영숫자·`-`·`_`, ≤[MAX_ID]자), 이름 1~[MAX_NAME]자(제어 문자 없음), 모르는 `kind`, 좌표·입구가 한국 범위 밖,
- *   숫자 자리에 문자열·소수 면수, 면수 1~[MAX_CAPACITY], 거리 0~[MAX_DISTANCE_M]m, 불리언 자리에 문자열, 운영 시간 ≤[MAX_HOURS]자,
- *   접근 경로(`approach`)의 모양이 틀림. 선택 필드는 없거나 null이면 모름(null)이다.
+ * - 그 장소만 버림(필수 필드): id(`pp-` + 영숫자·`-`·`_`, ≤[MAX_ID]자), 이름 1~[MAX_NAME]자(제어·서식 문자 없음), 모르는 `kind`,
+ *   좌표가 한국 범위 밖이거나 숫자 아님, 거리 0~[MAX_DISTANCE_M]m 밖이거나 숫자 아님.
+ * - 그 필드만 모름(null)으로(선택 필드, 장소는 남긴다): 입구 한국 범위 밖, 면수가 1~[MAX_CAPACITY] 정수가 아님, 불리언 자리에 다른 값,
+ *   운영 시간 [MAX_HOURS]자 초과·제어·서식 문자, 접근 경로(`approach`) 모양이 틀림. 없거나 null이어도 모름이다.
+ * - 서식 문자(Unicode Cf: 방향 제어·폭 없는 문자 등)는 화면에서 글자 순서를 뒤집거나 숨길 수 있어 이름·운영 시간에서 받지 않는다.
  * - 출처·접근 경고 문장은 [MAX_TEXT]자 넘는 것을 빼고 앞 [MAX_TEXTS]개만.
  * 모르는 필드는 무시한다(4.2 하위 호환).
  */
@@ -34,7 +36,7 @@ object PracticePlaceJson {
     private const val MAX_NAME = 60
     private const val MAX_CAPACITY = 100_000
     private const val MAX_DISTANCE_M = 50_000
-    private const val MAX_HOURS = 40
+    private const val MAX_HOURS = 60
     private const val MAX_TEXT = 200
     private const val MAX_TEXTS = 10
     private val ID = Regex("pp-[A-Za-z0-9_-]{1,${MAX_ID - 3}}")
@@ -55,19 +57,19 @@ object PracticePlaceJson {
         val id = string(o.getValue("id"))
         require(id.length <= MAX_ID && ID.matches(id))
         val name = string(o.getValue("name")).trim()
-        require(name.length in 1..MAX_NAME && name.none { it.isISOControl() })
+        require(name.length in 1..MAX_NAME && isPlainText(name))
         val kind = PlaceKind.fromWire(string(o.getValue("kind")))
         require(kind != null)
         val position = LatLng(number(o.getValue("lat")), number(o.getValue("lon")))
         require(isValidPoint(position))
-        val entrance = o["entrance"].orNull()?.let { requireNotNull(point(it)) }
-        val capacity = o["capacity"].orNull()?.let { wholeNumber(it).also { c -> require(c in 1..MAX_CAPACITY) } }
-        val free = o["free"].orNull()?.let(::boolean)
-        val openNow = o["openNow"].orNull()?.let(::boolean)
-        val hours = o["hours"].orNull()?.let { string(it).trim().also { h -> require(h.length <= MAX_HOURS && h.none { c -> c.isISOControl() }) } }?.ifEmpty { null }
         val distance = wholeNumber(o.getValue("distanceM"))
         require(distance in 0..MAX_DISTANCE_M)
-        val approach = o["approach"].orNull()?.let { a ->
+        val entrance = optional(o["entrance"]) { requireNotNull(point(it)) }
+        val capacity = optional(o["capacity"]) { wholeNumber(it).also { c -> require(c in 1..MAX_CAPACITY) } }
+        val free = optional(o["free"], ::boolean)
+        val openNow = optional(o["openNow"], ::boolean)
+        val hours = optional(o["hours"]) { string(it).trim().also { h -> require(h.length <= MAX_HOURS && isPlainText(h)) } }?.ifEmpty { null }
+        val approach = optional(o["approach"]) { a ->
             a as JsonObject
             val d = wholeNumber(a.getValue("distanceM"))
             require(d in 0..MAX_DISTANCE_M)
@@ -77,6 +79,12 @@ object PracticePlaceJson {
     }
 
     private fun JsonElement?.orNull(): JsonElement? = this?.takeUnless { it is JsonNull }
+
+    /** 선택 필드: 없거나 null이거나 틀리면 null(장소는 남긴다). */
+    private fun <T> optional(e: JsonElement?, read: (JsonElement) -> T): T? = e.orNull()?.let { runCatching { read(it) }.getOrNull() }
+
+    /** 제어 문자(Cc)·서식 문자(Cf)가 없다. */
+    private fun isPlainText(text: String): Boolean = text.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
 
     private fun point(e: JsonElement): LatLng? = runCatching {
         val o = e as JsonObject
