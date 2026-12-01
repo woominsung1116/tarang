@@ -60,6 +60,16 @@ JUMP_RESET = 3
 STALE_MS = 5_000
 PASSED_FALLBACK_MS = 3_000
 TURN_GAP_HOLD_MS = 2_000  # FeedbackConfig.turnGapHoldMs
+# 시설 앞 감속(FeedbackConfig facility*, ARCHITECTURE.md 5장). 복기 기록만 만들고 말하지 않는다.
+FACILITY_BUMP_SLOW_KMH = 30.0
+FACILITY_CROSSING_SLOW_KMH = 20.0
+FACILITY_PASS_BEFORE_M = 10.0
+FACILITY_PASS_AFTER_M = 5.0
+FACILITY_DEDUP_M = 30.0
+FACILITY_DEDUP_MS = 15_000
+FACILITY_NAVI_MATCH_M = 25.0
+FACILITY_NAVI_LOST_M = 50.0
+MAX_FACILITIES = 40  # CourseJson.MAX_FACILITIES
 # 길 안내(FeedbackConfig guidance*, ARCHITECTURE.md 5장 "길 안내"). run(guidance=True)일 때만 돈다.
 GUIDE_NEAR_LEAD_S = 6.5  # 깜빡이 안내 거리(NAG_M) + 속도 × 이 시간: 알림음 자리·사전 무음 0.4초 + 임박 문장 실측 약 3.8초(31자) + 숨 고르기 약 2.3초
 GUIDE_NEAR_MIN_M = 80.0
@@ -663,6 +673,7 @@ class Result:
     spot_previews: list = field(default_factory=list)  # (t ms, KnownSpot)
     guidance: list = field(default_factory=list)  # (t ms, 종류 near/far/straight/arrive/start/off/back)
     finished_at: int | None = None  # 코스 선 입력으로 코스 끝에 닿은 첫 시각(TickResult.courseFinished)
+    facility_passes: list = field(default_factory=list)  # (t ms, FacilityPass) 시설 앞 감속 판정(TickResult.facilityPasses)
 
     def spoken_types(self) -> list[str]:
         return [t for _, t in self.spoken]
@@ -690,6 +701,139 @@ def past_mistakes(result: Result, feelings=()) -> list[dict]:
             continue
         out.append({"kind": kind, "position": None, "maneuverIndex": index})
     return out
+
+
+def facilities(course: dict) -> list[tuple[str, tuple, float]]:
+    """4.1 facilities 검증(앱 CourseJson.facilities): speedBumps·unsignalizedCrossings만(raised: true면 RAISED_CROSSING).
+    종류마다 ≤40개, 좌표 한국 범위, 0 ≤ alongM ≤ 코스 거리+100, 오름차순, 숫자는 문자열 아님. 어기면 그 종류만 버린다. 진행 거리순 (kind, (lat, lon), alongM)."""
+    obj = course.get("facilities")
+    if not isinstance(obj, dict):
+        return []
+
+    def num(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError
+        return float(v)
+
+    def kind_list(items, kind_of):
+        if not isinstance(items, list) or len(items) > MAX_FACILITIES:
+            return []
+        out = []
+        try:
+            for it in items:
+                lat, lon, along = num(it["lat"]), num(it["lon"]), num(it["alongM"])
+                if not (33.0 <= lat <= 39.0 and 124.0 <= lon <= 132.0) or math.isnan(along) or not 0 <= along <= course["distanceM"] + DISTANCE_SLACK_M:
+                    return []
+                out.append((kind_of(it), (lat, lon), along))
+        except (KeyError, TypeError, ValueError):
+            return []
+        if any(b[2] < a[2] for a, b in zip(out, out[1:])):
+            return []
+        return out
+
+    bumps = kind_list(obj.get("speedBumps"), lambda it: "SPEED_BUMP")
+    crossings = kind_list(obj.get("unsignalizedCrossings"), lambda it: "RAISED_CROSSING" if it.get("raised") is True else "UNSIGNALIZED_CROSSING")
+    return sorted(bumps + crossings, key=lambda f: f[2])
+
+
+class FacilityPass(NamedTuple):
+    kind: str
+    position: tuple | None
+    speed_kmh: float
+    slowed: bool
+    source: str  # NAVI | COURSE
+
+
+def _bump_like(kind):
+    return kind in ("SPEED_BUMP", "RAISED_CROSSING")
+
+
+class FacilityPassJudge:
+    """앱 FacilityPassJudge와 같은 규칙: 시설 앞 10m~뒤 5m의 추정 속도 최고값, 내비 SPEED_BUMP는 남은 거리 - 움직인 거리로 어림,
+    같은 시설(30m·15초 안, 과속방지턱 = 고원식)은 한 번, 코스 시설을 판정할 때 같은 자리를 내비가 재고 있으면 내비에 맡긴다."""
+
+    def __init__(self, facility_list):
+        self.course = [[f, None] for f in facility_list]  # [시설, 최고 속도]
+        self.navi = []  # dict(id, remain, odo, max, crossed, seen)
+        self.finished_ids: set[str] = set()
+        self.judged = []  # (kind, pos, t)
+        self.odo = 0.0
+        self.last_pos = None
+        self.last_cautions = None
+
+    def _est(self, t):
+        return t["remain"] - (self.odo - t["odo"])
+
+    def update(self, now, pos, progress_m, on_course, speed, cautions):
+        if not self.course and not self.navi and not any(c["type"] == "SPEED_BUMP" for c in cautions):
+            return []
+        if pos is not None:
+            if self.last_pos is not None:
+                self.odo += dist(self.last_pos, pos)
+            self.last_pos = pos
+        self.judged = [j for j in self.judged if now - j[2] <= FACILITY_DEDUP_MS]
+        out = []
+        self._navi(now, pos, speed, cautions, out)
+        if on_course and progress_m is not None:
+            self._course(now, progress_m, speed, out)
+        return out
+
+    def _navi(self, now, pos, speed, cautions, out):
+        if cautions != self.last_cautions:
+            self.last_cautions = cautions
+            bumps = [c for c in cautions if c["type"] == "SPEED_BUMP"]
+            self.finished_ids &= {c.get("id", "") for c in bumps}
+            for t in self.navi:
+                t["seen"] = False
+            for c in bumps:
+                cid = c.get("id", "")
+                target = next((t for t in self.navi if not t["seen"] and (
+                    t["id"] == cid if cid else t["id"] == "" and abs(self._est(t) - c["remainM"]) <= FACILITY_NAVI_MATCH_M)), None)
+                if target is None and not (cid and cid in self.finished_ids):
+                    target = {"id": cid, "remain": float(c["remainM"]), "odo": self.odo, "max": None, "crossed": None, "seen": True}
+                    self.navi.append(target)
+                if target is not None:
+                    target.update(remain=float(c["remainM"]), odo=self.odo, seen=True)
+            self.navi = [t for t in self.navi if t["seen"] or self._est(t) <= FACILITY_NAVI_LOST_M]
+        keep = []
+        for t in self.navi:
+            e = self._est(t)
+            if speed is not None and -FACILITY_PASS_AFTER_M <= e <= FACILITY_PASS_BEFORE_M:
+                t["max"] = max(t["max"] or 0.0, speed)
+            if t["crossed"] is None and e <= 0:
+                t["crossed"] = pos
+            if e >= -FACILITY_PASS_AFTER_M:
+                keep.append(t)
+                continue
+            if t["id"]:
+                self.finished_ids.add(t["id"])
+            if t["max"] is not None:
+                self._record("SPEED_BUMP", t["crossed"] or pos, t["max"], "NAVI", now, out)
+        self.navi = keep
+
+    def _course(self, now, progress_m, speed, out):
+        for t in self.course:
+            if t[0][2] - FACILITY_PASS_BEFORE_M > progress_m:
+                break
+            if speed is not None and progress_m <= t[0][2] + FACILITY_PASS_AFTER_M:
+                t[1] = max(t[1] or 0.0, speed)
+        while self.course and progress_m > self.course[0][0][2] + FACILITY_PASS_AFTER_M:
+            (kind, fpos, along), mx = self.course.pop(0)
+            if mx is None:
+                continue
+            ahead = along - progress_m
+            if _bump_like(kind) and any(abs(self._est(t) - ahead) <= FACILITY_DEDUP_M for t in self.navi):
+                continue
+            self._record(kind, fpos, mx, "COURSE", now, out)
+
+    def _record(self, kind, pos, mx, source, now, out):
+        for jk, jp, _ in self.judged:
+            same = jk == kind or (_bump_like(jk) and _bump_like(kind))
+            if same and (jp is None or pos is None or dist(jp, pos) <= FACILITY_DEDUP_M):
+                return
+        self.judged.append((kind, pos, now))
+        limit = FACILITY_BUMP_SLOW_KMH if kind == "SPEED_BUMP" else FACILITY_CROSSING_SLOW_KMH
+        out.append(FacilityPass(kind, pos, mx, mx <= limit, source))
 
 
 MAX_SPEED_LIMITS = 60  # CourseJson.speedLimitSpans와 같은 검증
@@ -788,6 +932,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     navi_course_key: dict[int, int] = {}  # 코스 회전 지점과 맞은 회전 id → 지점 번호(길 안내 열쇠 고정). 코스 선 입력의 회전도 적는다
     matched_by_id: dict[int, tuple] = {}  # 회전 id → 한 번 맞은 (코스 회전 지점, 다음 코스 회전 또는 None)
     spans = speed_limit_spans(course)
+    fac_judge = FacilityPassJudge(facilities(course))
     spot_by_maneuver = {s.maneuver["index"]: s for s in spots if s.maneuver is not None}
 
     # 규칙 상태
@@ -896,6 +1041,9 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
         # 구간 제한속도: 내비 값이 먼저. 없으면 observed만 과속 판정, zone_estimated는 보호구역 안내만(기록 없음).
         # 코스를 벗어나 있으면(이탈 확정 또는 선에서 offCourseM 밖) 진행 거리가 멈춰 있어 그 구간 값을 쓰지 않는다
         span = None if off_course or beyond else span_at(spans, progress_m)
+        # 시설 앞 감속(FeedbackEngine과 같다): 코스 위 진행 거리는 코스 위에 있을 때만, 주의 지점은 위 school_zone과 같은 목록
+        cautions = f["caution"] if navi_input else [c for c in f["caution"] if c["remainM"] <= 0]
+        res.facility_passes += [(now, p) for p in fac_judge.update(now, pos, progress_m, not (off_course or beyond), speed, cautions)]
         navi_limit = f["speedLimitKmh"] if f["speedLimitKmh"] and f["speedLimitKmh"] > 0 else None
         observed_limit = span[2] if span and navi_limit is None and span[3] == "observed" else None
         zone_limit = span[2] if span and navi_limit is None and span[3] == "zone_estimated" else None

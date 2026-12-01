@@ -1,0 +1,262 @@
+{
+ "schemaVersion": 1,
+ "origin": {
+  "lat": 35.231,
+  "lon": 129.084
+ },
+ "generatedAt": "2026-11-26T06:58:49Z",
+ "dataNotes": [],
+ "attributions": [
+  "신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)",
+  "보호구역·사고다발지역: 공공데이터포털(data.go.kr) 전국어린이보호구역·노인장애인보호구역·교통사고다발지역 표준데이터",
+  "차로 수·제한속도: 국토교통부 국가교통정보센터 표준노드링크(2026-10-14), 공공데이터포털(data.go.kr)",
+  "도로 데이터 © OpenStreetMap contributors (ODbL)"
+ ],
+ "courses": [
+  {
+   "id": "L1-35.2310-129.0840-s1002-f7d240c9",
+   "level": 1,
+   "title": "부산대 앞 금강로279번길·부산대학로38번길 우회전 순환 1.3km",
+   "distanceM": 1273,
+   "destination": {
+    "lat": 35.232694,
+    "lon": 129.087527
+   },
+   "path": [
+    [
+     35.232694,
+     129.087527
+    ],
+    [
+     35.232908,
+     129.086347
+    ],
+    [
+     35.233066,
+     129.085573
+    ],
+    [
+     35.233297,
+     129.084902
+    ],
+    [
+     35.233345,
+     129.084741
+    ],
+    [
+     35.233661,
+     129.083987
+    ],
+    [
+     35.233986,
+     129.083439
+    ],
+    [
+     35.234098,
+     129.08325
+    ],
+    [
+     35.234713,
+     129.083848
+    ],
+    [
+     35.235359,
+     129.083846
+    ],
+    [
+     35.235409,
+     129.083862
+    ],
+    [
+     35.235415,
+     129.084055
+    ],
+    [
+     35.235516,
+     129.084495
+    ],
+    [
+     35.235658,
+     129.084697
+    ],
+    [
+     35.235689,
+     129.084993
+    ],
+    [
+     35.235615,
+     129.085507
+    ],
+    [
+     35.235493,
+     129.08621
+    ],
+    [
+     35.235348,
+     129.08699
+    ],
+    [
+     35.235253,
+     129.087571
+    ],
+    [
+     35.23514,
+     129.088183
+    ],
+    [
+     35.234635,
+     129.088047
+    ],
+    [
+     35.233713,
+     129.0878
+    ],
+    [
+     35.232694,
+     129.087527
+    ]
+   ],
+   "waypoints": [
+    [
+     35.235409,
+     129.083862
+    ],
+    [
+     35.23514,
+     129.088183
+    ]
+   ],
+   "maneuvers": [
+    {
+     "index": 0,
+     "skill": "RIGHT_TURN",
+     "street": "금강로279번길",
+     "lat": 35.234098,
+     "lon": 129.08325,
+     "distanceFromStartM": 423.6,
+     "confidence": "UNKNOWN"
+    },
+    {
+     "index": 1,
+     "skill": "SCHOOL_ZONE",
+     "street": "금강로279번길",
+     "lat": 35.235244,
+     "lon": 129.083846,
+     "distanceFromStartM": 570.0,
+     "confidence": "ESTIMATED"
+    },
+    {
+     "index": 2,
+     "skill": "RIGHT_TURN",
+     "street": "",
+     "lat": 35.235409,
+     "lon": 129.083862,
+     "distanceFromStartM": 588.5,
+     "confidence": "UNKNOWN"
+    },
+    {
+     "index": 3,
+     "skill": "RIGHT_TURN",
+     "street": "부산대학로38번길",
+     "lat": 35.23514,
+     "lon": 129.088183,
+     "distanceFromStartM": 995.0,
+     "confidence": "UNKNOWN"
+    }
+   ],
+   "skillCounts": {
+    "RIGHT_TURN": 3,
+    "SCHOOL_ZONE": 1
+   },
+   "warnings": [
+    "어린이보호구역을 지나요 — 시속 30 이하로 천천히",
+    "코스는 지금 위치에서 약 370m 떨어진 곳에서 시작해요"
+   ],
+   "debug": {
+    "seed": 1002,
+    "composed": {
+     "startOffsetM": 372
+    },
+    "penalty": 0,
+    "violations": [],
+    "navMatch": 1.0,
+    "road": {
+     "maxSpeedKmh": 30,
+     "maxSpeedConfidence": "VERIFIED",
+     "matchedShare": 1.0,
+     "speedVerifiedShare": 0.102,
+     "speedEstimatedShare": 0.898,
+     "stretches": {
+      "FAST_ROAD": 0,
+      "WIDE_ROAD": 0,
+      "MULTI_LANE_ROAD": 0
+     }
+    },
+    "notes": [
+     "신호등 정보가 없는 좌회전은 어려운 쪽으로 보고 골랐어요",
+     "어린이보호구역은 학교·유치원 등 시설 주변 150m로 어림한 범위예요",
+     "이 지역은 도로 제한속도 정보가 부족해요"
+    ]
+   },
+   "speedLimits": [
+    {
+     "fromM": 0,
+     "toM": 570,
+     "kmh": 30,
+     "source": "estimated"
+    },
+    {
+     "fromM": 570,
+     "toM": 640,
+     "kmh": 30,
+     "source": "zone_estimated"
+    },
+    {
+     "fromM": 640,
+     "toM": 810,
+     "kmh": 30,
+     "source": "estimated"
+    },
+    {
+     "fromM": 810,
+     "toM": 940,
+     "kmh": 30,
+     "source": "observed"
+    },
+    {
+     "fromM": 940,
+     "toM": 1273,
+     "kmh": 30,
+     "source": "estimated"
+    }
+   ],
+   "facilities": {
+    "speedBumps": [
+     {
+      "lat": 35.2329957,
+      "lon": 129.0859174,
+      "alongM": 150
+     },
+     {
+      "lat": 35.2340788,
+      "lon": 129.0832824,
+      "alongM": 420
+     }
+    ],
+    "unsignalizedCrossings": [
+     {
+      "lat": 35.2354975,
+      "lon": 129.0844145,
+      "alongM": 640
+     },
+     {
+      "lat": 35.2353564,
+      "lon": 129.0869446,
+      "alongM": 880,
+      "raised": true
+     }
+    ]
+   }
+  }
+ ]
+}

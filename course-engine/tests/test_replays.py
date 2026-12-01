@@ -529,6 +529,14 @@ CONFIG_PAIRS = {
     "progressJumpSlackM": "PROGRESS_JUMP_SLACK_M",
     "offCourseSustainMs": "OFF_COURSE_SUSTAIN_MS",
     "schoolZoneAttachM": "SCHOOL_ZONE_ATTACH_M",
+    "facilityBumpSlowKmh": "FACILITY_BUMP_SLOW_KMH",
+    "facilityCrossingSlowKmh": "FACILITY_CROSSING_SLOW_KMH",
+    "facilityPassBeforeM": "FACILITY_PASS_BEFORE_M",
+    "facilityPassAfterM": "FACILITY_PASS_AFTER_M",
+    "facilityDedupM": "FACILITY_DEDUP_M",
+    "facilityDedupMs": "FACILITY_DEDUP_MS",
+    "facilityNaviMatchM": "FACILITY_NAVI_MATCH_M",
+    "facilityNaviLostM": "FACILITY_NAVI_LOST_M",
 }
 
 

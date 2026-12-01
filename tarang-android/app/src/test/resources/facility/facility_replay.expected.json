@@ -1,0 +1,49 @@
+{
+ "replay": "facility_replay.json",
+ "course": "facility_course.json",
+ "courseId": "L1-35.2310-129.0840-s1002-f7d240c9",
+ "facilityPasses": [
+  [
+   24000,
+   "SPEED_BUMP",
+   "NAVI",
+   false,
+   36.6
+  ],
+  [
+   50000,
+   "SPEED_BUMP",
+   "COURSE",
+   true,
+   23.8
+  ],
+  [
+   78500,
+   "UNSIGNALIZED_CROSSING",
+   "COURSE",
+   false,
+   35.7
+  ],
+  [
+   99500,
+   "RAISED_CROSSING",
+   "COURSE",
+   false,
+   48.0
+  ],
+  [
+   120000,
+   "SPEED_BUMP",
+   "NAVI",
+   false,
+   38.0
+  ]
+ ],
+ "events": {
+  "HARD_BRAKE": 3,
+  "NEW_WARNING": 1,
+  "SCHOOL_ZONE_SPEEDING": 1,
+  "TURN_SIGNAL_MISSED": 1,
+  "TURN_SIGNAL_OK": 2
+ }
+}
