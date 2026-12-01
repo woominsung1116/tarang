@@ -300,6 +300,25 @@
     <string name="review_place_speed">시속 %1$d</string>
     <string name="review_place_first">이 장소 첫 연습이에요. 다음 연습부터 지난번과 비교해 드려요.</string>
 
+    <!-- 주차 연습(ARCHITECTURE.md 5장 "주차 연습") -->
+    <string name="parking_open">주차 연습</string>
+    <string name="parking_title">주차 연습</string>
+    <string name="parking_body">P단에 둔 채 시작해요.</string>
+    <string name="parking_kind_exit">출차</string>
+    <string name="parking_side_bay">칸 방향</string>
+    <string name="parking_side_curb">연석 방향</string>
+    <string name="parking_side_turn">꺾을 방향</string>
+    <string name="parking_start">시작</string>
+    <string name="review_parking_shuttles">전후진 전환</string>
+    <string name="review_parking_time">걸린 시간</string>
+    <string name="review_parking_reverse_stops">후진 중 정지</string>
+    <string name="review_parking_stopped_steers">멈춘 채 핸들</string>
+    <string name="review_parking_seconds">%1$d초</string>
+    <string name="review_parking_first">이 연습 첫 기록이에요. 다음부터 지난번과 비교해 드려요.</string>
+    <string name="review_parking_change">%1$s %2$s → %3$s</string>
+    <string name="review_parking_same">지난번과 같은 결과예요.</string>
+    <string name="review_parking_center">다음엔 P단 전에 핸들을 가운데로 두세요.</string>
+
     <!-- 지도 -->
     <string name="osm_attribution">© OpenStreetMap</string>
 </resources>

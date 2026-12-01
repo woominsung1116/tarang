@@ -10,6 +10,8 @@ import com.taraang.app.di.AppContainer
 import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.Daylight
 import com.taraang.app.domain.model.HomeArea
+import com.taraang.app.domain.model.ParkingSetup
+import com.taraang.app.domain.model.withParking
 import com.taraang.app.domain.model.PracticePlace
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.domain.model.toPracticeCourse
@@ -83,10 +85,13 @@ class PlaceDetailViewModel(
 
     fun dismissError() = _state.update { it.copy(errorMessage = null) }
 
-    /** 장소 연습 세션 시작. 실패하면(차량 신호 등) 문구만 띄우고 화면에 남는다. 빠른 두 번 탭은 한 번만. */
-    fun startPractice() {
+    /**
+     * 장소 연습 세션 시작. [parking]이 있으면 그 장소에서 주차 연습(코스 id·이름에 종류를 붙인다, 단계 안내는 엔진).
+     * 실패하면(차량 신호 등) 문구만 띄우고 화면에 남는다. 빠른 두 번 탭은 한 번만.
+     */
+    fun startPractice(parking: ParkingSetup? = null) {
         val current = _state.value
-        val course = current.course ?: return
+        val course = current.course?.let { c -> parking?.let(c::withParking) ?: c } ?: return
         if (current.starting || current.sendingToNavi) return
         _state.update { it.copy(starting = true, errorMessage = null) }
         viewModelScope.launch {

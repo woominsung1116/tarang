@@ -117,6 +117,17 @@ class PlaceScreensTest {
     }
 
     @Test
+    fun `parking practice starts from the place with the chosen kind and side`() {
+        val controller = ScriptedDriveController()
+        val container = TestContainer(courseRepository = courses, driveController = controller)
+        HomeViewModel(container, requestedLevel = 1)
+        val vm = PlaceDetailViewModel(container, "pp-1", "내 단지")
+        vm.startPractice(com.taraang.app.domain.model.ParkingSetup(com.taraang.app.domain.model.ParkingManeuver.REVERSE_BAY, com.taraang.app.domain.model.ParkingSide.LEFT))
+        assertEquals("P-pp-1~park-REVERSE_BAY-LEFT", controller.starts.single().first)
+        assertEquals(SignalMode.LIVE, controller.starts.single().second)
+    }
+
+    @Test
     fun `place detail shows the error and stays when the drive cannot start or navi fails`() {
         val controller = ScriptedDriveController(startResult = AppResult.Err(AppError.Unexpected("x")))
         val container = TestContainer(

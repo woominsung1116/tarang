@@ -131,6 +131,8 @@ fun ReviewScreen(
                 Modifier.padding(horizontal = ScreenGutter),
             )
             // 장소 연습(연습 장소·내 단지)은 경로·회전이 없어 따로 그린다: 연습 시간·최고 속도·급제동과 지난번.
+            // 주차 연습은 그 숫자(전후진 전환·걸린 시간·후진 중 정지·멈춘 채 핸들)와 지난번, 문장은 가장 크게 달라진 것 하나.
+            summary.parking != null -> ParkingReviewBody(summary, onPracticeLevel)
             summary.course?.isPracticeArea == true -> PlaceReviewBody(summary, state, onPracticeLevel)
             else -> ReviewBody(summary, state, onFeeling, onPracticeLevel)
         }
@@ -232,6 +234,84 @@ private fun PlaceReviewBody(summary: DriveSummary, state: ReviewUiState, onPract
             }
             NextCourse(summary, null, onPracticeLevel, Modifier.padding(start = gutter, end = gutter, top = 16.dp, bottom = 24.dp))
         }
+    }
+}
+
+@Composable
+private fun ParkingReviewBody(summary: DriveSummary, onPracticeLevel: (Int) -> Unit) {
+    val review = remember(summary) { ReviewSummary.parking(summary) } ?: return
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val gutter = if (maxWidth >= UiConfig.WideLayoutMinWidth) ScreenGutter else NarrowGutter
+        val columns = if (maxWidth >= UiConfig.WideLayoutMinWidth) 4 else 2
+        Column(Modifier.fillMaxSize()) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().fadingVerticalScroll().padding(start = gutter, end = gutter, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                SessionHeader(summary, showDuration = false)
+                Text(parkingHeadline(review), style = TaraangDisplay.Hero.koreanPhrase, color = Graphite)
+                if (review.endStraight == false) {
+                    Text(stringResource(R.string.review_parking_center), style = MaterialTheme.typography.bodyLarge.koreanPhrase, color = Graphite2)
+                }
+                review.cells.chunked(columns).forEachIndexed { rowIndex, row ->
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        row.forEachIndexed { i, cell ->
+                            if (i > 0) VerticalRule(Modifier.fillMaxHeight().padding(vertical = 8.dp))
+                            val body: @Composable ColumnScope.(Boolean) -> Unit = { onGraphite ->
+                                val center = Modifier.align(Alignment.CenterHorizontally)
+                                Text(parkingLabel(cell.metric), style = TaraangDisplay.RowSub.koreanPhrase, fontWeight = FontWeight.SemiBold, color = if (onGraphite) White else Graphite, modifier = center)
+                                Text(parkingValue(cell.metric, cell.now), style = TaraangDisplay.Metric.tabular, color = if (onGraphite) White else Graphite, modifier = center.padding(vertical = 4.dp))
+                                if (review.hasBefore) {
+                                    Text(
+                                        stringResource(R.string.review_compare_before, parkingValue(cell.metric, cell.before)),
+                                        style = MaterialTheme.typography.bodyMedium.tabular.koreanPhrase,
+                                        color = if (onGraphite) OnGraphite2 else Graphite2,
+                                        modifier = center,
+                                    )
+                                }
+                            }
+                            if (rowIndex == 0 && i == 0) {
+                                GraphiteBlock(Modifier.weight(1f).fillMaxHeight(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp)) { body(true) }
+                            } else {
+                                Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 20.dp)) { body(false) }
+                            }
+                        }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            NextCourse(summary, null, onPracticeLevel, Modifier.padding(start = gutter, end = gutter, top = 16.dp, bottom = 24.dp))
+        }
+    }
+}
+
+@Composable
+private fun parkingLabel(metric: ReviewSummary.ParkingMetric): String = stringResource(
+    when (metric) {
+        ReviewSummary.ParkingMetric.SHUTTLES -> R.string.review_parking_shuttles
+        ReviewSummary.ParkingMetric.TIME -> R.string.review_parking_time
+        ReviewSummary.ParkingMetric.REVERSE_STOPS -> R.string.review_parking_reverse_stops
+        ReviewSummary.ParkingMetric.STOPPED_STEERS -> R.string.review_parking_stopped_steers
+    },
+)
+
+@Composable
+private fun parkingValue(metric: ReviewSummary.ParkingMetric, value: Int?): String = when {
+    value == null -> "–"
+    metric == ReviewSummary.ParkingMetric.TIME -> stringResource(R.string.review_parking_seconds, value)
+    else -> stringResource(R.string.count_times, value)
+}
+
+/** 결론 한 줄: 첫 기록이면 그 안내, 아니면 가장 크게 달라진 지표 하나("전후진 전환 4회 → 2회"), 같으면 그 말. */
+@Composable
+private fun parkingHeadline(review: ReviewSummary.ParkingReview): String {
+    val change = review.change
+    return when {
+        !review.hasBefore -> stringResource(R.string.review_parking_first)
+        change != null -> stringResource(
+            R.string.review_parking_change, parkingLabel(change.metric), parkingValue(change.metric, change.before), parkingValue(change.metric, change.now),
+        )
+        else -> stringResource(R.string.review_parking_same)
     }
 }
 

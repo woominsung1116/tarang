@@ -33,6 +33,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.toRoute
 import com.taraang.app.R
 import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.ParkingManeuver
+import com.taraang.app.domain.model.ParkingSetup
+import com.taraang.app.domain.model.ParkingSide
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import com.taraang.app.ui.components.SegmentedChoice
+import com.taraang.app.ui.components.TaraangDialog
 import com.taraang.app.domain.model.PracticePlace
 import com.taraang.app.ui.Format
 import com.taraang.app.ui.UiConfig
@@ -79,7 +87,7 @@ fun PlaceDetailDestination(onBack: () -> Unit, onDriveStarted: () -> Unit, onEdi
             }
         }
     }
-    PlaceDetailScreen(state, onBack, vm::startPractice, vm::sendEntranceToNavi, vm::dismissError, onEditHomeArea)
+    PlaceDetailScreen(state, onBack, { vm.startPractice() }, vm::sendEntranceToNavi, vm::dismissError, onEditHomeArea, onStartParking = vm::startPractice)
 }
 
 /**
@@ -94,7 +102,9 @@ fun PlaceDetailScreen(
     onSendToNavi: () -> Unit,
     onDismissError: () -> Unit,
     onEditHomeArea: () -> Unit = {},
+    onStartParking: (ParkingSetup) -> Unit = {},
 ) {
+    var parkingOpen by rememberSaveable { mutableStateOf(false) }
     val course = state.course
     ScreenScaffold(title = course?.title ?: stringResource(R.string.place_title), onBack = onBack) {
         when {
@@ -108,9 +118,67 @@ fun PlaceDetailScreen(
                 body = stringResource(R.string.place_not_found_body),
                 action = { SecondaryButton(stringResource(R.string.action_back_home), onBack) },
             )
-            else -> PlaceBody(course, state, onStart, onSendToNavi, onDismissError, onEditHomeArea)
+            else -> PlaceBody(course, state, onStart, onSendToNavi, onDismissError, onEditHomeArea, onOpenParking = { parkingOpen = true })
         }
     }
+    if (parkingOpen && course != null) {
+        ParkingDialog(
+            starting = state.starting,
+            onStart = {
+                parkingOpen = false
+                onStartParking(it)
+            },
+            onDismiss = { parkingOpen = false },
+        )
+    }
+}
+
+/**
+ * 주차 연습 고르기(P단 화면에서만 연다): 종류(후진 직각·전면·평행·출차, 출차면 어느 자리에서) → 방향 → 시작.
+ * 방향 이름은 종류마다 뜻이 다르다(칸, 연석, 꺾을 쪽). 고른 값은 화면 회전에도 남는다.
+ */
+@Composable
+private fun ParkingDialog(starting: Boolean, onStart: (ParkingSetup) -> Unit, onDismiss: () -> Unit) {
+    var kind by rememberSaveable { mutableStateOf(ParkingManeuver.REVERSE_BAY) }
+    var side by rememberSaveable { mutableStateOf(ParkingSide.RIGHT) }
+    val kinds = listOf(ParkingManeuver.REVERSE_BAY, ParkingManeuver.FORWARD_BAY, ParkingManeuver.PARALLEL, null)
+    val exits = ParkingManeuver.entries.filter { it.exit }
+    val exitLabel = stringResource(R.string.parking_kind_exit)
+    TaraangDialog(
+        title = stringResource(R.string.parking_title),
+        onDismiss = onDismiss,
+        body = stringResource(R.string.parking_body),
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                SegmentedChoice(
+                    kinds,
+                    if (kind.exit) null else kind,
+                    label = { it?.label ?: exitLabel },
+                    onSelect = { kind = it ?: ParkingManeuver.EXIT_FORWARD },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (kind.exit) {
+                    SegmentedChoice(exits, kind, label = { it.label }, onSelect = { kind = it }, modifier = Modifier.fillMaxWidth())
+                }
+                Text(
+                    stringResource(
+                        when {
+                            kind == ParkingManeuver.PARALLEL || kind == ParkingManeuver.EXIT_PARALLEL -> R.string.parking_side_curb
+                            kind.exit -> R.string.parking_side_turn
+                            else -> R.string.parking_side_bay
+                        },
+                    ),
+                    style = TaraangDisplay.RowSub,
+                    color = Graphite,
+                )
+                SegmentedChoice(ParkingSide.entries, side, label = { it.label }, onSelect = { side = it }, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        buttons = {
+            SecondaryButton(stringResource(R.string.action_cancel), onDismiss, Modifier.weight(1f))
+            PrimaryButton(stringResource(R.string.parking_start), { onStart(ParkingSetup(kind, side)) }, Modifier.weight(1f), loading = starting)
+        },
+    )
 }
 
 @Composable
@@ -121,6 +189,7 @@ private fun PlaceBody(
     onSendToNavi: () -> Unit,
     onDismissError: () -> Unit,
     onEditHomeArea: () -> Unit,
+    onOpenParking: () -> Unit,
 ) {
     val area = course.area ?: return
     val ring = remember(area) { area.ring() }
@@ -140,7 +209,7 @@ private fun PlaceBody(
                 Spacer(Modifier.width(48.dp))
                 Column(Modifier.weight(0.58f).fillMaxHeight()) {
                     Column(Modifier.weight(1f).fadingVerticalScroll()) { PlaceInfo(state, onEditHomeArea) }
-                    StartPanel(state, onStart, onSendToNavi, onDismissError)
+                    StartPanel(state, onStart, onSendToNavi, onDismissError, onOpenParking)
                 }
             }
         } else {
@@ -150,7 +219,7 @@ private fun PlaceBody(
                     Spacer(Modifier.height(24.dp))
                     PlaceInfo(state, onEditHomeArea)
                 }
-                StartPanel(state, onStart, onSendToNavi, onDismissError)
+                StartPanel(state, onStart, onSendToNavi, onDismissError, onOpenParking)
             }
         }
     }
@@ -201,7 +270,7 @@ private fun PlaceInfo(state: PlaceDetailUiState, onEditHomeArea: () -> Unit) {
 
 /** 아래 고정: 오류 → 시간대 안내(어두울 때만) → 주차 중 한 줄 → [내비로 입구까지 안내] [여기서 연습 시작]. */
 @Composable
-private fun StartPanel(state: PlaceDetailUiState, onStart: () -> Unit, onSendToNavi: () -> Unit, onDismissError: () -> Unit) {
+private fun StartPanel(state: PlaceDetailUiState, onStart: () -> Unit, onSendToNavi: () -> Unit, onDismissError: () -> Unit, onOpenParking: () -> Unit) {
     Column(Modifier.padding(top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         state.errorMessage?.let { message ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -212,6 +281,13 @@ private fun StartPanel(state: PlaceDetailUiState, onStart: () -> Unit, onSendToN
         if (state.night) NoteBox(listOf(stringResource(R.string.night_notice)), icon = Icons.Outlined.DarkMode)
         Text(stringResource(R.string.place_hint), style = MaterialTheme.typography.bodySmall.koreanPhrase, color = Graphite2)
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            SecondaryButton(
+                stringResource(R.string.parking_open),
+                onOpenParking,
+                Modifier.weight(1f),
+                enabled = !state.starting && !state.sendingToNavi,
+                size = ButtonSize.Large,
+            )
             if (state.canSendToNavi) {
                 SecondaryButton(
                     stringResource(R.string.place_send_entrance),

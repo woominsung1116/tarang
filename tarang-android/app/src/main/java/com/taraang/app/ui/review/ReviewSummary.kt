@@ -166,6 +166,33 @@ object ReviewSummary {
         return PlaceReview(now, before, headline)
     }
 
+    /** 주차 연습 복기 지표(조사 문서 5.3). 모두 적을수록 나은 쪽이다(시간은 초, 반올림). */
+    enum class ParkingMetric { SHUTTLES, TIME, REVERSE_STOPS, STOPPED_STEERS }
+
+    /** 한 지표의 이번 값과 지난번 값(지난번이 없거나 모르면 null). */
+    data class ParkingCell(val metric: ParkingMetric, val now: Int?, val before: Int?)
+
+    /** [change]: 지난번과 가장 크게 달라진 지표 하나(복기 문장은 하나만). 같거나 견줄 수 없으면 null. */
+    data class ParkingReview(val cells: List<ParkingCell>, val hasBefore: Boolean, val change: ParkingCell?, val endStraight: Boolean?)
+
+    fun parking(summary: DriveSummary): ParkingReview? {
+        val now = summary.parking ?: return null
+        val before = summary.previous?.parking
+        fun values(r: com.taraang.app.domain.model.ParkingResult) = mapOf(
+            ParkingMetric.SHUTTLES to r.shuttles,
+            ParkingMetric.TIME to r.durationMs?.let { (it / 1000.0).roundToInt() },
+            ParkingMetric.REVERSE_STOPS to r.reverseStops,
+            ParkingMetric.STOPPED_STEERS to r.stoppedSteers,
+        )
+        val n = values(now)
+        val b = before?.let(::values)
+        val cells = ParkingMetric.entries.map { ParkingCell(it, n[it], b?.get(it)) }
+        // 가장 크게 달라진 것: 지난번 대비 변화 비율(지난번 0이면 변화량), 같으면 지표 순서가 앞선 것.
+        val change = cells.filter { it.now != null && it.before != null && it.now != it.before }
+            .maxByOrNull { c -> kotlin.math.abs(c.now!! - c.before!!).toDouble() / maxOf(c.before, 1) }
+        return ParkingReview(cells, before != null, change, now.endStraight)
+    }
+
     private fun countTrend(type: DriveEventType, now: Int, before: Int?): Trend = when {
         before == null -> Trend.FIRST
         type !in FEWER_IS_BETTER -> Trend.NEUTRAL
