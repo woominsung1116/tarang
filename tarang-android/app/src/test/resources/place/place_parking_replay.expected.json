@@ -9,7 +9,8 @@
  "parking": {
   "maneuver": "REVERSE_BAY",
   "side": "RIGHT",
-  "previous": 0
+  "previous": 0,
+  "reverseCorrections": true
  },
  "steeringMaxDeg": 34.0,
  "said": [

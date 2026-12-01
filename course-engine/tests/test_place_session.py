@@ -157,3 +157,86 @@ def test_place_speed_advice_is_said_once_per_session():
     r = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area=expected["area"])
     assert r.spoken_types().count("SPEED_LIMIT_SUSTAINED") == 1
     assert r.event_types().count("SPEEDING") >= 2
+
+
+# --- 손으로 쓴 불변식(기대 파일 값과 별개): 두 구현에 같은 설계 결함이 있으면 기대 파일 맞춤만으로는 못 잡는다 ---
+
+STEP_KEYS = ("step", "intro", "retry", "done", "done_center")
+CONTINUOUS = ("continuous_reverse_bay_right", "continuous_forward_bay_left", "continuous_parallel_right",
+              "continuous_exit_forward_left", "continuous_exit_reverse_right", "continuous_exit_parallel_left")
+
+
+def _scenes():
+    data = json.loads((FIXTURE / "place_parking_scenes.expected.json").read_text())
+    return data, {sc["name"]: sc for sc in data["scenes"]}
+
+
+def _rerun(data, sc):
+    """기대 파일이 아니라 지금 시뮬레이터로 장면을 돌린다(불변식은 구현을 본다)."""
+    p = sc["parking"]
+    course = {"id": f"P-fixture~park-{p['maneuver']}-{p['side']}", "level": 1, "distanceM": 0, "path": [], "maneuvers": []}
+    m = sc["steeringMaxDeg"]
+    return feedback_sim.run(course, sc["frames"], guidance_input="COURSE_LINE", area=data["area"], parking=p,
+                            steering_max=m if 10.0 <= m <= 60.0 else None)
+
+
+def test_continuous_correct_parking_has_no_correction_and_completes():
+    """멈추지 않고 이어서 한 올바른 조작(종류 6개): 반대 조향 교정·세기가 없고, 끝까지 가고, 같은 단계 문장을 되풀이하지 않는다."""
+    data, by = _scenes()
+    assert {by[n]["parking"]["maneuver"] for n in CONTINUOUS} == {
+        "REVERSE_BAY", "FORWARD_BAY", "PARALLEL", "EXIT_FORWARD", "EXIT_REVERSE", "EXIT_PARALLEL"}
+    for name in CONTINUOUS:
+        r = _rerun(data, by[name])
+        keys = [k for _, k in r.parking]
+        assert all(k[0] != "wrong" for k in keys), (name, keys)
+        assert r.parking_result["wrongWay"] == 0, name
+        assert r.parking_result["completed"] is True, (name, keys)
+        assert r.parking_result["signalLost"] is False, name
+        steps = [k for k in keys if k[0] == "step"]
+        assert len(steps) == len(set(steps)), (name, keys)
+
+
+def test_step_lines_only_while_the_car_stands():
+    """모든 장면: 단계 문장은 차속이 있으면 |v| < 0.3m/s, 없으면 브레이크나 P·N일 때만 나온다(N단에서 굴러가는 중은 멈춤이 아니다)."""
+    data, by = _scenes()
+    for sc in data["scenes"]:
+        r = _rerun(data, sc)
+        frames = {f["t"]: f for f in sc["frames"]}
+        for t, k in r.parking:
+            if k[0] not in STEP_KEYS:
+                continue
+            f = frames[t]
+            if "speedMps" in f:
+                assert abs(f["speedMps"]) < feedback_sim.PARKING_STILL_MPS or f.get("gear") == "P", (sc["name"], t, k)
+            else:
+                assert f["brake"] is True or f.get("gear") in ("P", "N"), (sc["name"], t, k)
+    assert any(f.get("gear") == "N" and f.get("speedMps", 0) > 0.3 for f in by["neutral_rolling_with_speed"]["frames"])
+
+
+def test_dropped_correction_is_retried_once_while_it_still_holds():
+    """말하는 중이라 1.5초 뒤 버려진 반대 조향 교정은 조건이 이어지면 한 번 다시 건다: 말이 끝난 뒤 정확히 한 번."""
+    data, by = _scenes()
+    sc = by["wrong_while_speaking"]
+    r = _rerun(data, sc)
+    speaking_end = max(f["t"] for f in sc["frames"] if f.get("speaking")) + 500
+    wrong = [t for t, k in r.parking if k[0] == "wrong"]
+    assert len(wrong) == 1 and wrong[0] >= speaking_end, wrong
+    assert r.parking_result["wrongWay"] == 1
+
+
+def test_reverse_corrections_are_off_by_default():
+    """실차 확인 전 기본: R단에서는 교정(반대예요·핸들 가운데로·바퀴 정렬)을 말하지 않는다. 반대 조향은 복기에 센다."""
+    data, by = _scenes()
+    sc = by["reverse_corrections_off"]
+    assert sc["parking"]["reverseCorrections"] is False
+    r = _rerun(data, sc)
+    frames = {f["t"]: f for f in sc["frames"]}
+    assert all(not (k[0] in ("wrong", "center", "wheels") and frames[t].get("gear") == "R") for t, k in r.parking)
+    assert r.parking_result["wrongWay"] == 1
+    # 같은 프레임에 교정을 켜면 말한다(끈 것이 교정 규칙 자체를 바꾸지 않는다).
+    on = _rerun(data, {**sc, "parking": {**sc["parking"], "reverseCorrections": True}})
+    assert [k for _, k in on.parking if k[0] == "wrong"] == [("wrong", "RIGHT")]
+    assert feedback_sim.PARKING_REVERSE_CORRECTIONS_DEFAULT is False
+    from test_replays import KOTLIN_CONFIG
+
+    assert "val parkingReverseCorrections: Boolean = false," in KOTLIN_CONFIG.read_text()

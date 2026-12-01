@@ -22,6 +22,10 @@ android {
         // 개발 빌드에서 켜려면 ./gradlew -Ptarang.parkingPractice=true assembleDebug.
         val parkingPractice = (project.findProperty("tarang.parkingPractice") as String?)?.toBoolean() ?: false
         buildConfigField("boolean", "PARKING_PRACTICE", parkingPractice.toString())
+        // R단 주차 교정(반대예요·핸들 가운데로·바퀴 정렬): RSPA·근접 경고 상태를 읽을 수 없어 실차에서 겹치지 않음을 확인하기 전까지 끔.
+        // 켜려면 -Ptarang.parkingReverseCorrections=true (ARCHITECTURE.md 5장 "주차 연습"의 스위치 조건).
+        val parkingReverseCorrections = (project.findProperty("tarang.parkingReverseCorrections") as String?)?.toBoolean() ?: false
+        buildConfigField("boolean", "PARKING_REVERSE_CORRECTIONS", parkingReverseCorrections.toString())
     }
 
     // 공모전 제출용 release APK는 실행 가능해야 하므로 debug 키로 서명한다. 실제 배포 시 교체.

@@ -26,9 +26,16 @@ enum class ParkingStep {
  *   [FeedbackConfig.parkingSettledFallbackMs] 밟고 그 사이 핸들이 [FeedbackConfig.parkingStopSteerDeg]보다 덜 움직였을 때다(나눠 밟기를 멈춤으로
  *   보지 않게). 원페달·크리프 끔은 브레이크 없이 서므로 이때는 P·N에서만 멈춤을 안다(실차 확인 목록).
  *
+ * 차속이 있으면 N단도 차속으로 본다(N에서 굴러가는 것은 멈춤이 아니다).
+ *
+ * 멈추지 않고 이어서 해도 된다: 후진 회전 단계에서 목표 쪽으로 돌린 채 움직였다가 가운데로 풀며(지나도) 움직이면 그 단계는 한 것으로 보고
+ * 넘어간다. 멈췄을 때 끝 조건이 틀려도 그 단계에서 조건을 한 번이라도 채웠으면 단계 문장을 되풀이하지 않는다.
+ *
  * 말하기: 단계 문장은 멈춰 있을 때만, 단계마다 [FeedbackConfig.parkingMaxRepeats]번까지. 움직이는 중에는 교정 한 마디만
- * ("반대예요, 오른쪽", "핸들 가운데로", "바퀴 정렬"). RSPA·서라운드 뷰가 켜졌는지 알 수 없어 교정은 보수적으로 둔다("멈추세요"는 하지 않는다).
- * 교정은 [FeedbackConfig.parkingCorrectionStaleMs]가 지나면 버린다. 처음 [FeedbackConfig.parkingIntroSessions]번의 연습만 후진 소개·
+ * ("반대예요, 오른쪽", "핸들 가운데로", "바퀴 정렬"). 반대 조향은 그 단계에서 목표 쪽으로 아직 돌린 적이 없을 때만 본다.
+ * RSPA·근접 경고가 켜졌는지 알 수 없어 R단 교정은 [FeedbackConfig.parkingReverseCorrections]일 때만 말한다("멈추세요"는 하지 않는다, 세기는 늘).
+ * 교정은 [FeedbackConfig.parkingCorrectionStaleMs]가 지나면 버리고, 버린 교정은 조건이 이어지는 동안 한 번 다시 건다. "말했다" 표시는
+ * [onSpoken]에서 한다. 처음 [FeedbackConfig.parkingIntroSessions]번의 연습만 후진 소개·
  * "핸들 가운데로"를 말한다. 시작한 뒤 기어·조향·브레이크가 끊기면 결과에 표시한다([ParkingResult.signalLost]).
  *
  * 한 코루틴에서만 부른다. [update]가 낸 문장을 실제로 말했으면 [onSpoken]을 부른다.
@@ -64,14 +71,19 @@ class ParkingCoach(
     private var repeats = 0
     private var deferred = false
     private var turnedInStep = false
+    /** 이 단계의 끝 조건([goal])을 한 번이라도 채웠다. */
+    private var metInStep = false
     private var wasOffCenter = false
     private var alignCued = false
     private var wrongSince: Long? = null
     private var wrongCounted = false
-    private var wrongSaidAt: Long? = null
+    private var wrongSpoken = false
     private var offCenterSince: Long? = null
+    private var centerQueued = false
     private var centerSaid = false
     private var introSaid = false
+    /** 말하지 못하고 버린 교정(다시 걸 후보). */
+    private val dropped = mutableMapOf<Cue, String>()
 
     // 복기
     private var firstDriveAt: Long? = null
@@ -89,7 +101,9 @@ class ParkingCoach(
     /** 브레이크를 밟은 동안의 조향(단계 경계 "핸들 가만"을 본다, 차속을 모를 때). */
     private val holdSteer = ArrayDeque<Pair<Long, Double>>()
 
-    private class Pending(val text: String, val stepSentence: Boolean, val atMs: Long)
+    private enum class Cue { WRONG, CENTER, WHEELS }
+
+    private class Pending(val text: String, val stepSentence: Boolean, val atMs: Long, val cue: Cue? = null, val retry: Boolean = false)
 
     private val pending = ArrayDeque<Pending>()
     private var offered: Pending? = null
@@ -113,11 +127,12 @@ class ParkingCoach(
         while (holdSteer.isNotEmpty() && nowMs - holdSteer.first().first > config.parkingSettledFallbackMs) holdSteer.removeFirst()
         val nowSettled: Boolean
         if (speed != null) {
-            val rolling = driveGear && speed >= config.parkingStillMps
+            // 차속이 있으면 N단도 차속으로 본다. P만 늘 멈춤.
+            val rolling = gear != Gear.PARK && speed >= config.parkingStillMps
             releasedSince = if (rolling) releasedSince ?: nowMs else null
             stillSince = if (!rolling) stillSince ?: nowMs else null
             moving = releasedSince?.let { nowMs - it >= config.parkingMovingMs } == true
-            stopped = !driveGear || stillSince?.let { nowMs - it >= config.parkingStoppedMs } == true
+            stopped = gear == Gear.PARK || stillSince?.let { nowMs - it >= config.parkingStoppedMs } == true
             nowSettled = stopped
         } else {
             releasedSince = if (driveGear && !brake) releasedSince ?: nowMs else null
@@ -150,9 +165,16 @@ class ParkingCoach(
         return candidate(nowMs)
     }
 
-    /** [update]가 마지막으로 낸 문장을 말했다. */
+    /** [update]가 마지막으로 낸 문장을 말했다. "말했다" 표시는 넣을 때가 아니라 여기서 한다(말하는 중이라 버려진 교정은 다시 걸 수 있게). */
     fun onSpoken() {
-        offered?.let { pending.remove(it) }
+        offered?.let {
+            pending.remove(it)
+            when (it.cue) {
+                Cue.WRONG -> wrongSpoken = true
+                Cue.CENTER -> centerSaid = true
+                Cue.WHEELS, null -> Unit
+            }
+        }
         offered = null
     }
 
@@ -213,68 +235,85 @@ class ParkingCoach(
         if (step == ParkingStep.DONE) return
         if (abs(a) > config.parkingAlignFromDeg) wasOffCenter = true
         turnTarget()?.let { if (toward(it, turnedDeg)) turnedInStep = true }
+        // 후진 회전 단계: 목표 쪽으로 돌린 채 실제로 움직였으면 돌린 것이다(서서 돌렸다가 반대로 가는 것은 아니다).
+        val reverse = reverseTarget()
+        if (reverse != null && moving && gear == Gear.REVERSE && toward(reverse, turnedDeg)) turnedInStep = true
 
         // 움직이는 중: 단계 건너뛰기, 바퀴 정렬, 출차 끝
         if (moving) {
+            // 목표 쪽으로 돌렸다가 가운데로 풀며(가운데를 지나도) 움직이면 그 단계는 한 것이다.
+            val unwound = reverse != null && turnedInStep && gear == Gear.REVERSE && reverse.sign * a <= config.parkingCenterDeg
             when {
                 step == ParkingStep.APPROACH && maneuver == ParkingManeuver.FORWARD_BAY && toward(side, config.parkingFullRatio * aMax) ->
                     enter(ParkingStep.ENTER, say = false)
                 step == ParkingStep.STRAIGHT_OUT && maneuver != ParkingManeuver.EXIT_PARALLEL && toward(exitSteer(), turnedDeg) ->
                     enter(ParkingStep.TURN_OUT, say = false)
                 step == ParkingStep.TURN_OUT && exitDone(gear, center) -> exitFinished(nowMs)
+                unwound && maneuver == ParkingManeuver.REVERSE_BAY && step == ParkingStep.REVERSE_TURN -> enter(ParkingStep.STRAIGHT_BACK, say = true)
+                unwound && maneuver == ParkingManeuver.PARALLEL && step == ParkingStep.ENTER -> enter(ParkingStep.STRAIGHT, say = false)
+                unwound && maneuver == ParkingManeuver.PARALLEL && step == ParkingStep.COUNTER -> enter(ParkingStep.FINISH, say = true)
+                maneuver == ParkingManeuver.PARALLEL && step == ParkingStep.STRAIGHT && gear == Gear.REVERSE && toward(side.opposite, turnedDeg) ->
+                    enter(ParkingStep.COUNTER, say = false)
                 wheelCueStep() && wasOffCenter && center && !alignCued -> {
                     alignCued = true
-                    say(FeedbackMessages.PARKING_WHEELS_STRAIGHT, stepSentence = false, nowMs)
+                    if (mayCorrect(gear)) say(FeedbackMessages.PARKING_WHEELS_STRAIGHT, stepSentence = false, nowMs, Cue.WHEELS)
                     nextAfterAlign()?.let { enter(it, say = true) }
                 }
             }
         }
         if (step == ParkingStep.DONE) return
 
+        val goal = goal(gear, center, ::toward, aMax)
+        // 움직이는 동안 끝 조건을 채웠으면 그 단계는 한 것이다(서서 맞춘 것은 세지 않는다).
+        if (moving && goal?.second == true) metInStep = true
         if (stopEdge) {
             if (deferred) {
                 deferred = false
                 sayStep(nowMs)
             }
-            if (movedInStep) onStop(nowMs, gear, center, ::toward, aMax)
+            if (movedInStep) onStop(nowMs, goal)
         }
         corrections(nowMs, gear, a, center)
     }
 
-    /** 단계를 끝내는 멈춤. 맞으면 다음 단계(문장 한 번), 아니면 같은 단계 문장을 되풀이(상한까지). */
-    private fun onStop(nowMs: Long, gear: Gear, center: Boolean, toward: (ParkingSide, Double) -> Boolean, aMax: Double) {
+    /** R단 교정은 [FeedbackConfig.parkingReverseCorrections]일 때만 말한다(RSPA·근접 경고와 겹칠 수 있다). 앞으로 갈 때는 늘. */
+    private fun mayCorrect(gear: Gear): Boolean = config.parkingReverseCorrections || gear != Gear.REVERSE
+
+    /** 단계를 끝내는 멈춤. 맞으면 다음 단계(문장 한 번), 아니면 그 단계 조건을 한 번도 못 채웠을 때만 같은 문장을 되풀이한다(상한까지). */
+    private fun onStop(nowMs: Long, goal: Pair<ParkingStep, Boolean>?) {
+        val (next, ok) = goal ?: return
+        if (ok) enter(next, say = true) else if (!metInStep) sayStep(nowMs)
+        movedInStep = false
+    }
+
+    /** 이 단계를 끝내는 멈춤 조건: (다음 단계, 지금 맞는가). 멈춤으로 끝나지 않는 단계는 null. */
+    private fun goal(gear: Gear, center: Boolean, toward: (ParkingSide, Double) -> Boolean, aMax: Double): Pair<ParkingStep, Boolean>? {
         val sideDeg = config.parkingSideDeg
         val turnedDeg = config.parkingTurnedRatio * aMax
-        val next: ParkingStep? = when (maneuver) {
+        val r = gear == Gear.REVERSE
+        val d = gear == Gear.DRIVE
+        return when (maneuver) {
             ParkingManeuver.REVERSE_BAY -> when (step) {
-                ParkingStep.APPROACH -> ParkingStep.PULL_FORWARD.takeIf { gear == Gear.DRIVE && center }
-                ParkingStep.PULL_FORWARD -> ParkingStep.REVERSE_TURN.takeIf { gear == Gear.DRIVE && toward(side.opposite, turnedDeg) }
-                ParkingStep.REVERSE_TURN -> ParkingStep.ALIGN.takeIf { gear == Gear.REVERSE && toward(side, sideDeg) }
-                ParkingStep.ALIGN -> ParkingStep.STRAIGHT_BACK.takeIf { center }
-                else -> return
+                ParkingStep.APPROACH -> ParkingStep.PULL_FORWARD to (d && center)
+                ParkingStep.PULL_FORWARD -> ParkingStep.REVERSE_TURN to (d && toward(side.opposite, turnedDeg))
+                ParkingStep.REVERSE_TURN -> ParkingStep.ALIGN to (r && toward(side, sideDeg))
+                ParkingStep.ALIGN -> ParkingStep.STRAIGHT_BACK to center
+                else -> null
             }
             ParkingManeuver.FORWARD_BAY -> when (step) {
-                ParkingStep.APPROACH -> ParkingStep.ENTER.takeIf { gear == Gear.DRIVE && center }
-                ParkingStep.ENTER -> ParkingStep.FINISH.takeIf { turnedInStep }
-                else -> return
+                ParkingStep.APPROACH -> ParkingStep.ENTER to (d && center)
+                ParkingStep.ENTER -> ParkingStep.FINISH to turnedInStep
+                else -> null
             }
             ParkingManeuver.PARALLEL -> when (step) {
-                ParkingStep.ENTER -> ParkingStep.STRAIGHT.takeIf { gear == Gear.REVERSE && toward(side, sideDeg) }
-                ParkingStep.STRAIGHT -> ParkingStep.COUNTER.takeIf { gear == Gear.REVERSE }
-                ParkingStep.COUNTER -> ParkingStep.FINISH.takeIf { gear == Gear.REVERSE && toward(side.opposite, sideDeg) }
-                else -> return
+                ParkingStep.ENTER -> ParkingStep.STRAIGHT to (r && toward(side, sideDeg))
+                ParkingStep.STRAIGHT -> ParkingStep.COUNTER to r
+                ParkingStep.COUNTER -> ParkingStep.FINISH to (r && toward(side.opposite, sideDeg))
+                else -> null
             }
-            ParkingManeuver.EXIT_FORWARD, ParkingManeuver.EXIT_REVERSE -> when (step) {
-                ParkingStep.STRAIGHT_OUT -> ParkingStep.TURN_OUT.takeIf { center }
-                else -> return
-            }
-            ParkingManeuver.EXIT_PARALLEL -> when (step) {
-                ParkingStep.STRAIGHT_OUT -> ParkingStep.TURN_OUT.takeIf { gear == Gear.REVERSE }
-                else -> return
-            }
+            ParkingManeuver.EXIT_FORWARD, ParkingManeuver.EXIT_REVERSE -> (ParkingStep.TURN_OUT to center).takeIf { step == ParkingStep.STRAIGHT_OUT }
+            ParkingManeuver.EXIT_PARALLEL -> (ParkingStep.TURN_OUT to r).takeIf { step == ParkingStep.STRAIGHT_OUT }
         }
-        if (next != null) enter(next, say = true) else sayStep(nowMs)
-        movedInStep = false
     }
 
     /** 기어를 R·D로 바꿨다: 준비에서 출발, 정해진 기어 전환, 진입 중 반대 기어(재조정)면 되돌아간다. */
@@ -343,12 +382,14 @@ class ParkingCoach(
         repeats = 0
         deferred = false
         turnedInStep = false
+        metInStep = false
         wasOffCenter = false
         alignCued = false
         wrongSince = null
         wrongCounted = false
-        wrongSaidAt = null
+        wrongSpoken = false
         offCenterSince = null
+        centerQueued = false
         centerSaid = false
         // 단계가 바뀌면 앞 단계의 밀린 문장은 이미 지난 말이다.
         pending.removeAll { it.stepSentence }
@@ -367,28 +408,41 @@ class ParkingCoach(
 
     private fun corrections(nowMs: Long, gear: Gear, a: Double, center: Boolean) {
         val target = reverseTarget()
-        if (target != null && gear == Gear.REVERSE && moving && target.sign * a <= -config.parkingSideDeg) {
+        // 돌렸다 푸는 중 가운데를 지나는 것은 정상이라, 그 단계에서 목표 쪽으로 아직 돌린 적이 없을 때만 반대로 본다.
+        val wrong = target != null && gear == Gear.REVERSE && moving && !turnedInStep && target.sign * a <= -config.parkingSideDeg
+        if (wrong) {
             val since = wrongSince ?: nowMs.also { wrongSince = it }
             if (!wrongCounted && nowMs - since >= config.parkingWrongWayMs) {
                 wrongCounted = true
                 wrongWay++
-                if (wrongSaidAt == null) {
-                    wrongSaidAt = nowMs
-                    say(FeedbackMessages.parkingWrongWay(target), stepSentence = false, nowMs)
-                }
+                if (!wrongSpoken && mayCorrect(gear)) say(FeedbackMessages.parkingWrongWay(target!!), stepSentence = false, nowMs, Cue.WRONG)
             }
         } else {
             wrongSince = null
             wrongCounted = false
         }
-        if (introPhase && step in centerSteps() && moving && abs(a) > config.parkingOffCenterDeg && !center) {
+        val offCenter = introPhase && step in centerSteps() && moving && abs(a) > config.parkingOffCenterDeg && !center
+        if (offCenter) {
             val since = offCenterSince ?: nowMs.also { offCenterSince = it }
-            if (!centerSaid && nowMs - since >= config.parkingOffCenterMs) {
-                centerSaid = true
-                say(FeedbackMessages.PARKING_CENTER, stepSentence = false, nowMs)
+            if (!centerQueued && !centerSaid && nowMs - since >= config.parkingOffCenterMs) {
+                centerQueued = true
+                if (mayCorrect(gear)) say(FeedbackMessages.PARKING_CENTER, stepSentence = false, nowMs, Cue.CENTER)
             }
         } else {
             offCenterSince = null
+            centerQueued = false
+        }
+        // 말하지 못하고 버린 교정: 조건이 아직이면 한 번 다시 건다.
+        if (dropped.isEmpty()) return
+        val retry = dropped.toMap()
+        dropped.clear()
+        for ((cue, text) in retry) {
+            val holds = when (cue) {
+                Cue.WRONG -> wrong && wrongCounted && !wrongSpoken
+                Cue.CENTER -> offCenter && !centerSaid
+                Cue.WHEELS -> center && moving
+            }
+            if (holds && mayCorrect(gear) && pending.none { it.cue == cue }) say(text, stepSentence = false, nowMs, cue, retry = true)
         }
     }
 
@@ -469,8 +523,8 @@ class ParkingCoach(
 
     // --- 말하기 ---
 
-    private fun say(text: String, stepSentence: Boolean, nowMs: Long) {
-        pending += Pending(text, stepSentence, nowMs)
+    private fun say(text: String, stepSentence: Boolean, nowMs: Long, cue: Cue? = null, retry: Boolean = false) {
+        pending += Pending(text, stepSentence, nowMs, cue, retry)
     }
 
     /**
@@ -479,7 +533,9 @@ class ParkingCoach(
      */
     private fun candidate(nowMs: Long): String? {
         pending.removeAll { p ->
-            if (p.stepSentence) moving && !stopped && step != ParkingStep.DONE else nowMs - p.atMs > config.parkingCorrectionStaleMs
+            val stale = if (p.stepSentence) moving && !stopped && step != ParkingStep.DONE else nowMs - p.atMs > config.parkingCorrectionStaleMs
+            if (stale && p.cue != null && !p.retry) dropped[p.cue] = p.text
+            stale
         }
         val ready = pending.firstOrNull { p -> if (p.stepSentence) stopped || step == ParkingStep.DONE else true }
         offered = ready

@@ -14,7 +14,7 @@ import org.junit.Test
 class ParkingCoachTest {
 
     /** 한 구간: [ms] 동안 기어·조향(도, 왼쪽 음수)·브레이크를 유지한다. */
-    private data class Seg(val ms: Long, val gear: Gear?, val steer: Double?, val brake: Boolean?, val speed: Double? = null)
+    private data class Seg(val ms: Long, val gear: Gear?, val steer: Double?, val brake: Boolean?, val speed: Double? = null, val speaking: Boolean = false)
 
     private class Run(val coach: ParkingCoach, val maxDeg: Double? = 34.0) {
         val said = mutableListOf<Pair<Long, String>>()
@@ -24,7 +24,8 @@ class ParkingCoachTest {
             for (s in segs) {
                 val end = now + s.ms
                 while (now < end) {
-                    coach.update(now, s.gear, s.steer, s.brake, maxDeg, s.speed)?.let { said += now to it; coach.onSpoken() }
+                    // 말하는 중이면 중재기가 주차 안내를 내보내지 않는다(onSpoken 없음).
+                    coach.update(now, s.gear, s.steer, s.brake, maxDeg, s.speed)?.takeIf { !s.speaking }?.let { said += now to it; coach.onSpoken() }
                     now += 250
                 }
             }
@@ -34,8 +35,9 @@ class ParkingCoachTest {
         val texts get() = said.map { it.second }
     }
 
-    private fun coach(m: ParkingManeuver, side: ParkingSide = ParkingSide.RIGHT, previous: Int = 0, maxDeg: Double? = 34.0) =
-        Run(ParkingCoach(ParkingSetup(m, side), FeedbackConfig(), previous), maxDeg)
+    /** 교정 규칙을 보는 시험이라 R단 교정을 켠다(기본은 실차 확인 전까지 끔: 아래 `reverse corrections are off by default`). */
+    private fun coach(m: ParkingManeuver, side: ParkingSide = ParkingSide.RIGHT, previous: Int = 0, maxDeg: Double? = 34.0, reverseCorrections: Boolean = true) =
+        Run(ParkingCoach(ParkingSetup(m, side), FeedbackConfig(parkingReverseCorrections = reverseCorrections), previous), maxDeg)
 
     private val P = Gear.PARK
     private val R = Gear.REVERSE
@@ -248,7 +250,7 @@ class ParkingCoachTest {
 
     @Test
     fun `a waiting step line does not block a correction behind it`() {
-        val c = ParkingCoach(ParkingSetup(ParkingManeuver.REVERSE_BAY, ParkingSide.RIGHT))
+        val c = ParkingCoach(ParkingSetup(ParkingManeuver.REVERSE_BAY, ParkingSide.RIGHT), FeedbackConfig(parkingReverseCorrections = true))
         var now = 0L
         fun tick(g: Gear, a: Double, b: Boolean, ms: Long): List<String> {
             val out = mutableListOf<String>()
@@ -264,5 +266,76 @@ class ParkingCoachTest {
         // R을 넣는 순간 단계 문장·소개가 쌓이는데 말하지 못한 채(스피커가 바쁨) 바로 반대로 돌려 움직인다.
         val said = tick(R, -20.0, false, 1_500)
         assertTrue(said.toString(), said.contains("반대예요, 오른쪽."))
+    }
+
+    // --- 독립 리뷰 H1·M1·M8·L4: 손으로 쓴 불변식 ---
+
+    private val N = Gear.NEUTRAL
+    private fun roll(gear: Gear, steer: Double, ms: Long, speed: Double, speaking: Boolean = false) = Seg(ms, gear, steer, false, speed, speaking)
+    private fun hold(gear: Gear, steer: Double = 0.0, ms: Long = 2_000) = Seg(ms, gear, steer, true, 0.0)
+    private fun Run.wrongs() = texts.filter { it.startsWith("반대") }
+
+    @Test
+    fun `continuous reverse bay without stopping is not corrected and completes`() {
+        // 재현 1: 오른쪽 끝까지 돌려 멈추지 않고 들어가다 칸 안에서 왼쪽 5°로 세운다.
+        val r = coach(ParkingManeuver.REVERSE_BAY).play(
+            hold(P), hold(R), roll(R, 30.0, 3_000, -0.8), roll(R, 15.0, 500, -0.8), roll(R, 0.0, 500, -0.8),
+            roll(R, -5.0, 1_500, -0.6), hold(R, -5.0), hold(P, -5.0, 1_000),
+        )
+        assertEquals(emptyList<String>(), r.wrongs())
+        val result = r.coach.result("s")
+        assertEquals(0, result.wrongWay)
+        assertTrue(result.completed)
+        assertEquals(1, r.texts.count { it == "후진, 오른쪽 끝까지." }) // 칸 안에서 멈춰도 회전 문장을 되풀이하지 않는다
+    }
+
+    @Test
+    fun `continuous parallel with the normal counter turn is not corrected and completes`() {
+        // 재현 2: 오른쪽 → 풀기 → 왼쪽 끝까지를 멈추지 않고.
+        val r = coach(ParkingManeuver.PARALLEL).play(
+            hold(P), hold(R), roll(R, 30.0, 3_000, -0.8), roll(R, 0.0, 500, -0.8), roll(R, -30.0, 3_000, -0.8),
+            roll(R, 0.0, 1_500, -0.6), hold(R), hold(P, 0.0, 1_000),
+        )
+        assertEquals(emptyList<String>(), r.wrongs())
+        assertEquals(0, r.coach.result("s").wrongWay)
+        assertTrue(r.coach.result("s").completed)
+    }
+
+    @Test
+    fun `a wrong turn after turning toward the bay while standing still is still wrong`() {
+        // 서서 칸 쪽으로 돌렸다가 반대로 돌려 움직이면 목표 쪽으로 간 적이 없다: 교정한다.
+        val r = coach(ParkingManeuver.REVERSE_BAY).play(hold(P), hold(R, 30.0), roll(R, -20.0, 3_000, -0.5))
+        assertEquals(listOf("반대예요, 오른쪽."), r.wrongs())
+    }
+
+    @Test
+    fun `a correction dropped while speaking is retried once while it still holds`() {
+        val r = coach(ParkingManeuver.REVERSE_BAY).play(
+            hold(P), hold(R), roll(R, -20.0, 1_000, -0.6), roll(R, -20.0, 3_000, -0.6, speaking = true), roll(R, -20.0, 2_000, -0.6),
+        )
+        val wrong = r.said.filter { it.second.startsWith("반대") }
+        assertEquals(1, wrong.size)
+        assertTrue(wrong.single().first >= 8_000) // 말이 끝난 뒤
+        // 조건이 끝난 뒤에는 다시 걸지 않는다.
+        val gone = coach(ParkingManeuver.REVERSE_BAY).play(
+            hold(P), hold(R), roll(R, -20.0, 1_000, -0.6), roll(R, -20.0, 1_000, -0.6, speaking = true), roll(R, 30.0, 1_000, -0.6, speaking = true),
+            roll(R, 30.0, 2_000, -0.6),
+        )
+        assertEquals(emptyList<String>(), gone.wrongs())
+    }
+
+    @Test
+    fun `reverse corrections are off by default and still counted`() {
+        val r = coach(ParkingManeuver.REVERSE_BAY, reverseCorrections = false).play(hold(P), hold(R), roll(R, -20.0, 3_000, -0.6), hold(R, -20.0))
+        assertEquals(emptyList<String>(), r.texts.filter { it.startsWith("반대") || it == FeedbackMessages.PARKING_CENTER || it == FeedbackMessages.PARKING_WHEELS_STRAIGHT })
+        assertEquals(1, r.coach.result("s").wrongWay)
+        assertFalse(FeedbackConfig().parkingReverseCorrections)
+    }
+
+    @Test
+    fun `rolling in neutral with a known speed is not a stop`() {
+        val r = coach(ParkingManeuver.REVERSE_BAY).play(hold(P), hold(D), roll(D, 0.0, 2_000, 0.8), roll(N, 0.0, 2_000, 0.6))
+        // 접근 단계 문장(D로 바꿀 때)만 나오고, N으로 굴러가는 동안 단계 문장을 되풀이하지 않는다.
+        assertEquals(listOf("칸 옆으로 천천히 가세요.", "칸을 조금 지나서 멈춰요."), r.texts)
     }
 }

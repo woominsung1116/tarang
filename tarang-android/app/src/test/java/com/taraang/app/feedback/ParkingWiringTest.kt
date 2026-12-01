@@ -143,4 +143,32 @@ class ParkingWiringTest {
         assertNull(lost.change)
         assertFalse(ReviewSummary.parking(summary(before.copy(shuttles = 1), previous = summary(before.copy(signalLost = true))))!!.hasBefore)
     }
+
+    @Test
+    fun `an old speed value is unknown, so the coach falls back to gear and brake`() {
+        // 오토홀드처럼 브레이크를 뗐지만 서 있다(차속 0). 차속이 신선하면 움직이지 않은 것이라 반대 조향을 세지 않고,
+        // 차속이 오래됐으면(구독 멈춤) 모름으로 보고 기어·브레이크로 어림한다(R에서 브레이크를 뗌 = 움직임).
+        fun wrongWay(speedAge: Long): Int {
+            val area = com.taraang.app.domain.model.PracticeArea(LatLng(35.23, 129.08), 150.0, com.taraang.app.domain.model.PracticeAreaKind.PARKING_LOT)
+            val course = place.copy(area = area).withParking(ParkingSetup(ParkingManeuver.REVERSE_BAY, ParkingSide.RIGHT))
+            val engine = FeedbackEngine("s", course, com.taraang.app.domain.model.FeedbackSettings(), FeedbackConfig(parkingReverseCorrections = true))
+            val all = com.taraang.app.domain.signal.SignalAvailability(com.taraang.app.domain.signal.SignalKey.entries.associateWith { com.taraang.app.domain.signal.SignalStatus.AVAILABLE })
+            val navi = com.taraang.app.domain.signal.NaviSnapshot(timestampMs = 1, position = area.center)
+            var now = 1_000L
+            fun tick(gear: Gear, steer: Double, brake: Boolean, ms: Long) {
+                val end = now + ms
+                while (now < end) {
+                    val v = com.taraang.app.domain.signal.VehicleSnapshot(timestampMs = now, brakePressed = brake, gear = gear, steeringDeg = steer, speedMps = 0.0, speedAtMs = now - speedAge)
+                    engine.tick(v, navi.copy(timestampMs = now), all, now)
+                    now += 250
+                }
+            }
+            tick(Gear.PARK, 0.0, true, 1_000)
+            tick(Gear.REVERSE, 0.0, true, 2_000)
+            tick(Gear.REVERSE, -20.0, false, 3_000)
+            return engine.parkingResult()!!.wrongWay
+        }
+        assertEquals(0, wrongWay(speedAge = 0))
+        assertEquals(1, wrongWay(speedAge = FeedbackConfig().parkingSpeedStaleMs + 500))
+    }
 }

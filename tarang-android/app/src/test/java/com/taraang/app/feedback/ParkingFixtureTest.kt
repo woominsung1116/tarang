@@ -62,7 +62,8 @@ class ParkingFixtureTest {
     private fun run(availability: SignalAvailability, dropPosition: Boolean = false): Triple<List<Pair<Long, String>>, List<Pair<Long, FeedbackType>>, FeedbackEngine> {
         val log = (ReplayLogParser.parse(File(dir, "place_parking_replay.json").readText()) as AppResult.Ok).value
         assertTrue(log.hasGear && log.hasSteering)
-        val engine = FeedbackEngine("fixture", course, FeedbackSettings(), guidanceInput = GuidanceInput.COURSE_LINE)
+        val reverseCorrections = expected.getValue("parking").jsonObject.getValue("reverseCorrections").jsonPrimitive.boolean
+        val engine = FeedbackEngine("fixture", course, FeedbackSettings(), FeedbackConfig(parkingReverseCorrections = reverseCorrections), guidanceInput = GuidanceInput.COURSE_LINE)
         val said = mutableListOf<Pair<Long, String>>()
         val spoken = mutableListOf<Pair<Long, FeedbackType>>()
         var i = 0
@@ -123,19 +124,23 @@ class ParkingFixtureTest {
         assertTrue(expected.getValue("result").jsonObject.getValue("endStraight") != JsonNull)
     }
 
-    @Test
-    fun `app handles the shared boundary scenes like the simulator`() {
+    private class SceneRun(val name: String, val setup: ParkingSetup, val frames: List<kotlinx.serialization.json.JsonObject>, val said: List<Pair<Long, String>>, val result: com.taraang.app.domain.model.ParkingResult)
+
+    /** 공용 장면을 앱 엔진으로 돌린다. 장면의 R단 교정 설정과 프레임의 "말하는 중"(tick speaking)을 그대로 넘긴다. */
+    private fun scenes(): Pair<List<kotlinx.serialization.json.JsonObject>, List<SceneRun>> {
         val data = Json.parseToJsonElement(File(dir, "place_parking_scenes.expected.json").readText()).jsonObject
         val scenes = data.getValue("scenes").jsonArray.map { it.jsonObject }
-        assertEquals(7, scenes.size)
-        for (sc in scenes) {
+        return scenes to scenes.map { sc ->
             val name = sc.getValue("name").jsonPrimitive.content
             val p = sc.getValue("parking").jsonObject
             val setup = ParkingSetup(ParkingManeuver.valueOf(p.getValue("maneuver").jsonPrimitive.content), ParkingSide.valueOf(p.getValue("side").jsonPrimitive.content))
+            val config = FeedbackConfig(parkingReverseCorrections = p.getValue("reverseCorrections").jsonPrimitive.boolean)
+            val frames = sc.getValue("frames").jsonArray.map { it.jsonObject }
+            val speakingAt = frames.associate { it.getValue("t").jsonPrimitive.long to (it["speaking"]?.jsonPrimitive?.boolean == true) }
             val logText = """{"courseId":"x","steeringMaxDeg":${sc.getValue("steeringMaxDeg")},"frames":${sc.getValue("frames")}}"""
             val log = (ReplayLogParser.parse(logText) as AppResult.Ok).value
             val c = HomeArea(area.center, 100, 0).toPracticeCourse("시험").copy(id = "P-fixture", area = area).withParking(setup)
-            val engine = FeedbackEngine("fixture", c, FeedbackSettings(), guidanceInput = GuidanceInput.COURSE_LINE)
+            val engine = FeedbackEngine("fixture", c, FeedbackSettings(), config, guidanceInput = GuidanceInput.COURSE_LINE)
             val said = mutableListOf<Pair<Long, String>>()
             var i = 0
             var now = 0L
@@ -143,14 +148,25 @@ class ParkingFixtureTest {
             while (now <= end) {
                 while (i + 1 < log.frames.size && log.frames[i + 1].offsetMs <= now) i++
                 val f = log.frames[i]
-                engine.tick(f.vehicle.copy(timestampMs = f.offsetMs), f.naviAt(f.offsetMs), all, now).message
+                engine.tick(f.vehicle.copy(timestampMs = f.offsetMs), f.naviAt(f.offsetMs), all, now, speaking = speakingAt[f.offsetMs] == true).message
                     ?.takeIf { it.type == FeedbackType.PARKING_GUIDANCE }?.let { said += now to it.text }
                 now += 250
             }
-            val want = sc.getValue("said").jsonArray.map { e -> e.jsonArray.let { it[0].jsonPrimitive.long to text(it.drop(1).map { k -> k.jsonPrimitive.content }, setup) } }
+            SceneRun(name, setup, frames, said, engine.parkingResult()!!)
+        }
+    }
+
+    @Test
+    fun `app handles the shared boundary scenes like the simulator`() {
+        val (data, runs) = scenes()
+        assertEquals(16, data.size)
+        for ((sc, run) in data.zip(runs)) {
+            val name = run.name
+            val said = run.said
+            val want = sc.getValue("said").jsonArray.map { e -> e.jsonArray.let { it[0].jsonPrimitive.long to text(it.drop(1).map { k -> k.jsonPrimitive.content }, run.setup) } }
             assertEquals("$name: $said", want.map { it.second }, said.map { it.second })
             want.zip(said).forEach { (w, g) -> assertTrue("$name $w / $g", abs(w.first - g.first) <= 500) }
-            val r = engine.parkingResult()!!
+            val r = run.result
             val w = sc.getValue("result").jsonObject
             assertEquals(name, w.getValue("completed").jsonPrimitive.boolean, r.completed)
             assertEquals(name, w.getValue("shuttles").jsonPrimitive.int, r.shuttles)
@@ -159,5 +175,43 @@ class ParkingFixtureTest {
             assertEquals(name, w.getValue("wrongWay").jsonPrimitive.int, r.wrongWay)
             assertEquals(name, w.getValue("signalLost").jsonPrimitive.boolean, r.signalLost)
         }
+    }
+
+    /** 기대 파일 값과 별개로 손으로 쓴 불변식: 두 구현에 같은 설계 결함이 있으면 기대 파일 맞춤만으로는 못 잡는다. */
+    @Test
+    fun `shared scenes keep the hand-written invariants in the app`() {
+        val (_, runs) = scenes()
+        val by = runs.associateBy { it.name }
+        val corrections = { t: String -> t.startsWith("반대예요") || t == FeedbackMessages.PARKING_CENTER || t == FeedbackMessages.PARKING_WHEELS_STRAIGHT }
+        // 멈추지 않고 이어서 한 올바른 조작(종류 6개): 반대 조향 교정·세기가 없고, 끝까지 가고, 같은 단계 문장을 되풀이하지 않는다.
+        val continuous = runs.filter { it.name.startsWith("continuous_") }
+        assertEquals(ParkingManeuver.entries.toSet(), continuous.map { it.setup.maneuver }.toSet())
+        for (run in continuous) {
+            assertTrue("${run.name}: ${run.said}", run.said.none { it.second.startsWith("반대예요") })
+            assertEquals(run.name, 0, run.result.wrongWay)
+            assertTrue("${run.name}: ${run.said}", run.result.completed)
+            val steps = run.said.map { it.second }.filterNot(corrections)
+            assertEquals("${run.name}: ${run.said}", steps.size, steps.toSet().size)
+        }
+        // 모든 장면: 단계 문장은 차가 서 있을 때만(차속이 있으면 |v| < 0.3m/s, 없으면 브레이크·P·N). N단에서 굴러가는 중은 멈춤이 아니다.
+        for (run in runs) {
+            for ((t, text) in run.said.filterNot { corrections(it.second) }) {
+                val f = run.frames.last { it.getValue("t").jsonPrimitive.long <= t }
+                val gear = f["gear"]?.jsonPrimitive?.content
+                val speed = f["speedMps"]?.jsonPrimitive?.double
+                if (speed != null) assertTrue("${run.name} $t $text", abs(speed) < FeedbackConfig().parkingStillMps || gear == "P")
+                else assertTrue("${run.name} $t $text", f.getValue("brake").jsonPrimitive.boolean || gear == "P" || gear == "N")
+            }
+        }
+        // 말하는 중이라 버려진 교정은 조건이 이어지면 말이 끝난 뒤 한 번 다시.
+        val speaking = by.getValue("wrong_while_speaking")
+        val speakingEnd = speaking.frames.filter { it["speaking"]?.jsonPrimitive?.boolean == true }.maxOf { it.getValue("t").jsonPrimitive.long } + 500
+        val wrong = speaking.said.filter { it.second.startsWith("반대예요") }
+        assertEquals(1, wrong.size)
+        assertTrue(wrong.single().first >= speakingEnd)
+        // 기본(실차 확인 전): R단 교정을 말하지 않고 세기만 한다.
+        val off = by.getValue("reverse_corrections_off")
+        assertTrue(off.said.toString(), off.said.none { corrections(it.second) })
+        assertEquals(1, off.result.wrongWay)
     }
 }

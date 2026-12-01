@@ -243,7 +243,7 @@ class PleosSignalSource(
         )
         setStatus(SignalKey.GEAR, gear)
         val speed = source.startSpeed(
-            onSpeed = { v -> updateVehicle { it.copy(speedMps = v) } },
+            onSpeed = { v -> updateVehicle { it.copy(speedMps = v, speedAtMs = clock.nowMs()) } },
             onStatus = { failed -> setStatus(SignalKey.SPEED, failed) },
         )
         setStatus(SignalKey.SPEED, speed)

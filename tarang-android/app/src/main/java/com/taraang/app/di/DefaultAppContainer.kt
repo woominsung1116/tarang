@@ -3,6 +3,7 @@ package com.taraang.app.di
 import android.content.Context
 import android.os.SystemClock
 import com.taraang.app.BuildConfig
+import com.taraang.app.feedback.FeedbackConfig
 import androidx.datastore.preferences.preferencesDataStore
 import com.taraang.app.audio.FeedbackSpeaker
 import com.taraang.app.audio.PleosVoiceFeedbackPlayer
@@ -160,6 +161,7 @@ class DefaultAppContainer(
             settingsRepository = settingsRepository,
             signalSourceFactory = ::createSignalSource,
             replayLogs = replayAssets,
+            config = FeedbackConfig(parkingReverseCorrections = BuildConfig.PARKING_REVERSE_CORRECTIONS),
             speaker = speaker,
             clock = clock,
             logger = logger,

@@ -193,8 +193,15 @@ data class FeedbackConfig(
     val parkingIntroSessions: Int = 3,
     /** 같은 단계 문장을 되풀이하는 상한(NHTSA 812 360 "repeated no more than three times"). */
     val parkingMaxRepeats: Int = 3,
-    /** 교정 문장은 상황이 지나면 버린다(말하는 중에 밀린 교정을 늦게 하지 않는다). */
+    /** 교정 문장은 상황이 지나면 버린다(말하는 중에 밀린 교정을 늦게 하지 않는다). 버린 교정은 조건이 이어지는 동안 한 번 다시 건다. */
     val parkingCorrectionStaleMs: Long = 1_500,
+    /**
+     * R단에서 교정(반대예요·핸들 가운데로·바퀴 정렬)을 말할지. RSPA·근접 경고가 켜졌는지 읽을 수 없어 그 소리와 겹칠 수 있으므로
+     * 실차 확인 전까지 끈다(세기는 그대로 한다). 앱은 [com.taraang.app.BuildConfig.PARKING_REVERSE_CORRECTIONS]로 켠다(ARCHITECTURE.md 5장).
+     */
+    val parkingReverseCorrections: Boolean = false,
+    /** 차속은 10Hz로 오는 값이라 이보다 오래된 값은 모름으로 본다(구독이 멈췄는데 마지막 값으로 판정하지 않게). */
+    val parkingSpeedStaleMs: Long = 1_000,
 
     // 코스 이탈
     val offCourseM: Double = 60.0,

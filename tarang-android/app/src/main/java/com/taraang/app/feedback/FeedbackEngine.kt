@@ -277,7 +277,8 @@ class FeedbackEngine(
                 ifAvailable(SignalKey.STEERING, vehicle.steeringDeg),
                 ifAvailable(SignalKey.BRAKE, vehicle.brakePressed),
                 vehicle.steeringMaxDeg,
-                ifAvailable(SignalKey.SPEED, vehicle.speedMps),
+                // 차속은 주기적으로 오는 값이라 오래되면(구독이 멈춤) 모름으로 본다.
+                ifAvailable(SignalKey.SPEED, vehicle.speedMps)?.takeIf { vehicle.speedAtMs == 0L || nowMs - vehicle.speedAtMs <= config.parkingSpeedStaleMs },
             )?.let {
                 candidates += FeedbackCandidate(FeedbackType.PARKING_GUIDANCE, it)
                 candidateRules += PARKING_MARKER

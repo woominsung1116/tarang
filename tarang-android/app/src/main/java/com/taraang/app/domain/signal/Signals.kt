@@ -49,6 +49,12 @@ data class VehicleSnapshot(
     val steeringMaxDeg: Double? = null,
     /** 차속(m/s, 안드로이드 PERF_VEHICLE_SPEED: 앞 양수·뒤 음수). 권한(CAR_SPEED)이 없거나 모르면 null. 주차 연습의 멈춤 판정만 쓴다. */
     val speedMps: Double? = null,
+    /**
+     * [speedMps]를 받은 때(주행 틱과 같은 단조 시계). 차속은 주기적으로 오는 값이라 엔진이 오래된 값을 모름으로 본다
+     * ([com.taraang.app.feedback.FeedbackConfig.parkingSpeedStaleMs]). 0이면 시각을 모른다(신선한 것으로 본다).
+     * 기어·브레이크·조향은 바뀔 때만 오는 값이라 받은 지 오래돼도 그대로 지금 값이다.
+     */
+    val speedAtMs: Long = 0,
 )
 
 enum class TurnKind { LEFT, RIGHT, UTURN, STRAIGHT, ROUNDABOUT, ARRIVE, OTHER }

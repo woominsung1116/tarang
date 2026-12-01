@@ -201,6 +201,7 @@ class DriveControllerImplTest {
         keepAlive: DriveKeepAlive = DriveKeepAlive.None,
         goals: GoalRepository = FakeGoals(),
         replays: Map<String, String> = mapOf("demo.json" to replayLog()),
+        config: com.taraang.app.feedback.FeedbackConfig = com.taraang.app.feedback.FeedbackConfig(),
     ): DriveControllerImpl {
         val clock = Clock { testScheduler.currentTime }
         val assets = MemoryReplayAssets(replays)
@@ -215,6 +216,7 @@ class DriveControllerImplTest {
             scope = scope,
             keepAlive = keepAlive,
             goalRepository = goals,
+            config = config,
         )
     }
 
@@ -243,7 +245,8 @@ class DriveControllerImplTest {
     @Test
     fun `after a few parking practices the reverse introduction is not repeated`() = runTest {
         repo.parkingCount = 3
-        val c = controller(replays = mapOf("park.json" to parkingLog))
+        // R단 교정은 실차 확인 전 기본 끔이라 여기서는 켠다: 소개만 빠지고 교정은 남는지 본다.
+        val c = controller(replays = mapOf("park.json" to parkingLog), config = com.taraang.app.feedback.FeedbackConfig(parkingReverseCorrections = true))
         assertTrue(c.start(parkingCourse, SignalMode.REPLAY, "park.json") is AppResult.Ok)
         advanceTimeBy(60_000)
         runCurrent()

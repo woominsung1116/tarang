@@ -85,7 +85,7 @@ class ReplaySignalSource(
                 val at = startMs + frame.offsetMs
                 val wait = at - clock.nowMs()
                 if (wait > 0) delay(wait)
-                _vehicle.value = frame.vehicle.copy(timestampMs = at)
+                _vehicle.value = frame.vehicle.copy(timestampMs = at, speedAtMs = if (frame.vehicle.speedMps != null) at else 0)
                 _navi.value = frame.naviAt(at)
             }
             _finished.value = true

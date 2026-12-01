@@ -1053,6 +1053,9 @@ PARKING_CORRECTION_STALE_MS = 1_500
 PARKING_MIN_PLAUSIBLE_MAX_DEG = 10.0
 PARKING_MAX_PLAUSIBLE_MAX_DEG = 60.0  # 조향 한계는 10~60°만 믿는다(밖이면 기본값)
 PARKING_MAX_STEERING_DEG = 90.0  # 앞바퀴 각도가 이보다 크면 모름
+# R단 교정(반대예요·핸들 가운데로·바퀴 정렬)을 말할지. RSPA·근접 경고 상태를 읽을 수 없어 실차 확인 전까지 끈다(앱 FeedbackConfig.parkingReverseCorrections)
+PARKING_REVERSE_CORRECTIONS_DEFAULT = False
+CUES = ("wrong", "center", "wheels")  # 교정 열쇠(버려지면 조건이 이어지는 동안 한 번 다시 건다)
 GEAR_CODES = {"P": "PARK", "R": "REVERSE", "N": "NEUTRAL", "D": "DRIVE"}
 SIDE_SIGN = {"LEFT": -1, "RIGHT": 1}
 OPPOSITE = {"LEFT": "RIGHT", "RIGHT": "LEFT"}
@@ -1072,11 +1075,14 @@ STEP_SENTENCES = {
 class ParkingCoach:
     """앱 ParkingCoach와 같은 상태기계. 말할 것은 열쇠로 낸다: ("step", 단계), ("retry",), ("intro",), ("wrong", 쪽), ("stop",),
     ("center",), ("wheels",), ("done",), ("done_center",). 앱 FeedbackMessages가 이 열쇠마다 문장 하나를 둔다.
-    출차의 side는 "나갈 쪽"이다(뒤로 출차는 핸들을 반대로 돌린다). speed: 차속(m/s)이 있으면 멈춤·움직임을 그것으로 본다."""
+    출차의 side는 "나갈 쪽"이다(뒤로 출차는 핸들을 반대로 돌린다). speed: 차속(m/s)이 있으면 멈춤·움직임을 그것으로 본다(N단 포함).
+    pending 한 줄 = (열쇠, 단계 문장인가, 넣은 시각, 다시 건 교정인가)."""
 
-    def __init__(self, maneuver: str, side: str, previous_sessions: int = 0):
+    def __init__(self, maneuver: str, side: str, previous_sessions: int = 0, reverse_corrections: bool = PARKING_REVERSE_CORRECTIONS_DEFAULT):
         self.m = maneuver
         self.side = side
+        self.reverse_corrections = reverse_corrections
+        self.dropped = {}  # 말하지 못하고 버린 교정 열쇠 이름 → 열쇠
         self.intro_phase = previous_sessions < PARKING_INTRO_SESSIONS
         self.step = "READY"
         self.started = False
@@ -1112,10 +1118,12 @@ class ParkingCoach:
         self.turned_in_step = False
         self.was_off_center = False
         self.align_cued = False
+        self.met_in_step = False
         self.wrong_since = None
         self.wrong_counted = False
-        self.wrong_said_at = None
+        self.wrong_spoken = False
         self.off_center_since = None
+        self.center_queued = False
         self.center_said = False
 
     def update(self, now, gear, steer, brake, steer_max, speed=None):
@@ -1136,11 +1144,12 @@ class ParkingCoach:
         while self.hold_steer and now - self.hold_steer[0][0] > PARKING_SETTLED_FALLBACK_MS:
             self.hold_steer.popleft()
         if v is not None:
-            rolling = drive and v >= PARKING_STILL_MPS
+            # 차속이 있으면 N단도 차속으로 본다(N에서 굴러가는 것은 멈춤이 아니다). P만 늘 멈춤.
+            rolling = gear != "PARK" and v >= PARKING_STILL_MPS
             self.released_since = (self.released_since if self.released_since is not None else now) if rolling else None
             self.still_since = (self.still_since if self.still_since is not None else now) if not rolling else None
             self.moving = self.released_since is not None and now - self.released_since >= PARKING_MOVING_MS
-            self.stopped = (not drive) or (self.still_since is not None and now - self.still_since >= PARKING_STOPPED_MS)
+            self.stopped = gear == "PARK" or (self.still_since is not None and now - self.still_since >= PARKING_STOPPED_MS)
             now_settled = self.stopped
         else:
             self.released_since = (self.released_since if self.released_since is not None else now) if drive and not brake else None
@@ -1164,18 +1173,27 @@ class ParkingCoach:
             self._advance(now, gear, a, a_max, gear_changed, stop_edge)
         if gear == "REVERSE" and gear_changed and self.intro_phase and not self.intro_said and self.step != "DONE":
             self.intro_said = True
-            self.pending.append((("intro",), True, now))
+            self._say(("intro",), True, now)
         self.last_gear = gear
         self.last_brake = brake
         return self._candidate(now)
 
     def on_spoken(self):
+        """말한 뒤에 "말했다" 표시를 한다(넣을 때가 아니라: 말하는 중이라 버려진 교정은 다시 걸 수 있게)."""
         if self.offered is not None:
             try:
                 self.pending.remove(self.offered)
             except ValueError:
                 pass
+            kind = self.offered[0][0]
+            if kind == "wrong":
+                self.wrong_spoken = True
+            elif kind == "center":
+                self.center_said = True
         self.offered = None
+
+    def _say(self, key, step_sentence, at, retry=False):
+        self.pending.append((key, step_sentence, at, retry))
 
     def result(self):
         dur = None
@@ -1239,69 +1257,79 @@ class ParkingCoach:
         tt = self._turn_target()
         if tt is not None and self._toward(tt, a, turned_deg):
             self.turned_in_step = True
+        # 후진 회전 단계: 목표 쪽으로 돌린 채 실제로 움직였으면 돌린 것이다(서서 돌렸다가 반대로 가는 것은 아니다)
+        rt = self._reverse_target()
+        if rt is not None and self.moving and gear == "REVERSE" and self._toward(rt, a, turned_deg):
+            self.turned_in_step = True
         if self.moving:
+            # 목표 쪽으로 돌렸다가 가운데로 풀며(가운데를 지나도) 움직이면 그 단계는 한 것이다
+            unwound = rt is not None and self.turned_in_step and gear == "REVERSE" and SIDE_SIGN[rt] * a <= PARKING_CENTER_DEG
             if self.step == "APPROACH" and self.m == "FORWARD_BAY" and self._toward(self.side, a, PARKING_FULL_RATIO * a_max):
                 self._enter("ENTER", False, now)
             elif self.step == "STRAIGHT_OUT" and self.m != "EXIT_PARALLEL" and self._toward(self._exit_steer(), a, turned_deg):
                 self._enter("TURN_OUT", False, now)
             elif self.step == "TURN_OUT" and self._exit_done(gear, center):
                 self._exit_finished(now)
+            elif unwound and self.m == "REVERSE_BAY" and self.step == "REVERSE_TURN":
+                self._enter("STRAIGHT_BACK", True, now)
+            elif unwound and self.m == "PARALLEL" and self.step == "ENTER":
+                self._enter("STRAIGHT", False, now)
+            elif unwound and self.m == "PARALLEL" and self.step == "COUNTER":
+                self._enter("FINISH", True, now)
+            elif self.m == "PARALLEL" and self.step == "STRAIGHT" and gear == "REVERSE" and self._toward(OPPOSITE[self.side], a, turned_deg):
+                self._enter("COUNTER", False, now)
             elif self._wheel_cue_step() and self.was_off_center and center and not self.align_cued:
                 self.align_cued = True
-                self.pending.append((("wheels",), False, now))
+                if self._may_correct(gear):
+                    self._say(("wheels",), False, now)
                 nxt = self._next_after_align()
                 if nxt is not None:
                     self._enter(nxt, True, now)
         if self.step == "DONE":
             return
+        goal = self._goal(gear, center, a, a_max)
+        if self.moving and goal is not None and goal[1]:  # 움직이는 동안 채웠을 때만(서서 맞춘 것은 세지 않는다)
+            self.met_in_step = True
         if stop_edge:
             if self.deferred:
                 self.deferred = False
                 self._say_step(now)
             if self.moved_in_step:
-                self._on_stop(now, gear, center, a, a_max)
+                self._on_stop(now, goal)
         self._corrections(now, gear, a, center)
 
-    def _on_stop(self, now, gear, center, a, a_max):
+    def _may_correct(self, gear):
+        """R단 교정은 설정이 켰을 때만(RSPA·근접 경고와 겹칠 수 있다). 앞으로 갈 때는 늘."""
+        return self.reverse_corrections or gear != "REVERSE"
+
+    def _on_stop(self, now, goal):
+        """단계를 끝내는 멈춤. 맞으면 다음 단계, 아니면 그 단계 조건을 한 번도 못 채웠을 때만 같은 문장을 되풀이한다."""
+        if goal is None:
+            return
+        nxt, ok = goal
+        if ok:
+            self._enter(nxt, True, now)
+        elif not self.met_in_step:
+            self._say_step(now)
+        self.moved_in_step = False
+
+    def _goal(self, gear, center, a, a_max):
+        """이 단계를 끝내는 멈춤 조건: (다음 단계, 지금 맞는가). 멈춤으로 끝나지 않는 단계는 None."""
         sd = PARKING_SIDE_DEG
         td = PARKING_TURNED_RATIO * a_max
         m, st, T = self.m, self.step, self.side
+        R, D = gear == "REVERSE", gear == "DRIVE"
         tw = lambda x, deg: self._toward(x, a, deg)  # noqa: E731
-        nxt = "NONE"
-        if m == "REVERSE_BAY":
-            if st == "APPROACH":
-                nxt = "PULL_FORWARD" if gear == "DRIVE" and center else None
-            elif st == "PULL_FORWARD":
-                nxt = "REVERSE_TURN" if gear == "DRIVE" and tw(OPPOSITE[T], td) else None
-            elif st == "REVERSE_TURN":
-                nxt = "ALIGN" if gear == "REVERSE" and tw(T, sd) else None
-            elif st == "ALIGN":
-                nxt = "STRAIGHT_BACK" if center else None
-        elif m == "FORWARD_BAY":
-            if st == "APPROACH":
-                nxt = "ENTER" if gear == "DRIVE" and center else None
-            elif st == "ENTER":
-                nxt = "FINISH" if self.turned_in_step else None
-        elif m == "PARALLEL":
-            if st == "ENTER":
-                nxt = "STRAIGHT" if gear == "REVERSE" and tw(T, sd) else None
-            elif st == "STRAIGHT":
-                nxt = "COUNTER" if gear == "REVERSE" else None
-            elif st == "COUNTER":
-                nxt = "FINISH" if gear == "REVERSE" and tw(OPPOSITE[T], sd) else None
-        elif m in ("EXIT_FORWARD", "EXIT_REVERSE"):
-            if st == "STRAIGHT_OUT":
-                nxt = "TURN_OUT" if center else None
-        elif m == "EXIT_PARALLEL":
-            if st == "STRAIGHT_OUT":
-                nxt = "TURN_OUT" if gear == "REVERSE" else None
-        if nxt == "NONE":
-            return
-        if nxt is not None:
-            self._enter(nxt, True, now)
-        else:
-            self._say_step(now)
-        self.moved_in_step = False
+        table = {
+            "REVERSE_BAY": {"APPROACH": ("PULL_FORWARD", D and center), "PULL_FORWARD": ("REVERSE_TURN", D and tw(OPPOSITE[T], td)),
+                            "REVERSE_TURN": ("ALIGN", R and tw(T, sd)), "ALIGN": ("STRAIGHT_BACK", center)},
+            "FORWARD_BAY": {"APPROACH": ("ENTER", D and center), "ENTER": ("FINISH", self.turned_in_step)},
+            "PARALLEL": {"ENTER": ("STRAIGHT", R and tw(T, sd)), "STRAIGHT": ("COUNTER", R), "COUNTER": ("FINISH", R and tw(OPPOSITE[T], sd))},
+            "EXIT_FORWARD": {"STRAIGHT_OUT": ("TURN_OUT", center)},
+            "EXIT_REVERSE": {"STRAIGHT_OUT": ("TURN_OUT", center)},
+            "EXIT_PARALLEL": {"STRAIGHT_OUT": ("TURN_OUT", R)},
+        }
+        return table[m].get(st)
 
     def _on_gear(self, gear, now):
         if self.step == "READY":
@@ -1348,13 +1376,13 @@ class ParkingCoach:
         self.step = "DONE"
         self.pending.clear()
         if not center and not exit_:
-            self.pending.append((("done_center",), True, now))
+            self._say(("done_center",), True, now)
         elif self.completed:
-            self.pending.append((("done",), True, now))
+            self._say(("done",), True, now)
 
     def _retry(self, back, now):
         self._enter(back, False, now)
-        self.pending.append((("retry",), True, self.last_tick_at or 0))
+        self._say(("retry",), True, self.last_tick_at or 0)
         self.repeats = 1
 
     def _enter(self, nxt, say, now):
@@ -1374,31 +1402,44 @@ class ParkingCoach:
         if self.repeats >= PARKING_MAX_REPEATS:
             return
         self.repeats += 1
-        self.pending.append((("step", self.step), True, now))
+        self._say(("step", self.step), True, now)
 
     # --- 교정 ---
     def _corrections(self, now, gear, a, center):
+        """반대 조향은 그 단계에서 목표 쪽으로 아직 돌린 적이 없을 때만 본다(돌렸다 푸는 중 가운데를 지나는 것은 정상).
+        세기(복기)는 늘 하고, 말은 [_may_correct]일 때만. "말했다"는 on_spoken이 표시한다."""
         target = self._reverse_target()
-        if target is not None and gear == "REVERSE" and self.moving and SIDE_SIGN[target] * a <= -PARKING_SIDE_DEG:
+        wrong = (target is not None and gear == "REVERSE" and self.moving and not self.turned_in_step
+                 and SIDE_SIGN[target] * a <= -PARKING_SIDE_DEG)
+        if wrong:
             if self.wrong_since is None:
                 self.wrong_since = now
             if not self.wrong_counted and now - self.wrong_since >= PARKING_WRONG_WAY_MS:
                 self.wrong_counted = True
                 self.wrong_way += 1
-                if self.wrong_said_at is None:
-                    self.wrong_said_at = now
-                    self.pending.append((("wrong", target), False, now))
+                if not self.wrong_spoken and self._may_correct(gear):
+                    self._say(("wrong", target), False, now)
         else:
             self.wrong_since = None
             self.wrong_counted = False
-        if self.intro_phase and self.step in self._center_steps() and self.moving and abs(a) > PARKING_OFF_CENTER_DEG and not center:
+        off_center = self.intro_phase and self.step in self._center_steps() and self.moving and abs(a) > PARKING_OFF_CENTER_DEG and not center
+        if off_center:
             if self.off_center_since is None:
                 self.off_center_since = now
-            if not self.center_said and now - self.off_center_since >= PARKING_OFF_CENTER_MS:
-                self.center_said = True
-                self.pending.append((("center",), False, now))
+            if not self.center_queued and not self.center_said and now - self.off_center_since >= PARKING_OFF_CENTER_MS:
+                self.center_queued = True
+                if self._may_correct(gear):
+                    self._say(("center",), False, now)
         else:
             self.off_center_since = None
+            self.center_queued = False
+        # 말하지 못하고 버린 교정: 조건이 아직이면 한 번 다시 건다
+        holds = {"wrong": wrong and self.wrong_counted and not self.wrong_spoken, "center": off_center and not self.center_said,
+                 "wheels": center and self.moving}
+        for kind, key in list(self.dropped.items()):
+            del self.dropped[kind]
+            if holds[kind] and self._may_correct(gear) and all(q[0][0] != kind for q in self.pending):
+                self._say(key, False, now, retry=True)
 
     def _reverse_target(self):
         m, st = self.m, self.step
@@ -1462,10 +1503,13 @@ class ParkingCoach:
     def _candidate(self, now):
         """앱 candidate: 지난 것을 버리고, 맨 앞 단계 문장이 기다리는 중이면 그 뒤의 유효한 교정을 먼저 준다."""
         def stale(p):
-            _, step_sentence, at = p
+            _, step_sentence, at, _ = p
             if step_sentence:
                 return self.moving and not self.stopped and self.step != "DONE"
             return now - at > PARKING_CORRECTION_STALE_MS
+        for p in self.pending:
+            if stale(p) and not p[1] and not p[3] and p[0][0] in CUES:
+                self.dropped[p[0][0]] = p[0]
         self.pending = deque(p for p in self.pending if not stale(p))
         ready = next((p for p in self.pending if (not p[1]) or self.stopped or self.step == "DONE"), None)
         self.offered = ready
@@ -1490,8 +1534,11 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     area: 장소 연습 세션(앱 Course.area) {"lat","lon","radiusM","kind": "PARKING_LOT"|"HOME_COMPLEX"}. 코스 path·maneuvers는 비어 있다.
     길 안내를 끄고, 내비 제한속도 대신 장소 권장 상한 자체(+여유 없음)로 과속을 보고, 장소 밖에 PLACE_LEAVE_SUSTAIN_MS 머물면
     ROUTE_GUIDANCE로 한 번 종료를 제안한다(다시 들어오면 풀린다).
-    parking: 주차 연습(앱 Course.parking, area가 있을 때만) {"maneuver", "side", "previous"(지난 주차 연습 수, 기본 0)}.
+    parking: 주차 연습(앱 Course.parking, area가 있을 때만) {"maneuver", "side", "previous"(지난 주차 연습 수, 기본 0),
+    "reverseCorrections"(R단 교정을 말할지, 기본 PARKING_REVERSE_CORRECTIONS_DEFAULT = 앱 FeedbackConfig.parkingReverseCorrections)}.
     프레임의 gear("P"/"R"/"N"/"D")·steeringDeg·brake가 모두 있을 때만 ParkingCoach를 돌리고 PARKING_GUIDANCE 후보를 낸다.
+    프레임마다 값이 오므로 앱의 오래된 차속 처리(FeedbackConfig.parkingSpeedStaleMs)는 여기서 일어나지 않는다.
+    프레임의 선택 필드 "speaking"(시험 장면 전용, 로그 형식 아님)은 스피커가 말하는 중인지다(앱 tick(speaking=)).
     steering_max: 로그의 steeringMaxDeg(조향 한계)."""
     assert guidance_input in GUIDANCE_INPUTS, guidance_input
     navi_input = guidance_input == "NAVI"
@@ -1501,7 +1548,9 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     outside_area = False
     leave_spoken = False
     place_speed_spoken = False
-    coach = ParkingCoach(parking["maneuver"], parking["side"], parking.get("previous", 0)) if parking is not None and area is not None else None
+    coach = (ParkingCoach(parking["maneuver"], parking["side"], parking.get("previous", 0),
+                          parking.get("reverseCorrections", PARKING_REVERSE_CORRECTIONS_DEFAULT))
+             if parking is not None and area is not None else None)
     enabled = enabled | {"NEW_WARNING"}
     res = Result()
     speed_est = SpeedEstimator()
@@ -1778,7 +1827,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
 
         # FeedbackArbiter
         cands = [c for c in cands if c in enabled or c in GUIDANCE]
-        c = arb.select(cands, now, turns.near)
+        c = arb.select(cands, now, turns.near, f.get("speaking", False))
         if c is None:
             continue
         res.spoken.append((now, c))
