@@ -35,7 +35,7 @@ def test_zone_polygon_becomes_a_lon_lat_feature(bz):
     feature, why = bz.to_feature(row(), to_wgs84)
     assert why == ""
     assert feature["properties"] == {"zoneKind": "child", "speedLimitKmh": None, "zoneId": "264101008795", "source": bz.SOURCE,
-                                     "name": "구서초등학교", "sggCd": "26410",
+                                     "name": "구서초등학교", "sggCd": "26410", "address": "부산광역시 금정구 구서중앙로 35",
                                      "facilityLat": pytest.approx(35.0005), "facilityLon": pytest.approx(129.0005)}
     assert feature["geometry"]["type"] == "Polygon"
     lons, lats = zip(*feature["geometry"]["coordinates"][0])
@@ -125,3 +125,92 @@ def test_a_zone_without_a_facility_point_has_null_facility_coordinates(bz):
     """원문 시설 점은 표준데이터 시설과 경계를 짝짓는 데 쓴다(tarang_course.zone_boundaries.covered_facilities). 없으면 null."""
     feature, _ = bz.to_feature(row(fturGeomVl=SQUARE), to_wgs84)
     assert feature["properties"]["facilityLat"] is None and feature["properties"]["facilityLon"] is None
+
+
+# --- 같은 경계를 쓰는 시설(대표 관리번호)과 경계 없는 구역(A3) ---
+
+from tarang_course.zones import Facility  # noqa: E402
+
+
+def lone(n, name, x=50, y=50, rprs=None, **over):
+    """폴리곤 없이 시설 점만 있는 행. 시설 점 (x, y) → (129 + x·1e-5, 35 + y·1e-5)."""
+    return row(ptznMngNo=n, trgtFcltNm=name, fturGeomVl=f"MULTIPOINT(({x} {y}))", rprsPtznMngNo=rprs, **over)
+
+
+def test_rows_sharing_a_representative_boundary_become_member_names(bz):
+    rows = [row(), lone(2, "구서초등학교병설유치원", rprs=264101008795), lone(3, "구서유치원", rprs=264101008795)]
+    features, dropped = bz.build(rows, to_wgs84, {"child": [], "elderly": []})
+    assert [f["geometry"]["type"] for f in features] == ["Polygon"]
+    assert features[0]["properties"]["memberNames"] == ["구서초등학교병설유치원", "구서유치원"]
+    assert dropped == {"sharesBoundary": 2}
+
+
+def test_a_zone_with_only_a_facility_point_is_kept_as_a_point_unless_standard_data_has_it(bz):
+    standard = {"child": [Facility(35.0005 + 300 / 111_320, 129.0005, 30, "장전유치원", "금정구")], "elderly": []}  # 300m 북쪽
+    rows = [row(), lone(2, "새싹어린이집"), lone(3, "장전유치원"), lone(4, "장전유치원", sggCd="11110", roadNmAddr="서울특별시 종로구 1"),
+            lone(5, "외딴초등학교", rprs=99)]  # 대표 관리번호의 경계가 없으면 혼자인 구역
+    features, dropped = bz.build(rows, to_wgs84, standard)
+    points = {f["properties"]["zoneId"]: f for f in features if f["geometry"]["type"] == "Point"}
+    assert sorted(points) == ["2", "4", "5"]  # 3은 표준데이터에 있다(이름·시군구가 맞고 500m 안). 4는 시군구가 다르다
+    assert points["2"]["geometry"]["coordinates"] == pytest.approx([129.0005, 35.0005])
+    assert points["2"]["properties"]["geometrySource"] == "police_facility_point" == bz.FACILITY_POINT_SOURCE
+    assert points["2"]["properties"]["address"] == "부산광역시 금정구 구서중앙로 35"
+    assert dropped == {"inStandardData": 1}
+
+
+def test_point_zones_are_checked_like_boundaries(bz):
+    rows = [row(), lone(2, "a", useYn="N"), lone(3, "b", fcltTypeCd="9"), lone(4, "c", x=900000), row(ptznMngNo=5, fturGeomVl=None)]
+    features, dropped = bz.build(rows, to_wgs84, {"child": [], "elderly": []})
+    assert len(features) == 1 and dropped == {"notInUse": 1, "unknownKind": 1, "outsideKorea": 1, "noGeometry": 1}
+
+
+def test_point_zones_load_as_circle_facilities(bz, tmp_path):
+    """서버 로더(zone_boundaries.read_boundaries)가 점 Feature를 원 어림 시설로 읽는다."""
+    from tarang_course.zone_boundaries import read_boundaries
+
+    features, _ = bz.build([row(), lone(2, "새싹어린이집")], to_wgs84, {"child": [], "elderly": []})
+    path = tmp_path / "b.geojson"
+    path.write_text(json.dumps(bz.document(features, {"raw": "20261201"})))
+    layer = read_boundaries(path)
+    assert len(layer) == 1 and [f.name for f in layer.facilities] == ["새싹어린이집"]
+    assert layer.names == [("구서초등학교",)]
+
+
+# --- 형식 버전과 만든 근거(롤백: 새 형식은 새 파일 이름) ---
+
+
+def test_output_is_the_versioned_file_the_server_reads(bz):
+    from tarang_course.zone_boundaries import BOUNDARY_FILE
+
+    assert bz.OUT.name == BOUNDARY_FILE == "korea_zone_boundaries_v2.geojson"
+
+
+def test_document_carries_layer_name_version_and_what_it_was_built_from(bz, tmp_path):
+    from tarang_course.zone_boundaries import FORMAT_VERSION, LAYER_NAME, format_version
+
+    raw = tmp_path / "20261201"
+    raw.mkdir()
+    for name in ("11110_p001.json.gz", "11140_p001.json.gz"):
+        (raw / name).write_bytes(gzip.compress(name.encode(), mtime=0))
+    (raw / "manifest.json").write_text("{}")  # 원문 해시는 쪽 파일만 본다
+    built = bz.built_from(raw)
+    assert built["raw"] == "20261201" and len(built["rawSha256"]) == 64 and built["rawFiles"] == 2
+    assert built["gitCommit"] is None or len(built["gitCommit"].removesuffix("+dirty")) == 40
+    doc = bz.document([], built)
+    assert doc["taraangLayer"] == {"name": LAYER_NAME, "version": FORMAT_VERSION, "builtFrom": built}
+    assert format_version(doc) == FORMAT_VERSION
+    (raw / "11140_p001.json.gz").write_bytes(gzip.compress(b"changed", mtime=0))
+    assert bz.built_from(raw)["rawSha256"] != built["rawSha256"]
+
+
+def test_oversized_boundary_shapes_are_dropped_and_counted(bz, tmp_path):
+    from tarang_course.geo import WKT_MAX_VERTICES
+
+    ring = ",".join(f"{50 + 40 * np.cos(t):.4f} {50 + 40 * np.sin(t):.4f}" for t in np.linspace(0, 2 * np.pi, WKT_MAX_VERTICES + 1))
+    huge = row(ptznMngNo=7, fturGeomVl=f"GEOMETRYCOLLECTION(POINT(50 50),POLYGON(({ring})))")
+    assert bz.to_feature(huge, to_wgs84) == (None, "oversizedGeometry")
+    features, dropped = bz.build([row(), huge], to_wgs84, {"child": [], "elderly": []})
+    assert len(features) == 1 and dropped == {"oversizedGeometry": 1}
+    path = standard(tmp_path, [("구서초등학교", "부산광역시 금정구 구서중앙로 35", 35.0006, 129.0005)])
+    assert bz.crs_check([huge], to_wgs84, path)["pairs"] == 0  # 대조에서도 버린다
+    assert bz.crs_check([row()], to_wgs84, path)["pairs"] == 1

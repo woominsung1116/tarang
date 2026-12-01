@@ -75,9 +75,9 @@ curl -fsS "<기존 서비스 확인 주소>"   # 기존 서비스 정상(그쪽 
 | 도로 `roads_korea/` | 322MB | `course-engine/data/roads_korea` |
 | 지도 타일 `tiles/korea.pmtiles` | 692MB | 아래 "지도 타일 만들기"로 `course-engine/data/tiles/`에 둔다 |
 | (선택) 제한속도 전용 도로 `roads_korea_v3/` | 344MB | `course-engine/data/roads_korea_v3`. `TARANG_SPEED_ROADS_FILE`을 켤 때만(그때 `COURSE_MEM_LIMIT=1g`) |
-| (선택) 시설 `facilities_korea/`의 필요한 파일만 | 약 26MB | `course-engine/data/facilities_korea/`: `TARANG_FACILITIES_DIR`이면 `speed_bumps.json`·`cameras.json`·`crossings.json`, `TARANG_EXTRA_SIGNALS_FILE`이면 `public_signals.json`. 폴더 전체(36MB)는 필요 없다 |
+| (선택) 시설 `facilities_korea/`의 필요한 파일만 | 약 26MB | `course-engine/data/facilities_korea/`: `TARANG_FACILITIES_DIR`이면 `speed_bumps.json`·`cameras.json`·`crossings.json`(시설 순위 보탬 `TARANG_FACILITY_RANKING=1`도 이 세 파일만 쓴다), `TARANG_EXTRA_SIGNALS_FILE`이면 `public_signals.json`. 폴더 전체(36MB)는 필요 없다 |
 | (선택) 신호 교차로 `signals_crossroads.json` | 0.4MB | `course-engine/data/`. `TARANG_CROSSROAD_SIGNALS_FILE`을 켤 때만 |
-| (선택) 보호구역 경계 `public/zones/korea_zone_boundaries.geojson` | 16MB | `course-engine/data/public/zones/`. `TARANG_ZONE_BOUNDARIES_FILE`을 켤 때만 |
+| (선택) 보호구역 경계 `public/zones/korea_zone_boundaries_v2.geojson` | 17MB | `course-engine/data/public/zones/`. `TARANG_ZONE_BOUNDARIES_FILE`을 켤 때만. 형식 버전이 이름에 든다: 올리는 순서는 아래 A-9 |
 
 ```bash
 KEY=~/.ssh/<키 파일>; HOST=<사용자>@<공인IP>
@@ -224,7 +224,7 @@ docker stats --no-stream
 curl -fsS "<기존 서비스 확인 주소>"
 ```
 
-- 공개 `/healthz`는 `{"status","graphhopper"}`만 알려 준다. 레이어가 실제로 실렸는지(`layers`), 데우기가 끝났는지(`warm`), 켜진 설정은 컨테이너 안에서만 답하는 `/internal/status`(루프백 전용: 프록시를 거친 요청과 다른 호스트에는 404)와 기동 로그 `startup`으로 확인한다.
+- 공개 `/healthz`는 `{"status","graphhopper"}`만 알려 준다. 레이어가 실제로 실렸는지(`layers`: 크기), 어떤 파일을 읽었는지(`files`: 레이어 설정마다 `data/` 기준 경로, 빈 값은 끔), 데우기가 끝났는지(`warm`), 켜진 설정(`settings`)은 컨테이너 안에서만 답하는 `/internal/status`(루프백 전용: 프록시를 거친 요청과 다른 호스트에는 404)와 기동 로그 `startup`으로 확인한다.
 - 선택 레이어(`TARANG_TURNS_FILE`·`TARANG_EXTRA_SIGNALS_FILE`·`TARANG_CROSSROAD_SIGNALS_FILE`·`TARANG_ZONE_BOUNDARIES_FILE`·`TARANG_FACILITIES_DIR`)는 경로가 틀리거나 파일이 깨졌으면 코스 서버가 **뜨지 않는다**(로그에 예외). 데이터 폴더(`data/`) 밖 경로도 기동 실패다. 도로 타일(`roads_missing`)·신호(`signals_missing`)·구역 레이어는 전처럼 경고만 남기고 그 기능 없이 뜨므로 `layers`의 숫자를 꼭 본다(보호구역 경계를 켰으면 `zone_boundaries`가 0보다 크다).
 
 되돌리기(그래프·레이어 파일은 남겨 둔다):
@@ -247,6 +247,28 @@ docker compose -f compose.base.yaml -f compose.attach.yaml ps
 | 코스 서버 | 507MiB / 768MiB | 83% | 225MiB |
 
 - 메모리 부족 종료와 재시작은 0회였다. 이전 측정(기존 그래프, `-Xmx1g`, 금지 회전 레이어 없음, 2026-11-24)의 GraphHopper 980MiB, 코스 서버 313MiB보다 늘었다. 코스 서버 여유가 약 260MiB라 메모리가 넉넉한 서버면 `.env`에 `COURSE_MEM_LIMIT=1g`을 권한다.
+
+### A-9. 보호구역 경계 형식 v2로 올리기 (코드 먼저, 데이터 다음, 롤백은 설정 경로)
+
+경계 파일은 형식이 바뀔 때마다 이름이 바뀐다(`korea_zone_boundaries.geojson` = v1 폴리곤만, `korea_zone_boundaries_v2.geojson` = v2: 최상위 `taraangLayer` 머리 + 경계 없는 경찰청 구역 점). 서버는 읽을 수 있는 형식 버전 범위(`zone_boundaries.SUPPORTED_VERSIONS`, 지금 v1–v2)를 갖고, 범위 밖이면 까닭을 남기고 뜨지 않는다. 옛 코드(v1만 읽는다)는 옛 이름의 파일만 가리키므로, 새 파일을 깔아도 롤백이 막히지 않는다. 옛 파일은 지우지 않는다.
+
+```bash
+cd /opt/tarang/course-engine/deploy; F="-f compose.base.yaml -f compose.attach.yaml"   # B 구성이면 compose.standalone.yaml
+# 0) 새 코드를 띄우기 전에 새 이미지로 운영 경계 파일을 읽기만 해 본다(한국 범위·NaN 검사를 통과하는지. 실패하면 여기서 멈춘다)
+docker compose $F build course && docker compose $F run --rm --no-deps course python -c "from pathlib import Path; from tarang_course.zone_boundaries import read_boundaries; print(len(read_boundaries(Path('data/public/zones/korea_zone_boundaries.geojson'))))"
+# 1) 코드 먼저(A-2 rsync 그대로) → 다시 띄우기. 이때 .env는 아직 옛 파일을 가리킨다. 경계 수는 전과 같지만, 새 코드는 이름 대조로
+#    "경계로 덮인 시설"을 다시 정하므로 어린이보호구역 진입·구역 구간 판정이 일부 바뀐다(한국 전체 약 400곳)
+docker compose $F up -d course && docker compose $F logs course | grep '"startup"'      # zone_boundaries가 전과 같은 수
+# 2) 데이터 다음(이 Mac, course-engine/data에서). 옛 파일은 그대로 둔다
+(cd data && rsync -az -e "$SSH" --relative public/zones/korea_zone_boundaries_v2.geojson $HOST:/opt/tarang/course-engine/data/)
+# 3) 서버 .env의 한 줄만 바꾸고 다시 띄운다
+cp .env .env.before-boundaries-v2
+sed -i 's#^TARANG_ZONE_BOUNDARIES_FILE=.*#TARANG_ZONE_BOUNDARIES_FILE=data/public/zones/korea_zone_boundaries_v2.geojson#' .env
+docker compose $F up -d course && docker compose $F logs course | grep -E '"startup"|ValueError'   # zone_boundaries > 0, ValueError 없음
+```
+
+- 롤백(코드를 옛 커밋으로 되돌릴 때 포함): `.env`의 그 줄을 옛 파일(`data/public/zones/korea_zone_boundaries.geojson`)로 되돌린다(`cat .env.before-boundaries-v2 > .env`). 옛 코드에 v2 파일을 주면 점 Feature 때문에 기동 실패다.
+- 옛 이름의 파일에 새 형식을 덮어쓰지 않는다. 이 Mac의 `data/public/zones/korea_zone_boundaries.geojson`은 형식 버전을 넣기 전(2026-12-01 오후)에 만든 점 Feature 섞인 파일이라 옛 코드가 읽지 못한다: 서버에 올리지 않는다(서버에서 옛 코드가 경계를 켜고 떠 있다면 그 파일은 폴리곤만인 v1이다. 옛 코드는 점 Feature가 있으면 뜨지 않는다).
 
 ---
 

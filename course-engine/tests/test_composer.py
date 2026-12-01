@@ -180,14 +180,14 @@ class FakeGH:
         return {"distance": dist, "points": {"type": "LineString", "coordinates": coords}, "instructions": ins}
 
 
-def generate(ways, origin=(10, 10), level=1, count=1, monkeypatch=None):
+def generate(ways, origin=(10, 10), level=1, count=1, monkeypatch=None, features=engine.Features()):
     """가짜 GraphHopper는 내비 확인을 흉내 내지 않는다(일치도 None = 확인 못 함 → 통과). monkeypatch를 주면 자체 최단 경로
     예측(engine.nav_net)도 끈다: 격자는 어느 길로 가도 거리가 같아 예측이 "내비가 따라가지 못함"으로 나온다(tests/test_nav_choice.py)."""
     lat, lon = pt(*origin)
     client = FakeGH()
     if monkeypatch is not None:
         monkeypatch.setattr(engine, "nav_net", lambda *a, **k: None)
-    body = asyncio.run(engine.generate(client, SignalIndex([]), lat, lon, level, count, seeds=4, now=NOW, roads=RoadLayer(ways)))
+    body = asyncio.run(engine.generate(client, engine.Layers(roads=RoadLayer(ways)), lat, lon, level, count, seeds=4, now=NOW, features=features))
     return body, client
 
 
@@ -213,13 +213,12 @@ def test_engine_says_when_the_loop_starts_away_from_the_request_point(monkeypatc
 def test_engine_falls_back_to_round_trips_without_road_data():
     lat, lon = pt(10, 10)
     client = FakeGH()
-    body = asyncio.run(engine.generate(client, SignalIndex([]), lat, lon, 1, 1, seeds=4, now=NOW))
+    body = asyncio.run(engine.generate(client, engine.Layers(), lat, lon, 1, 1, seeds=4, now=NOW))
     assert client.routes == 0 and "destination" not in body["courses"][0]
 
 
 def test_composer_can_be_switched_off(monkeypatch):
-    monkeypatch.setattr(engine, "COMPOSE_LEVELS", frozenset())
-    body, client = generate(grid())
+    body, client = generate(grid(), features=engine.Features(compose_levels=frozenset()))
     assert client.routes == 0
     assert body["courses"][0]["debug"]["seed"] < engine.COMPOSED_SEED_BASE
 

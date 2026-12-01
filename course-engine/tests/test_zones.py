@@ -178,7 +178,7 @@ class ModelClient:
 
 
 def generate(client, z, level=1, count=3, seeds=4):
-    return asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, level, count, seeds=seeds, zones=z))
+    return asyncio.run(engine.generate(client, engine.Layers(zones=z), 35.0, 129.0, level, count, seeds=seeds))
 
 
 def test_course_json_carries_school_zone_warning_and_notes():
@@ -246,7 +246,7 @@ def test_falls_back_to_no_zones_when_zones_leave_no_route():
 def test_without_zone_layer_nothing_changes():
     gh, _ = gh_path_with_school_between_turns()
     client = ModelClient({0: gh})
-    body = asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, 1, 1, seeds=1))
+    body = asyncio.run(engine.generate(client, engine.Layers(), 35.0, 129.0, 1, 1, seeds=1))
     assert client.models[0][0] is LEVELS[1].custom_model
     assert SCHOOL_ZONE not in body["courses"][0]["skillCounts"]
     assert zones.ATTRIBUTION not in body["dataNotes"] + body["attributions"]
@@ -255,3 +255,118 @@ def test_without_zone_layer_nothing_changes():
 def test_step_matches_conftest():
     # make_gh_path 점 간격이 약 100m라는 가정(gh_path_with_school_between_turns)
     assert STEP_DEG * M_PER_DEG_LAT == pytest.approx(100, abs=1)
+
+
+# --- 시설 이름·시군구 대조(보호구역 경계 짝짓기: zone_boundaries.covered_facilities) ---
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        ("구서초", "구서초등학교"),
+        ("지족초교", "지족초등학교"),
+        ("산격초등", "산격초등학교"),
+        ("벌곡초등학교병설유치원", "벌곡초등학교"),  # 병설유치원은 그 학교와 같은 구역
+        ("남이초병설유치원", "남이초등학교"),
+        ("기성초교병설", "기성초등학교"),
+        ("동래초교부속유치원", "동래초등학교"),
+        ("죽림초등학교_병설유치원", "죽림초등학교"),
+        ("화촌초등학교(병설)", "화촌초등학교"),
+        (" 제황초등학교 병설유치원", "제황초등학교"),
+        ("꿈꾸는아이들유치원-1구간", "꿈꾸는아이들유치원"),  # 구역을 나눈 구간 번호
+        ("예인프리스쿨(예인어린이집옆)", "예인프리스쿨"),  # 괄호 안 메모
+        ("팔탄초대방분교", "팔탄초등학교대방분교장"),
+        ("ＡＢＣ유치원", "ABC유치원"),  # 전각 문자
+    ],
+)
+def test_facility_name_keys_agree_on_spelling_variants(a, b):
+    assert zones.facility_name_keys(a) & zones.facility_name_keys(b)
+
+
+def test_facility_name_keys_split_joined_names_and_ignore_empty():
+    keys = zones.facility_name_keys
+    assert keys("청봉초등학교/산호유치원") == keys("청봉초등학교") | keys("산호유치원") and len(keys("청봉초등학교/산호유치원")) == 2
+    assert keys("부광초등학교+중동반석유치원") == keys("부광초등학교") | keys("중동반석유치원")
+    assert zones.facility_name_keys("") == set() and zones.facility_name_keys(None) == set()
+    assert zones.facility_name_keys("(  )") == set()
+
+
+@pytest.mark.parametrize(
+    "a, b, same",
+    [
+        ("서울재동초등학교", "재동초등학교", True),  # 시·도 이름을 앞에 붙인 정식 이름
+        ("서울특별시재동초등학교", "재동초등학교", True),
+        ("구미신당초등학교", "신당초등학교", False),  # 시군구 이름은 그 시설의 시군구일 때만(아래 regions)
+        ("ibs꿈내리유치원", "꿈내리유치원", False),  # 앞에 붙은 것이 지역 이름이 아니다
+        ("대한빛초등학교", "한빛초등학교", False),  # 다른 학교: "대"는 지역 이름이 아니다
+        ("솔유치원", "성모어린이집", False),
+        ("해밀유치원", "홍익예뜰어린이집", False),
+        ("신명초등학교", "신명유치원", False),
+        ("포천어린이집", "포천초교", False),
+        ("초등학교", "재동초등학교", False),  # 너무 짧은 꼬리는 같은 이름의 근거가 아니다
+        ("", "재동초등학교", False),
+    ],
+)
+def test_names_match_on_equal_keys_or_a_long_enough_shared_ending(a, b, same):
+    assert zones.names_match(zones.facility_name_keys(a), zones.facility_name_keys(b)) is same
+    assert zones.names_match(zones.facility_name_keys(b), zones.facility_name_keys(a)) is same
+
+
+def test_names_match_allows_the_facilitys_own_district_as_a_prefix():
+    keys = zones.facility_name_keys
+    assert zones.names_match(keys("구미신당초등학교"), keys("신당초등학교"), ("구미시",))
+    assert zones.names_match(keys("경북구미신당초등학교"), keys("신당초등학교"), ("구미시", ""))  # 시·도 + 시군구
+    assert zones.names_match(keys("천안서북쌍용초"), keys("쌍용초등학교"), ("천안시 서북구",))
+    assert zones.names_match(keys("종로구재동초"), keys("재동초등학교"), ("종로구",))
+    # 통합 전 시 이름이 구 이름 앞부분으로 남은 곳: 창원시 마산회원구의 "마산교동초등학교"
+    assert zones.names_match(keys("마산교동초등학교"), keys("교동초등학교"), ("창원시 마산회원구",))
+    assert not zones.names_match(keys("구미신당초등학교"), keys("신당초등학교"), ("김천시",))  # 다른 시의 이름
+    assert not zones.names_match(keys("중신당초"), keys("신당초등학교"), ("중구",))  # 한 글자 줄기는 지역 이름으로 보지 않는다
+    assert not zones.names_match(keys("대한빛초"), keys("한빛초"), ("대구",))
+    # same_facility는 두 시설의 시군구를 넘긴다
+    assert zones.same_facility(keys("구미신당초등학교"), "구미시", keys("신당초등학교"), "", 10)
+    assert not zones.same_facility(keys("대한빛초등학교"), "중구", keys("한빛초등학교"), "중구", 10)
+
+
+@pytest.mark.parametrize(
+    "address, region",
+    [
+        ("서울특별시 종로구 북촌로4길 7 (가회동)", "종로구"),
+        ("충청남도 천안시 서북구 미라3길 5 (쌍용동) 젤라유치원", "천안시 서북구"),
+        ("경상북도 김천시 어모면 어모문화1길 14", "김천시"),
+        ("전라북도 고창군 고창읍 전봉준로 88-15", "고창군"),
+        ("세종특별자치시 한누리대로 2130", ""),  # 시군구가 없다
+        ("부산광역시금정구", ""),  # 띄어쓰기가 없으면 모름
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_region_key_is_the_district_after_the_province(address, region):
+    assert zones.region_key(address) == region
+
+
+def test_regions_agree_when_unknown_or_when_one_is_the_city_of_the_other():
+    assert zones.same_region("종로구", "종로구") and not zones.same_region("종로구", "중구")
+    assert zones.same_region("", "중구") and zones.same_region("중구", "")
+    assert zones.same_region("화성시", "화성시 만세구")  # 2026년 새 구: 한쪽은 아직 시 이름만
+
+
+def test_same_facility_needs_matching_names_and_beyond_name_only_distance_the_same_district():
+    keys = zones.facility_name_keys
+    assert zones.same_facility(keys("창원 신월초등학교"), "창원시 성산구", keys("신월초등학교"), "창원시 의창구", 1)  # 가까우면 표기 차이
+    assert not zones.same_facility(keys("신월초등학교"), "창원시 성산구", keys("신월초등학교"), "창원시 의창구", zones.NAME_ONLY_M + 1)
+    assert zones.same_facility(keys("신월초등학교"), "창원시", keys("신월초등학교"), "창원시 의창구", 400)
+    assert not zones.same_facility(keys("솔유치원"), "", keys("성모어린이집"), "", 0)
+
+
+def test_loader_keeps_facility_name_and_district(tmp_path):
+    for kind, props in (
+        ("school", {"name": "재동초등학교", "address": "서울특별시 종로구 북촌로4길 7", "lat": 37.58, "lon": 126.98, "speedLimitKmh": 30}),
+        ("elderly", {"name": "경로당", "address": "", "lat": 37.5, "lon": 126.9}),
+    ):
+        name = f"korea_{kind}_zones.geojson" if kind == "school" else "korea_elderly_zones.geojson"
+        (tmp_path / name).write_text(json.dumps({"features": [{"properties": props}]}))
+    (tmp_path / "korea_accident_hotspots.geojson").write_text(json.dumps({"features": []}))
+    z = zones.load_zone_layer(tmp_path, region="korea")
+    assert (z.school[0].name, z.school[0].region) == ("재동초등학교", "종로구")
+    assert Facility(35.0, 129.0, 30) == Facility(35.0, 129.0, 30, "", "")  # 이름 없는 시설(테스트·옛 파일)

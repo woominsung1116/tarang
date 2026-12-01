@@ -44,7 +44,7 @@ def test_composition_does_not_block_the_event_loop(monkeypatch):
                 last = now
 
         tick = asyncio.create_task(ticker())
-        await engine.plan(FakeGH(), SignalIndex([]), lat, lon, 1, 1, seeds=4, roads=RoadLayer(grid()))
+        await engine.plan(FakeGH(), engine.Layers(roads=RoadLayer(grid())), lat, lon, 1, 1, seeds=4)
         done.set()
         await tick
 
@@ -88,9 +88,9 @@ def test_goal_route_analysis_runs_off_the_event_loop(monkeypatch, which):
         tick = asyncio.create_task(ticker())
         client = GoalClient(one_way([0, -2, 0, 0, -2, 0, 0]))
         if which == "goal":
-            await engine.goal_course(client, SignalIndex([]), ORIGIN, DEST, now=NOW)
+            await engine.goal_course(client, engine.Layers(), ORIGIN, DEST, now=NOW)
         else:
-            await engine.route_skills(client, SignalIndex([]), ORIGIN, DEST)
+            await engine.route_skills(client, engine.Layers(), ORIGIN, DEST)
         done.set()
         await tick
 
@@ -126,8 +126,8 @@ def test_healthz_tells_only_status_and_internal_status_is_loopback_only():
     app = create_app(Settings(seeds=4, signals_file=Path("/nonexistent/signals.json")), client=gh)
     with TestClient(app, client=("127.0.0.1", 50000)) as local:
         body = local.get("/internal/status").json()
-        assert set(body) == {"layers", "warm", "settings"} and body["warm"] is True
-        assert set(body["layers"]) == {"signals", "road_ways", "turn_rules", "facilities", "speed_road_ways", "zone_boundaries"}
+        assert set(body) == {"layers", "files", "warm", "settings"} and body["warm"] is True
+        assert set(body["layers"]) == {"signals", "zones", "road_ways", "turn_rules", "facilities", "speed_road_ways", "zone_boundaries"}
         assert body["layers"]["zone_boundaries"] == 0  # 기본은 꺼짐
         assert all(isinstance(v, int) for v in body["layers"].values())
         # 프록시를 거쳐 온 요청(접속자 IP 헤더가 있다)은 루프백에서 왔어도 내부 요청이 아니다
@@ -202,7 +202,7 @@ def test_zone_boundary_layer_loads_and_shows_in_internal_status(monkeypatch, tmp
     app = boundary_app(monkeypatch, tmp_path, json.dumps({"type": "FeatureCollection", "features": [BOUNDARY_FEATURE]}))
     with TestClient(app, client=("127.0.0.1", 50000)) as local:
         assert local.get("/internal/status").json()["layers"]["zone_boundaries"] == 1
-        assert isinstance(app.state.zones, BoundedZoneLayer)
+        assert isinstance(app.state.layers.zones, BoundedZoneLayer)
 
 
 def test_a_broken_zone_boundary_file_stops_the_server(monkeypatch, tmp_path):
@@ -242,9 +242,9 @@ def test_warmup_builds_plans_with_the_same_engine_arguments_as_real_requests(mon
     real = engine.plan
     seen = []
 
-    async def recording(*args, **kwargs):
-        seen.append({k: v for k, v in kwargs.items() if k not in ("nav_deadline", "focus")})
-        return await real(*args, **kwargs)
+    async def recording(client, layers, *args, **kwargs):
+        seen.append((layers, kwargs["features"]))
+        return await real(client, layers, *args, **kwargs)
 
     monkeypatch.setattr(engine, "plan", recording)
     client, _ = make_client(ok_handler, warmup="35.231,129.084", speed_limits=False)
@@ -255,8 +255,9 @@ def test_warmup_builds_plans_with_the_same_engine_arguments_as_real_requests(mon
         warm = list(seen)
         assert warm and client.get(URL).status_code == 200
     request = seen[len(warm)]
-    assert all(w == request for w in warm), (warm[0], request)
-    assert request["with_speed_limits"] is False and "facilities" in request and "speed_roads" in request
+    # 같은 레이어 묶음(같은 객체)과 같은 스위치
+    assert all(w[0] is request[0] and w[1] == request[1] for w in warm), (warm[0], request)
+    assert request[0] is client.app.state.layers and request[1].speed_limits is False
 
 
 def test_nav_prediction_of_a_path_without_waypoint_candidates_is_none():

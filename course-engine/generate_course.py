@@ -34,14 +34,13 @@ def extract_signals(pbf: str, region: str = "busan") -> None:
 async def course(lat: float, lon: float, level: int, count: int, seeds: int, gh: str) -> None:
     from tarang_course import engine
     from tarang_course.graphhopper import GraphHopperClient
-    from tarang_course.server import Settings, load_roads, load_signals, load_zones
+    from tarang_course.server import Settings, load_layers
 
     s = Settings()  # 서버와 같은 레이어(한국 전체가 있으면 그것, 없으면 부산)
-    signals = load_signals(s.signals_file)
+    layers = load_layers(s)
     client = GraphHopperClient(gh)
     try:
-        result = await engine.generate(client, signals, lat, lon, level, count, seeds=seeds,
-                                       zones=load_zones(s.zones_dir, s.school_zone_buffer_m), roads=load_roads(s.roads_file))
+        result = await engine.generate(client, layers, lat, lon, level, count, seeds=seeds)
     finally:
         await client.aclose()
     for note in result["dataNotes"]:

@@ -15,6 +15,9 @@ from tarang_course.analysis import SCHOOL_ZONE, analyze
 from tarang_course.geo import SignalIndex
 from tarang_course.zone_boundaries import (
     BOUNDARY_ATTRIBUTION,
+    BOUNDARY_FILE,
+    FORMAT_VERSION,
+    SUPPORTED_VERSIONS,
     ESTIMATED,
     VERIFIED,
     BoundaryLayer,
@@ -86,7 +89,7 @@ def test_without_boundary_layer_result_is_the_circle_estimate():
 
 def test_load_boundaries_reads_geojson_and_missing_file_means_none(tmp_path):
     assert load_boundaries(tmp_path) is None
-    (tmp_path / "korea_zone_boundaries.geojson").write_text(json.dumps({"type": "FeatureCollection", "features": [
+    (tmp_path / BOUNDARY_FILE).write_text(json.dumps({"type": "FeatureCollection", "features": [
         {"type": "Feature", "properties": {"zoneKind": "child", "speedLimitKmh": 30, "zoneId": "z1", "source": "fixture"},
          "geometry": mapping(box(300, 420))}]}))
     layer = load_boundaries(tmp_path)
@@ -196,7 +199,7 @@ def test_analysis_marks_boundary_entries_verified_and_circle_entries_estimated()
 
 def generate(zones) -> dict:
     client = ModelClient({0: make_gh_path([2] * 8, distance=2000)})  # north_gh_path(8)과 같은 선, 1단계 목표 거리 안
-    return asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, 1, 1, seeds=1, zones=zones))
+    return asyncio.run(engine.generate(client, engine.Layers(zones=zones), 35.0, 129.0, 1, 1, seeds=1))
 
 
 def test_course_attribution_and_estimate_note_follow_what_the_route_used():
@@ -353,10 +356,64 @@ def feature(geometry: dict, kind: str = "child", kmh=None) -> dict:
     return {"type": "Feature", "properties": {"zoneKind": kind, "speedLimitKmh": kmh, "zoneId": "z", "source": "fixture"}, "geometry": geometry}
 
 
-def write(tmp_path, features):
+def write(tmp_path, features, layer: dict | None = None, text: str | None = None):
+    """경계 파일(기본 v2 머리). layer=False면 머리 없는 옛 파일(v1)."""
     p = tmp_path / "b.geojson"
-    p.write_text(json.dumps({"type": "FeatureCollection", "features": features}))
+    doc = {"type": "FeatureCollection", "features": features}
+    if layer is not False:
+        doc = {"type": "FeatureCollection", "taraangLayer": layer or {"name": "zone_boundaries", "version": 2}, "features": features}
+    p.write_text(text if text is not None else json.dumps(doc))
     return p
+
+
+# --- 형식 버전(롤백: 옛 서버는 옛 파일 이름만 읽는다) ---
+
+
+def test_new_format_has_its_own_file_name_so_old_servers_keep_reading_the_old_file():
+    assert BOUNDARY_FILE == "korea_zone_boundaries_v2.geojson"
+    assert FORMAT_VERSION == 2 and SUPPORTED_VERSIONS == (1, 2)
+
+
+def test_v1_file_without_a_header_still_reads_but_may_hold_only_polygons(tmp_path):
+    poly = mapping(box(300, 420))
+    assert len(read_boundaries(write(tmp_path, [feature(poly)], layer=False))) == 1
+    with pytest.raises(ValueError, match="v1"):  # 점 Feature는 v2부터다
+        read_boundaries(write(tmp_path, [feature(poly), police_point()], layer=False))
+
+
+@pytest.mark.parametrize("layer, why", [
+    ({"name": "zone_boundaries", "version": 3}, "v3"),
+    ({"name": "zone_boundaries", "version": 0}, "v0"),
+    ({"name": "zone_boundaries", "version": "2"}, "버전"),
+    ({"name": "speed_bumps", "version": 2}, "speed_bumps"),
+])
+def test_a_version_outside_the_supported_range_fails_with_the_reason(tmp_path, layer, why):
+    with pytest.raises(ValueError, match=why):
+        read_boundaries(write(tmp_path, [feature(mapping(box(300, 420)))], layer=layer))
+
+
+def test_nan_or_infinity_in_the_file_fails(tmp_path):
+    poly = json.dumps(feature(mapping(box(300, 420))))
+    for bad in ("NaN", "Infinity", "-Infinity"):
+        text = '{"type":"FeatureCollection","taraangLayer":{"name":"zone_boundaries","version":2},"features":[' + poly + ","
+        text += police_point_text(bad) + "]}"
+        with pytest.raises(ValueError):
+            read_boundaries(write(tmp_path, [], text=text))
+
+
+def police_point_text(lat: str) -> str:
+    return json.dumps(police_point()).replace("35.23]", f"{lat}]")
+
+
+@pytest.mark.parametrize("where", ["polygon", "point"])
+def test_coordinates_outside_korea_fail(tmp_path, where):
+    poly = mapping(box(300, 420))
+    if where == "polygon":
+        features = [feature(mapping(Polygon([(10, 10), (10.1, 10), (10.1, 10.1)])))]
+    else:
+        features = [feature(poly), police_point(lat=10.0, lon=10.0)]
+    with pytest.raises(ValueError, match="한국 범위"):
+        read_boundaries(write(tmp_path, features))
 
 
 def test_read_boundaries_keeps_only_child_polygons_and_plausible_limits(tmp_path):
@@ -439,3 +496,103 @@ def test_read_boundaries_reads_facility_points(tmp_path):
     with_point = feature(poly) | {"properties": feature(poly)["properties"] | {"facilityLat": 35.23, "facilityLon": 129.08}}
     layer = read_boundaries(write(tmp_path, [with_point, feature(poly)]))
     assert layer.facility_points == [(35.23, 129.08), None]
+
+
+# --- 이름·시군구 대조(covered_facilities)와 경계 없는 경찰청 구역 ---
+
+
+def named(m: float, name: str, region: str = "") -> Facility:
+    return Facility(35.0 + m / M_PER_DEG, 129.0, 30, name, region)
+
+
+def test_a_neighbour_close_to_the_facility_point_is_not_covered_when_the_boundary_names_another_facility():
+    """솔유치원이 성모어린이집 경계의 원문 시설 점에서 132m(FACILITY_MATCH_M 안): 경계 이름이 성모어린이집이고 그 이름의 시설이
+    근처에 있으면 경계는 성모어린이집의 것이다. 솔유치원의 원은 지우지 않는다."""
+    owner, neighbour = named(400, "성모어린이집"), named(532, "솔유치원")
+    boundaries = BoundaryLayer([north_box(350, 450)], ["child"], [None], facility_points=[(35.0 + 400 / M_PER_DEG, 129.0)],
+                               names=[("성모어린이집",)])
+    assert covered_facilities([owner, neighbour], boundaries, 150).tolist() == [True, False]
+
+
+def test_the_same_school_is_covered_by_its_named_boundary_even_when_the_facility_point_drifted():
+    """학교 A의 원문 시설 점이 표준데이터 좌표와 250m 어긋났고 그 점 근처에 다른 시설 B가 있다(거리만 보면 B의 경계).
+    경계 이름이 A(정식 이름 "서울A초등학교")면 A의 경계다: A는 덮이고 B는 덮이지 않는다."""
+    a, b = named(300, "가람초교"), named(560, "다솜어린이집")
+    boundaries = BoundaryLayer([north_box(330, 520)], ["child"], [None], facility_points=[(35.0 + 550 / M_PER_DEG, 129.0)],
+                               names=[("서울가람초등학교",)])
+    assert covered_facilities([a, b], boundaries, 150).tolist() == [True, False]
+
+
+def test_a_name_match_needs_the_boundary_within_reach_and_beyond_150m_the_same_district():
+    """시군구 표기는 자료마다 어긋난다(같은 도로명 주소가 표준데이터 의창구, 경찰청 성산구). 경계에서 150m 안이면 이름만으로,
+    그보다 멀면(원 반경 + COVERED_M 안) 시군구까지 맞아야 이름 임자다."""
+    far = named(0, "가람초등학교")  # 경계에서 원 반경 + COVERED_M(350m) 밖
+    boundaries = BoundaryLayer([north_box(900, 1000)], ["child"], [None], facility_points=[None], names=[("가람초등학교",)],
+                               regions=["종로구"])
+    assert covered_facilities([far], boundaries, 150).tolist() == [False]
+    box_ = BoundaryLayer([north_box(600, 700)], ["child"], [None], facility_points=[None], names=[("가람초등학교",)], regions=["종로구"])
+    close_other_gu, far_other_gu, owner = named(560, "가람초등학교", "중구"), named(400, "가람초등학교", "중구"), named(400, "가람초등학교", "종로구")
+    assert covered_facilities([close_other_gu, owner], box_, 150).tolist() == [True, True]  # 40m: 표기 차이로 본다
+    # 200m 떨어진 다른 구의 같은 이름은 임자가 아니다. 이름 임자가 따로 있으면 경계를 차지하지 못한다
+    assert covered_facilities([far_other_gu, named(650, "가람초등학교", "종로구")], box_, 150).tolist() == [False, True]
+    assert covered_facilities([owner], box_, 150).tolist() == [True]
+
+
+def test_without_names_the_distance_rules_are_unchanged():
+    near = Facility(35.0 + 400 / M_PER_DEG, 129.0, 30)
+    boundaries = BoundaryLayer([north_box(380, 450)], ["child"], [None], facility_points=[(35.0 + 500 / M_PER_DEG, 129.0)],
+                               names=[()])
+    assert covered_facilities([near], boundaries, 150).tolist() == [True]
+
+
+def test_read_boundaries_reads_names_members_and_district(tmp_path):
+    poly = mapping(box(300, 420))
+    f = feature(poly)
+    f["properties"] |= {"name": "재동초등학교", "memberNames": ["재동초등학교병설유치원", "운현유치원"], "address": "서울특별시 종로구 북촌로4길 7"}
+    layer = read_boundaries(write(tmp_path, [f, feature(poly)]))
+    assert layer.names == [("재동초등학교", "재동초등학교병설유치원", "운현유치원"), ()]
+    assert layer.regions == ["종로구", ""]
+
+
+def police_point(lat=35.23, lon=129.08, kind="child", name="새싹유치원"):
+    return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {"zoneKind": kind, "speedLimitKmh": None, "zoneId": "p", "source": "fixture", "name": name,
+                           "address": "부산광역시 금정구 장전로 1", "geometrySource": "police_facility_point"}}
+
+
+def test_read_boundaries_takes_police_facility_points_as_circle_facilities(tmp_path):
+    poly = mapping(box(300, 420))
+    layer = read_boundaries(write(tmp_path, [feature(poly), police_point(), police_point(kind="elderly")]))
+    assert len(layer) == 1  # 폴리곤만 경계
+    assert layer.facilities == [Facility(35.23, 129.08, 30, "새싹유치원", "금정구")]  # 노인보호구역 점은 싣지 않는다
+    bare = {"type": "Feature", "geometry": {"type": "Point", "coordinates": [129.08, 35.23]}, "properties": feature(poly)["properties"]}
+    with pytest.raises(ValueError):  # 표시 없는 점은 여전히 깨진 파일
+        read_boundaries(write(tmp_path, [feature(poly), bare]))
+
+
+def test_police_points_without_a_boundary_are_announced_as_circle_estimates():
+    """경계 없는 경찰청 구역(표준데이터에도 없는 곳)은 표준데이터 시설과 같은 원 어림으로 진입·제한속도·회피 영역에 들어간다."""
+    police = Facility(35.0 + 700 / M_PER_DEG, 129.0, 30, "새싹유치원")
+    boundaries = BoundaryLayer([north_box(100, 200)], ["child"], [30], facilities=[police])
+    bounded = BoundedZoneLayer(ZoneLayer([], [], [], buffer_m=150), boundaries)
+    assert [z.confidence for z in bounded.zone_entries(sl_path())] == [VERIFIED, ESTIMATED]
+    assert police in bounded.school
+    # 경로 탐색 회피 영역(custom_model)은 원 어림이다: 경계 폴리곤은 넣지 않고, 경찰청 점 구역의 원은 더한다(server.Settings 주석)
+    factors = {"school_zones": "0.5"}
+    plain = ZoneLayer([], [], [], buffer_m=150).custom_model({}, factors, 35.0, 129.0, 2000)
+    avoid = bounded.custom_model({}, factors, 35.0, 129.0, 2000)
+    assert len(avoid.get("areas", {}).get("features", [])) == len(plain.get("areas", {}).get("features", [])) + 1
+    assert [z.confidence for z in entries_with_fallback(sl_path(), ZoneLayer([], [], [], buffer_m=150), boundaries)] == [VERIFIED, ESTIMATED]
+
+
+def test_a_facility_at_the_same_site_as_the_name_owner_shares_its_boundary(monkeypatch):
+    """표준데이터가 학교와 병설유치원을 한 좌표로 싣는다("유달초등학교"·"유달병설유치원"). 경계 이름은 학교라 이름 임자는 학교뿐이지만
+    같은 자리(SAME_SITE_M 안)의 유치원도 그 경계를 쓴다. 132m 옆 다른 시설은 아니다."""
+    from tarang_course import zone_boundaries
+
+    school, kinder, neighbour = named(400, "유달초등학교"), named(400.5, "유달병설유치원"), named(532, "솔유치원")
+    boundaries = BoundaryLayer([north_box(350, 450)], ["child"], [None], facility_points=[(35.0 + 400 / M_PER_DEG, 129.0)],
+                               names=[("유달초등학교",)])
+    assert covered_facilities([school, kinder, neighbour], boundaries, 150).tolist() == [True, True, False]
+    monkeypatch.setattr(zone_boundaries, "SAME_SITE_M", 0.1)  # 규칙이 없으면 유치원의 원이 다시 나온다
+    assert covered_facilities([school, kinder, neighbour], boundaries, 150).tolist() == [True, False, False]

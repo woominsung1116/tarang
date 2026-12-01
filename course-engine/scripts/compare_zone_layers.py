@@ -36,7 +36,7 @@ async def measure(client: GraphHopperClient, signals, zones, apply_zones: bool) 
             for level in LEVELS:
                 started = time.perf_counter()
                 try:
-                    body = await engine.generate(client, signals, lat, lon, level, COUNT, zones=zones)
+                    body = await engine.generate(client, engine.Layers(signals, zones=zones), lat, lon, level, COUNT)
                 except engine.NoCourse:
                     out[(name, level)] = None
                     continue

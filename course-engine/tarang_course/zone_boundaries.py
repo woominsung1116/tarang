@@ -4,9 +4,10 @@
 실제 경계(VERIFIED), 없는 곳은 원 어림(ESTIMATED)"으로 합친다. 서버는 BoundedZoneLayer(구역 레이어 + 경계)를 구역 레이어 자리에
 그대로 넣어 쓴다(설정 TARAANG_ZONE_BOUNDARIES_FILE, 기본 꺼짐). 원문·변환·한계는 data/public/zones/PROVENANCE.md "실제 경계".
 
-파일: data/public/zones/korea_zone_boundaries.geojson — FeatureCollection, Feature마다 Polygon/MultiPolygon(lon, lat)과
-properties {zoneKind: child|elderly|disabled, speedLimitKmh: int|null, zoneId: str, source: str}. scripts/build_zone_boundaries.py가
-경찰청 전국 보호구역 현황(공공데이터포털 15142010) 수집분으로 만든다.
+파일: data/public/zones/korea_zone_boundaries_v2.geojson — FeatureCollection(최상위 taraangLayer에 형식 버전, format_version), Feature마다 Polygon/MultiPolygon(lon, lat)과
+properties {zoneKind: child|elderly|disabled, speedLimitKmh: int|null, zoneId: str, source: str, name, memberNames, address,
+facilityLat, facilityLon}. 경계 없는 경찰청 구역은 Point Feature(geometrySource: FACILITY_POINT_SOURCE)로 같은 파일에 든다.
+scripts/build_zone_boundaries.py가 경찰청 전국 보호구역 현황(공공데이터포털 15142010) 수집분으로 만든다.
 """
 
 import json
@@ -18,9 +19,31 @@ import shapely
 from shapely.geometry import shape
 
 from .geo import cumulative
-from .zones import ESTIMATED, REENTRY_GAP_M, SAMPLE_M, SCHOOL_DEFAULT_KMH, VERIFIED, ZONES_DIR, Facility, SchoolEntry, ZoneEntry, ZoneLayer
+from .regions import KOREA_BBOX
+from .zones import (
+    ESTIMATED,
+    REENTRY_GAP_M,
+    SAMPLE_M,
+    SCHOOL_DEFAULT_KMH,
+    VERIFIED,
+    ZONES_DIR,
+    Facility,
+    SchoolEntry,
+    ZoneEntry,
+    ZoneLayer,
+    facility_name_keys,
+    names_match,
+    region_key,
+    same_facility,
+)
 
-BOUNDARY_FILE = "korea_zone_boundaries.geojson"
+# 형식 버전. 파일 최상위 "taraangLayer": {"name": LAYER_NAME, "version": N, "builtFrom": {...}}. 머리가 없는 파일은 v1(폴리곤만,
+# 2026-11 형식). v2는 경계 없는 경찰청 구역의 점 Feature를 더한다. 형식을 바꿀 때마다 버전과 파일 이름을 함께 올린다: 옛 서버는
+# 옛 이름의 파일만 읽으므로 새 데이터를 깔아도 롤백(설정 경로를 옛 파일로)이 막히지 않는다(README 2장 배포 순서)
+LAYER_NAME = "zone_boundaries"
+FORMAT_VERSION = 2
+SUPPORTED_VERSIONS = (1, 2)  # 이 서버가 읽는 범위
+BOUNDARY_FILE = f"korea_zone_boundaries_v{FORMAT_VERSION}.geojson"
 BOUNDARY_ATTRIBUTION = "보호구역 경계: 경찰청, 공공데이터포털(data.go.kr) 전국 보호구역 현황"
 CHILD = "child"
 # 원문 시설 점이 없는 경계: 시설 원(buffer_m) 바깥 이 거리 안에 있으면 그 시설은 경계가 입력된 구역으로 보고 원 어림을 버린다
@@ -29,7 +52,14 @@ COVERED_M = 200
 # 시설 좌표의 거리는 이름·시도가 같은 6,704쌍에서 중앙 35.0m, p90 117.7m(build_report_boundaries.json crsCheck, 2026-12-01)라
 # p90보다 조금 넓게 둔다. 이웃 시설의 경계(예: 56m 옆 어린이집 경계)가 이 시설의 원을 지우지 않게 한다
 FACILITY_MATCH_M = 150
+# 이름 임자와 이 거리 안의 표준데이터 시설은 같은 자리(학교와 병설유치원이 한 주소 좌표로 실린 경우: "유달초등학교"와
+# "유달병설유치원")로 보고 같은 구역을 쓴다. 이 규칙이 없으면 이름 임자가 생긴 경계에서 그 병설유치원의 원이 다시 나왔다
+# (2026-12-01 직선 800개 검사에서 이름이 같은 시설의 이중 안내가 이 규칙 없이 10개, 있으면 2개). 10m는 같은 주소를 지오코딩한
+# 좌표의 차이 정도다(10m → 30m로 넓혀도 덮이는 시설이 7곳 늘 뿐이다)
+SAME_SITE_M = 10
 POLYGON_TYPES = ("Polygon", "MultiPolygon")
+# 경계 없이 시설 점만 있는 경찰청 구역의 점 Feature 표시(scripts/build_zone_boundaries.py가 쓴다)
+FACILITY_POINT_SOURCE = "police_facility_point"
 LIMIT_KMH = (10, 120)  # 앱 speedLimits 검증 범위(ARCHITECTURE.md 4.1). 밖이면 모름
 M_PER_DEG_LAT = 111_320.0
 
@@ -41,19 +71,21 @@ class BoundaryLayer:
         kinds: list[str],
         speed_limits: list[int | None],
         facility_points: list[tuple[float, float] | None] | None = None,
+        names: list[tuple[str, ...]] | None = None,
+        regions: list[str] | None = None,
+        facilities: list[Facility] | None = None,
     ):
         self.polygons = np.asarray(polygons, dtype=object)  # shapely (lon, lat)
         self.kinds = kinds
         self.speed_limits = speed_limits
         # 경계마다 원문 시설 점 (lat, lon). 없으면 None
         self.facility_points = list(facility_points) if facility_points is not None else [None] * len(polygons)
+        # 경계마다 그 구역의 시설 이름들(대표 시설 + 같은 경계를 쓰는 시설)과 시군구(zones.region_key). 없으면 ()·""
+        self.names = list(names) if names is not None else [()] * len(polygons)
+        self.regions = list(regions) if regions is not None else [""] * len(polygons)
+        # 경계 없이 시설 점만 있는 경찰청 구역(표준데이터에 없는 곳). 표준데이터 시설처럼 원 어림으로 쓴다(BoundedZoneLayer)
+        self.facilities = list(facilities) if facilities is not None else []
         self._tree = shapely.STRtree(self.polygons) if len(polygons) else None
-        self._point_index = np.array([i for i, q in enumerate(self.facility_points) if q is not None], dtype=int)
-        self._point_tree = (
-            shapely.STRtree(shapely.points([(self.facility_points[i][1], self.facility_points[i][0]) for i in self._point_index]))
-            if len(self._point_index)
-            else None
-        )
 
     def __len__(self) -> int:
         return len(self.polygons)
@@ -70,18 +102,6 @@ class BoundaryLayer:
             near = shapely.shortest_line(point, self.polygons[i])
             (x1, y1), (x2, y2) = shapely.get_coordinates(near)
             if np.hypot((x2 - x1) * kx, (y2 - y1) * M_PER_DEG_LAT) <= radius_m:
-                return True
-        return False
-
-    def matches_facility(self, lat: float, lon: float, radius_m: float = FACILITY_MATCH_M, kind: str = CHILD) -> bool:
-        """그 점에서 radius_m 안에 원문 시설 점이 있는 실제 경계(kind)가 있는가(그 시설의 경계인가)."""
-        if self._point_tree is None:
-            return False
-        kx = M_PER_DEG_LAT * np.cos(np.radians(lat))
-        for j in self._point_tree.query(shapely.Point(lon, lat).buffer(_search_deg(radius_m, lat))):
-            i = self._point_index[j]
-            plat, plon = self.facility_points[i]
-            if self.kinds[i] == kind and np.hypot((plon - lon) * kx, (plat - lat) * M_PER_DEG_LAT) <= radius_m:
                 return True
         return False
 
@@ -150,56 +170,149 @@ def load_boundaries(directory: Path = ZONES_DIR) -> BoundaryLayer | None:
     return read_boundaries(path)
 
 
+def format_version(doc: dict) -> int:
+    """파일의 형식 버전. 머리(taraangLayer)가 없으면 1. 이름이 다르거나 버전이 SUPPORTED_VERSIONS 밖이면 ValueError(까닭을 적는다)."""
+    meta = doc.get("taraangLayer")
+    if meta is None:
+        return 1
+    if meta.get("name") != LAYER_NAME:
+        raise ValueError(f"경계 레이어 파일이 아닙니다: taraangLayer.name={meta.get('name')!r}")
+    version = meta.get("version")
+    if type(version) is not int:
+        raise ValueError(f"경계 파일 형식 버전이 정수가 아닙니다: {version!r}")
+    if version not in SUPPORTED_VERSIONS:
+        raise ValueError(
+            f"경계 파일 형식 v{version}은 이 서버가 읽지 못합니다(v{SUPPORTED_VERSIONS[0]}–v{SUPPORTED_VERSIONS[-1]}). "
+            "새 형식이면 서버 코드를 먼저 올리고, 롤백이면 TARAANG_ZONE_BOUNDARIES_FILE을 옛 파일로 돌리세요"
+        )
+    return version
+
+
+def _no_constant(name: str):
+    raise ValueError(f"경계 파일에 {name} 값이 있습니다")
+
+
+def _check_in_korea(bounds: tuple[float, float, float, float]) -> None:
+    west, south, east, north = bounds
+    if not (KOREA_BBOX[0] <= west and east <= KOREA_BBOX[2] and KOREA_BBOX[1] <= south and north <= KOREA_BBOX[3]):
+        raise ValueError(f"경계 좌표가 한국 범위 밖입니다: {bounds}")
+
+
 def read_boundaries(path: Path) -> BoundaryLayer:
-    """경계 파일 하나에서 어린이보호구역(child) 폴리곤만 싣는다(노인·장애인보호구역 경계는 쓰지 않는다). 제한속도가 LIMIT_KMH 범위
-    밖이면 모름(None, 서버는 30으로 본다). 파일이 없으면 FileNotFoundError, JSON이 깨졌거나 폴리곤이 아닌 도형이 있거나 child
+    """경계 파일 하나에서 어린이보호구역(child)만 싣는다(노인·장애인보호구역은 쓰지 않는다). 폴리곤은 실제 경계, geometrySource가
+    FACILITY_POINT_SOURCE인 점(v2부터)은 경계 없는 경찰청 구역의 시설 점(원 어림 시설, BoundaryLayer.facilities). 제한속도가 LIMIT_KMH
+    범위 밖이면 모름(None, 서버는 30으로 본다). 파일이 없으면 FileNotFoundError. 형식 버전이 범위 밖(format_version)이거나, JSON이
+    깨졌거나 NaN·Infinity가 있거나, 폴리곤도 표시된 시설 점도 아닌 도형이 있거나, 좌표가 한국 범위(KOREA_BBOX) 밖이거나, child
     폴리곤이 하나도 없으면 ValueError, 필드가 없으면 KeyError: 서버는 기동에 실패한다."""
-    polygons, limits, points = [], [], []
-    for f in json.loads(path.read_text())["features"]:
+    doc = json.loads(path.read_text(), parse_constant=_no_constant)
+    version = format_version(doc)
+    polygons, limits, points, names, regions, facilities = [], [], [], [], [], []
+    for f in doc["features"]:
         geometry, p = f["geometry"], f["properties"]
-        if geometry.get("type") not in POLYGON_TYPES:
+        is_point = geometry.get("type") == "Point" and p.get("geometrySource") == FACILITY_POINT_SOURCE
+        if is_point and version < 2:
+            raise ValueError("v1 경계 파일(머리 없음)에 점 Feature가 있습니다: 점 Feature는 v2 형식이다")
+        if geometry.get("type") not in POLYGON_TYPES and not is_point:
             raise ValueError(f"경계가 폴리곤이 아닙니다: {geometry.get('type')}")
         if (p.get("zoneKind") or CHILD) != CHILD:
             continue
-        polygons.append(shape(geometry))
         kmh = p.get("speedLimitKmh")
-        limits.append(int(kmh) if kmh is not None and LIMIT_KMH[0] <= int(kmh) <= LIMIT_KMH[1] else None)
+        limit = int(kmh) if kmh is not None and LIMIT_KMH[0] <= int(kmh) <= LIMIT_KMH[1] else None
+        region = region_key(p.get("address"))
+        if is_point:
+            lon, lat = (float(v) for v in geometry["coordinates"][:2])
+            _check_in_korea((lon, lat, lon, lat))
+            facilities.append(Facility(lat, lon, limit or SCHOOL_DEFAULT_KMH, (p.get("name") or "").strip(), region))
+            continue
+        polygon = shape(geometry)
+        _check_in_korea(polygon.bounds)
+        polygons.append(polygon)
+        limits.append(limit)
         flat, flon = p.get("facilityLat"), p.get("facilityLon")
         points.append((float(flat), float(flon)) if flat is not None and flon is not None else None)
+        names.append(tuple(n for n in [p.get("name"), *(p.get("memberNames") or [])] if n))
+        regions.append(region)
     if not polygons:
         raise ValueError("어린이보호구역 경계가 하나도 없습니다")
-    return BoundaryLayer(polygons, [CHILD] * len(polygons), limits, points)
+    return BoundaryLayer(polygons, [CHILD] * len(polygons), limits, points, names, regions, facilities)
+
+
+def _distance_m(lat: float, lon: float, geom) -> float:
+    """점 (lat, lon)에서 도형(lon, lat)까지 m(그 위도의 등장방형 근사)."""
+    (x1, y1), (x2, y2) = shapely.get_coordinates(shapely.shortest_line(shapely.Point(lon, lat), geom))
+    return float(np.hypot((x2 - x1) * M_PER_DEG_LAT * np.cos(np.radians(lat)), (y2 - y1) * M_PER_DEG_LAT))
+
+
+def boundary_owners(facilities: list[Facility], boundaries: BoundaryLayer, buffer_m: float) -> list[set[int]]:
+    """경계마다 그 경계의 시설(facilities 인덱스). 이름이 근거가 될 때는 이름, 아니면 원문 시설 점과의 거리로 정한다.
+    1. 이름 임자: 경계에서 원 반경 + COVERED_M 안이고 경계의 시설 이름(대표 + 같은 경계를 쓰는 시설)과 같은 시설인
+       (zones.same_facility: 이름이 맞고, 경계에서 NAME_ONLY_M보다 멀면 시군구도 맞는) 시설과 그와 같은 자리(SAME_SITE_M)의 시설.
+       하나라도 있으면 그 시설들만 임자다(원문 시설 점이 150m 넘게 어긋난 같은 학교를 찾고, 시설 점 옆의 다른 이름 시설이 경계를
+       가져가지 않게 한다).
+    2. 이름 임자가 없으면 원문 시설 점에서 FACILITY_MATCH_M 안의 시설(이름이 다르게 적힌 같은 시설일 수 있다).
+    어린이보호구역이 아닌 경계는 임자를 정하지 않는다."""
+    owners: list[set[int]] = [set() for _ in range(len(boundaries))]
+    if not facilities:
+        return owners
+    tree = shapely.STRtree(shapely.points([(f.lon, f.lat) for f in facilities]))
+    keys = [facility_name_keys(f.name) for f in facilities]
+    reach = buffer_m + COVERED_M
+    for i, polygon in enumerate(boundaries.polygons):
+        if boundaries.kinds[i] != CHILD:
+            continue
+        mine = set()
+        own_keys = set().union(*(facility_name_keys(n) for n in boundaries.names[i])) if boundaries.names[i] else set()
+        if own_keys:
+            lat0 = polygon.centroid.y
+            for j in tree.query(polygon, predicate="dwithin", distance=_search_deg(reach, lat0)).tolist():
+                f = facilities[j]
+                if not names_match(keys[j], own_keys, (f.region, boundaries.regions[i])):
+                    continue
+                d = _distance_m(f.lat, f.lon, polygon)
+                if d <= reach and same_facility(keys[j], f.region, own_keys, boundaries.regions[i], d):
+                    mine.add(j)
+        if mine:
+            # 이름 임자와 같은 자리의 시설(학교와 병설유치원이 한 좌표로 실린 경우 등)은 같은 구역을 쓴다
+            for j in list(mine):
+                f = facilities[j]
+                kx = M_PER_DEG_LAT * np.cos(np.radians(f.lat))
+                for k in tree.query(shapely.Point(f.lon, f.lat), predicate="dwithin", distance=_search_deg(SAME_SITE_M, f.lat)).tolist():
+                    g = facilities[k]
+                    if np.hypot((g.lon - f.lon) * kx, (g.lat - f.lat) * M_PER_DEG_LAT) <= SAME_SITE_M:
+                        mine.add(k)
+        q = boundaries.facility_points[i]
+        if not mine and q is not None:
+            kx = M_PER_DEG_LAT * np.cos(np.radians(q[0]))
+            for j in tree.query(shapely.Point(q[1], q[0]), predicate="dwithin", distance=_search_deg(FACILITY_MATCH_M, q[0])).tolist():
+                f = facilities[j]
+                if np.hypot((f.lon - q[1]) * kx, (f.lat - q[0]) * M_PER_DEG_LAT) <= FACILITY_MATCH_M:
+                    mine.add(j)
+        owners[i] = mine
+    return owners
 
 
 def covered_facilities(facilities: list[Facility], boundaries: BoundaryLayer, buffer_m: float) -> np.ndarray:
     """시설마다 그 원이 실제 경계로 덮였는가(그 시설의 경계가 입력됐는가). 덮인 시설의 원은 진입(entries_with_fallback)과 제한속도
     구간(BoundedZoneLayer.zone_limits)에서 함께 빠진다.
-    1. 원문 시설 점이 이 시설에서 FACILITY_MATCH_M 안인 경계가 있으면 덮였다(그 시설의 경계).
-    2. 아니면 시설 중심에서 buffer_m + COVERED_M 안에 "임자 없는" 경계가 있으면 덮였다. 임자 없는 경계 = 원문 시설 점이 없거나,
-       그 점에서 FACILITY_MATCH_M 안에 표준데이터 시설이 하나도 없는 경계(좌표가 어긋난 이 시설의 경계일 수 있다).
-       다른 시설이 차지한 경계(그 시설의 점이 FACILITY_MATCH_M 안)는 이웃 시설의 원을 지우지 않는다."""
+    1. 어떤 경계의 임자(boundary_owners: 이름, 아니면 원문 시설 점 거리)면 덮였다.
+    2. 아니면 시설 중심에서 buffer_m + COVERED_M 안에 "임자 없는" 경계(어느 시설도 임자가 아닌 경계: 좌표가 어긋난 이 시설의
+       경계일 수 있다)가 있으면 덮였다. 다른 시설이 임자인 경계는 이웃 시설의 원을 지우지 않는다."""
     if not facilities:
         return np.zeros(0, dtype=bool)
-    tree = shapely.STRtree(shapely.points([(f.lon, f.lat) for f in facilities]))
-    lat = np.array([f.lat for f in facilities])
-    lon = np.array([f.lon for f in facilities])
-    unclaimed = np.ones(len(boundaries), dtype=bool)
-    for i, q in enumerate(boundaries.facility_points):
-        if q is None:
-            continue
-        near = tree.query(shapely.Point(q[1], q[0]).buffer(_search_deg(FACILITY_MATCH_M, q[0])))
-        kx = M_PER_DEG_LAT * np.cos(np.radians(q[0]))
-        unclaimed[i] = not (np.hypot((lon[near] - q[1]) * kx, (lat[near] - q[0]) * M_PER_DEG_LAT) <= FACILITY_MATCH_M).any()
+    owners = boundary_owners(facilities, boundaries, buffer_m)
+    owned = set().union(*owners) if owners else set()
+    unclaimed = np.array([not o for o in owners], dtype=bool)
     return np.array(
-        [boundaries.matches_facility(f.lat, f.lon) or boundaries.covers(f.lat, f.lon, buffer_m + COVERED_M, among=unclaimed) for f in facilities],
+        [j in owned or boundaries.covers(f.lat, f.lon, buffer_m + COVERED_M, among=unclaimed) for j, f in enumerate(facilities)],
         dtype=bool,
     )
 
 
 def uncovered_circles(zones: ZoneLayer, boundaries: BoundaryLayer) -> ZoneLayer:
-    """경계로 덮이지 않은 어린이보호구역 시설만 담은 원 어림 레이어(진입·제한속도 조회용)."""
-    covered = covered_facilities(zones.school, boundaries, zones.buffer_m)
-    return ZoneLayer([f for f, c in zip(zones.school, covered) if not c], [], [], zones.buffer_m, attribution=[])
+    """경계로 덮이지 않은 어린이보호구역 시설(표준데이터 + 경계 없는 경찰청 구역)만 담은 원 어림 레이어(진입·제한속도 조회용)."""
+    school = zones.school + boundaries.facilities
+    covered = covered_facilities(school, boundaries, zones.buffer_m)
+    return ZoneLayer([f for f, c in zip(school, covered) if not c], [], [], zones.buffer_m, attribution=[])
 
 
 def _entries(path: list[list[float]], circles: ZoneLayer, circle_limits, boundaries: BoundaryLayer) -> list[ZoneEntry]:
@@ -228,7 +341,8 @@ class BoundedZoneLayer(ZoneLayer):
     (covered_facilities)의 원은 버리고, 경계 없는 시설은 원 어림. 경로 탐색 회피 영역(custom_model)은 원 어림 그대로다."""
 
     def __init__(self, zones: ZoneLayer, boundaries: BoundaryLayer):
-        super().__init__(zones.school, zones.elderly, zones.hotspots, zones.buffer_m, zones.attribution)
+        # 경계 없는 경찰청 구역의 시설 점도 표준데이터 시설처럼 원 어림(진입·제한속도·회피 영역)에 넣는다
+        super().__init__(zones.school + boundaries.facilities, zones.elderly, zones.hotspots, zones.buffer_m, zones.attribution)
         self.boundaries = boundaries
         self._circles = uncovered_circles(zones, boundaries)  # 기동 때 한 번(시설마다 경계까지 거리)
 

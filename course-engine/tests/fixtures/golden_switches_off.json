@@ -1,0 +1,735 @@
+{
+ "/v1/courses?lat=35.231&lon=129.084&level=1&count=5": {
+  "body": {
+   "attributions": [
+    "신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)",
+    "보호구역·사고다발지역: 공공데이터포털(data.go.kr) 전국어린이보호구역·노인장애인보호구역·교통사고다발지역 표준데이터",
+    "차로 수·제한속도: 국토교통부 국가교통정보센터 표준노드링크(2026-10-14), 공공데이터포털(data.go.kr)",
+    "도로 데이터 © OpenStreetMap contributors (ODbL)"
+   ],
+   "courses": [
+    {
+     "debug": {
+      "navMatch": 0.737,
+      "notes": [
+       "신호등 정보가 없는 좌회전은 어려운 쪽으로 보고 골랐어요"
+      ],
+      "penalty": 0,
+      "road": {
+       "matchedShare": 1.0,
+       "maxSpeedConfidence": "VERIFIED",
+       "maxSpeedKmh": 30,
+       "speedEstimatedShare": 0.559,
+       "speedVerifiedShare": 0.441,
+       "stretches": {
+        "FAST_ROAD": 0,
+        "MULTI_LANE_ROAD": 1,
+        "WIDE_ROAD": 0
+       }
+      },
+      "seed": 0,
+      "violations": []
+     },
+     "distanceM": 1356,
+     "id": "L1-35.2310-129.0840-s0-a6db7f1d",
+     "level": 1,
+     "maneuvers": [
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 269.7,
+       "index": 0,
+       "lat": 35.233345,
+       "lon": 129.084741,
+       "skill": "RIGHT_TURN",
+       "street": "금강로279번길"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 285.2,
+       "index": 1,
+       "lat": 35.233297,
+       "lon": 129.084902,
+       "skill": "LEFT_TURN_UNKNOWN",
+       "street": "부산대학로64번길"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 548.8,
+       "index": 2,
+       "lat": 35.235615,
+       "lon": 129.085507,
+       "skill": "RIGHT_TURN",
+       "street": "부산대학로64번길"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 614.0,
+       "index": 3,
+       "lat": 35.235493,
+       "lon": 129.08621,
+       "skill": "RIGHT_TURN",
+       "street": "금강로"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 1212.1,
+       "index": 4,
+       "lat": 35.230237,
+       "lon": 129.084811,
+       "skill": "RIGHT_TURN",
+       "street": "금정로"
+      }
+     ],
+     "path": [
+      [
+       35.230986,
+       129.084092
+      ],
+      [
+       35.231591,
+       129.084233
+      ],
+      [
+       35.232511,
+       129.084478
+      ],
+      [
+       35.232559,
+       129.084527
+      ],
+      [
+       35.233345,
+       129.084741
+      ],
+      [
+       35.233297,
+       129.084902
+      ],
+      [
+       35.235615,
+       129.085507
+      ],
+      [
+       35.235493,
+       129.08621
+      ],
+      [
+       35.233066,
+       129.085573
+      ],
+      [
+       35.232365,
+       129.085378
+      ],
+      [
+       35.230237,
+       129.084811
+      ],
+      [
+       35.230372,
+       129.084023
+      ],
+      [
+       35.230443,
+       129.083966
+      ],
+      [
+       35.230986,
+       129.084092
+      ]
+     ],
+     "skillCounts": {
+      "LEFT_TURN_UNKNOWN": 1,
+      "RIGHT_TURN": 4
+     },
+     "speedLimits": [
+      {
+       "fromM": 0,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 610
+      },
+      {
+       "fromM": 610,
+       "kmh": 30,
+       "source": "observed",
+       "toM": 1210
+      },
+      {
+       "fromM": 1210,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 1356
+      }
+     ],
+     "title": "금강로·부산대학로63번길 좌·우회전 순환",
+     "warnings": [
+      "한적한 길의 신호 없는 좌회전 1곳 — 마주 오는 차를 보고 천천히 도세요",
+      "내비 안내가 코스와 다를 수 있어요 — 화면의 코스 선을 따라가 주세요"
+     ],
+     "waypoints": [
+      [
+       35.2355,
+       129.086169
+      ],
+      [
+       35.230253,
+       129.08472
+      ]
+     ]
+    }
+   ],
+   "dataNotes": [],
+   "origin": {
+    "lat": 35.231,
+    "lon": 129.084
+   },
+   "schemaVersion": 1
+  },
+  "status": 200
+ },
+ "/v1/courses?lat=35.231&lon=129.084&level=2&count=5": {
+  "body": {
+   "attributions": [
+    "신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)",
+    "보호구역·사고다발지역: 공공데이터포털(data.go.kr) 전국어린이보호구역·노인장애인보호구역·교통사고다발지역 표준데이터",
+    "차로 수·제한속도: 국토교통부 국가교통정보센터 표준노드링크(2026-10-14), 공공데이터포털(data.go.kr)",
+    "도로 데이터 © OpenStreetMap contributors (ODbL)"
+   ],
+   "courses": [
+    {
+     "debug": {
+      "navMatch": 0.431,
+      "notes": [
+       "신호등 정보가 없는 좌회전은 어려운 쪽으로 보고 골랐어요",
+       "2단계 조건에 딱 맞는 코스가 없어 가장 가까운 코스를 골랐어요",
+       "어린이보호구역은 학교·유치원 등 시설 주변 150m로 어림한 범위예요",
+       "이 지역은 도로 제한속도 정보가 부족해요"
+      ],
+      "penalty": 3,
+      "road": {
+       "matchedShare": 0.24,
+       "maxSpeedConfidence": "ESTIMATED",
+       "maxSpeedKmh": 30,
+       "speedEstimatedShare": 0.24,
+       "speedVerifiedShare": 0.0,
+       "stretches": {
+        "FAST_ROAD": 0,
+        "MULTI_LANE_ROAD": 0,
+        "WIDE_ROAD": 0
+       }
+      },
+      "seed": 5,
+      "violations": [
+       {
+        "count": 1,
+        "kind": "max",
+        "limit": 0,
+        "skill": "LEFT_TURN_UNKNOWN"
+       },
+       {
+        "count": 0,
+        "kind": "min",
+        "limit": 2,
+        "skill": "LEFT_TURN_SIGNALIZED"
+       }
+      ]
+     },
+     "distanceM": 1700,
+     "id": "L2-35.2310-129.0840-s5-d8e9c38e",
+     "level": 2,
+     "maneuvers": [
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 100.1,
+       "index": 0,
+       "lat": 35.2319,
+       "lon": 129.084,
+       "skill": "RIGHT_TURN",
+       "street": "길0"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 200.2,
+       "index": 1,
+       "lat": 35.2328,
+       "lon": 129.084,
+       "skill": "LEFT_TURN_UNKNOWN",
+       "street": "길1"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 300.2,
+       "index": 2,
+       "lat": 35.2337,
+       "lon": 129.084,
+       "skill": "RIGHT_TURN",
+       "street": "길2"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 400.3,
+       "index": 3,
+       "lat": 35.2346,
+       "lon": 129.084,
+       "skill": "RIGHT_TURN",
+       "street": "길3"
+      },
+      {
+       "confidence": "ESTIMATED",
+       "distanceFromStartM": 480.0,
+       "index": 4,
+       "lat": 35.235317,
+       "lon": 129.084,
+       "skill": "SCHOOL_ZONE",
+       "street": "길3"
+      }
+     ],
+     "path": [
+      [
+       35.231,
+       129.084
+      ],
+      [
+       35.2319,
+       129.084
+      ],
+      [
+       35.2328,
+       129.084
+      ],
+      [
+       35.2337,
+       129.084
+      ],
+      [
+       35.2346,
+       129.084
+      ],
+      [
+       35.2355,
+       129.084
+      ],
+      [
+       35.231,
+       129.084
+      ]
+     ],
+     "skillCounts": {
+      "LEFT_TURN_UNKNOWN": 1,
+      "RIGHT_TURN": 3,
+      "SCHOOL_ZONE": 1
+     },
+     "speedLimits": [
+      {
+       "fromM": 0,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 30
+      },
+      {
+       "fromM": 410,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 480
+      },
+      {
+       "fromM": 480,
+       "kmh": 30,
+       "source": "zone_estimated",
+       "toM": 530
+      },
+      {
+       "fromM": 530,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 590
+      },
+      {
+       "fromM": 970,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 1001
+      }
+     ],
+     "title": "출발로·길0 좌·우회전 순환",
+     "warnings": [
+      "신호등 정보가 없는 좌회전 1곳 — 출발 전에 지도에서 확인해 주세요",
+      "어린이보호구역을 지나요 — 시속 30 이하로 천천히",
+      "내비 안내가 코스와 다를 수 있어요 — 화면의 코스 선을 따라가 주세요"
+     ],
+     "waypoints": [
+      [
+       35.2355,
+       129.084
+      ],
+      [
+       35.2319,
+       129.084
+      ]
+     ]
+    }
+   ],
+   "dataNotes": [],
+   "origin": {
+    "lat": 35.231,
+    "lon": 129.084
+   },
+   "schemaVersion": 1
+  },
+  "status": 200
+ },
+ "/v1/courses?lat=35.231&lon=129.084&level=2&count=5&focus=RIGHT_TURN": {
+  "body": {
+   "attributions": [
+    "신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)",
+    "보호구역·사고다발지역: 공공데이터포털(data.go.kr) 전국어린이보호구역·노인장애인보호구역·교통사고다발지역 표준데이터",
+    "차로 수·제한속도: 국토교통부 국가교통정보센터 표준노드링크(2026-10-14), 공공데이터포털(data.go.kr)",
+    "도로 데이터 © OpenStreetMap contributors (ODbL)"
+   ],
+   "courses": [
+    {
+     "debug": {
+      "navMatch": 0.431,
+      "notes": [
+       "신호등 정보가 없는 좌회전은 어려운 쪽으로 보고 골랐어요",
+       "2단계 조건에 딱 맞는 코스가 없어 가장 가까운 코스를 골랐어요",
+       "어린이보호구역은 학교·유치원 등 시설 주변 150m로 어림한 범위예요",
+       "이 지역은 도로 제한속도 정보가 부족해요"
+      ],
+      "penalty": 3,
+      "road": {
+       "matchedShare": 0.24,
+       "maxSpeedConfidence": "ESTIMATED",
+       "maxSpeedKmh": 30,
+       "speedEstimatedShare": 0.24,
+       "speedVerifiedShare": 0.0,
+       "stretches": {
+        "FAST_ROAD": 0,
+        "MULTI_LANE_ROAD": 0,
+        "WIDE_ROAD": 0
+       }
+      },
+      "seed": 5,
+      "violations": [
+       {
+        "count": 1,
+        "kind": "max",
+        "limit": 0,
+        "skill": "LEFT_TURN_UNKNOWN"
+       },
+       {
+        "count": 0,
+        "kind": "min",
+        "limit": 2,
+        "skill": "LEFT_TURN_SIGNALIZED"
+       }
+      ]
+     },
+     "distanceM": 1700,
+     "id": "L2-35.2310-129.0840-s5-d8e9c38e",
+     "level": 2,
+     "maneuvers": [
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 100.1,
+       "index": 0,
+       "lat": 35.2319,
+       "lon": 129.084,
+       "skill": "RIGHT_TURN",
+       "street": "길0"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 200.2,
+       "index": 1,
+       "lat": 35.2328,
+       "lon": 129.084,
+       "skill": "LEFT_TURN_UNKNOWN",
+       "street": "길1"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 300.2,
+       "index": 2,
+       "lat": 35.2337,
+       "lon": 129.084,
+       "skill": "RIGHT_TURN",
+       "street": "길2"
+      },
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 400.3,
+       "index": 3,
+       "lat": 35.2346,
+       "lon": 129.084,
+       "skill": "RIGHT_TURN",
+       "street": "길3"
+      },
+      {
+       "confidence": "ESTIMATED",
+       "distanceFromStartM": 480.0,
+       "index": 4,
+       "lat": 35.235317,
+       "lon": 129.084,
+       "skill": "SCHOOL_ZONE",
+       "street": "길3"
+      }
+     ],
+     "path": [
+      [
+       35.231,
+       129.084
+      ],
+      [
+       35.2319,
+       129.084
+      ],
+      [
+       35.2328,
+       129.084
+      ],
+      [
+       35.2337,
+       129.084
+      ],
+      [
+       35.2346,
+       129.084
+      ],
+      [
+       35.2355,
+       129.084
+      ],
+      [
+       35.231,
+       129.084
+      ]
+     ],
+     "skillCounts": {
+      "LEFT_TURN_UNKNOWN": 1,
+      "RIGHT_TURN": 3,
+      "SCHOOL_ZONE": 1
+     },
+     "speedLimits": [
+      {
+       "fromM": 0,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 30
+      },
+      {
+       "fromM": 410,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 480
+      },
+      {
+       "fromM": 480,
+       "kmh": 30,
+       "source": "zone_estimated",
+       "toM": 530
+      },
+      {
+       "fromM": 530,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 590
+      },
+      {
+       "fromM": 970,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 1001
+      }
+     ],
+     "title": "출발로·길0 좌·우회전 순환",
+     "warnings": [
+      "신호등 정보가 없는 좌회전 1곳 — 출발 전에 지도에서 확인해 주세요",
+      "어린이보호구역을 지나요 — 시속 30 이하로 천천히",
+      "내비 안내가 코스와 다를 수 있어요 — 화면의 코스 선을 따라가 주세요"
+     ],
+     "waypoints": [
+      [
+       35.2355,
+       129.084
+      ],
+      [
+       35.2319,
+       129.084
+      ]
+     ]
+    }
+   ],
+   "dataNotes": [],
+   "origin": {
+    "lat": 35.231,
+    "lon": 129.084
+   },
+   "schemaVersion": 1
+  },
+  "status": 200
+ },
+ "/v1/courses?lat=35.231&lon=129.084&level=3&count=5": {
+  "body": {
+   "error": {
+    "code": "NO_COURSE",
+    "message": "이 위치에서 만들 수 있는 코스가 없습니다"
+   }
+  },
+  "status": 404
+ },
+ "/v1/goal-course?fromLat=35.231&fromLon=129.084&toLat=35.221&toLon=129.087": {
+  "body": {
+   "attributions": [
+    "신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)",
+    "보호구역·사고다발지역: 공공데이터포털(data.go.kr) 전국어린이보호구역·노인장애인보호구역·교통사고다발지역 표준데이터",
+    "차로 수·제한속도: 국토교통부 국가교통정보센터 표준노드링크(2026-10-14), 공공데이터포털(data.go.kr)",
+    "도로 데이터 © OpenStreetMap contributors (ODbL)"
+   ],
+   "courses": [
+    {
+     "debug": {
+      "navMatch": 0.997,
+      "notes": [
+       "이 지역은 도로 제한속도 정보가 부족해요"
+      ],
+      "road": {
+       "matchedShare": 0.087,
+       "maxSpeedConfidence": "VERIFIED",
+       "maxSpeedKmh": 50,
+       "speedEstimatedShare": 0.029,
+       "speedVerifiedShare": 0.058,
+       "stretches": {
+        "FAST_ROAD": 0,
+        "MULTI_LANE_ROAD": 1,
+        "WIDE_ROAD": 1
+       }
+      }
+     },
+     "destination": {
+      "lat": 35.221,
+      "lon": 129.087
+     },
+     "distanceM": 200,
+     "id": "L4-G-35.231-129.084-35.221-129.087-378b9819",
+     "level": 4,
+     "maneuvers": [
+      {
+       "confidence": "UNKNOWN",
+       "distanceFromStartM": 272.5,
+       "index": 0,
+       "lat": 35.231,
+       "lon": 129.087,
+       "skill": "RIGHT_TURN",
+       "street": "길1"
+      }
+     ],
+     "path": [
+      [
+       35.231,
+       129.084
+      ],
+      [
+       35.231,
+       129.08475
+      ],
+      [
+       35.231,
+       129.0855
+      ],
+      [
+       35.231,
+       129.08625
+      ],
+      [
+       35.231,
+       129.087
+      ],
+      [
+       35.2285,
+       129.087
+      ],
+      [
+       35.226,
+       129.087
+      ],
+      [
+       35.2235,
+       129.087
+      ],
+      [
+       35.221,
+       129.087
+      ]
+     ],
+     "skillCounts": {
+      "RIGHT_TURN": 1
+     },
+     "speedLimits": [
+      {
+       "fromM": 560,
+       "kmh": 30,
+       "source": "estimated",
+       "toM": 600
+      },
+      {
+       "fromM": 1020,
+       "kmh": 50,
+       "source": "observed",
+       "toM": 1100
+      }
+     ],
+     "title": "길0·길1 경유 목표 경로",
+     "warnings": [],
+     "waypoints": [
+      [
+       35.23096,
+       129.087
+      ],
+      [
+       35.22847,
+       129.087
+      ]
+     ]
+    }
+   ],
+   "dataNotes": [],
+   "origin": {
+    "lat": 35.231,
+    "lon": 129.084
+   },
+   "schemaVersion": 1
+  },
+  "status": 200
+ },
+ "/v1/route-skills?fromLat=35.231&fromLon=129.084&toLat=35.221&toLon=129.087": {
+  "body": {
+   "attributions": [
+    "신호 데이터: 부산광역시, 공공데이터포털(data.go.kr)",
+    "보호구역·사고다발지역: 공공데이터포털(data.go.kr) 전국어린이보호구역·노인장애인보호구역·교통사고다발지역 표준데이터",
+    "차로 수·제한속도: 국토교통부 국가교통정보센터 표준노드링크(2026-10-14), 공공데이터포털(data.go.kr)",
+    "도로 데이터 © OpenStreetMap contributors (ODbL)"
+   ],
+   "dataNotes": [],
+   "distanceM": 200,
+   "maneuvers": [
+    {
+     "confidence": "UNKNOWN",
+     "distanceFromStartM": 272.5,
+     "index": 0,
+     "lat": 35.231,
+     "lon": 129.087,
+     "skill": "RIGHT_TURN",
+     "street": "길1"
+    }
+   ],
+   "schemaVersion": 1,
+   "skillCounts": {
+    "RIGHT_TURN": 1
+   },
+   "warnings": []
+  },
+  "status": 200
+ }
+}

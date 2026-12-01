@@ -78,7 +78,7 @@ async def build(gh: str) -> tuple[dict, dict]:
     destination = (round(DESTINATION[0], ORIGIN_DECIMALS), round(DESTINATION[1], ORIGIN_DECIMALS))
     client = GraphHopperClient(gh, timeout_s=10)
     try:
-        data = await engine.goal_course(client, signals, origin, destination, zones, roads, now=GENERATED_AT)
+        data = await engine.goal_course(client, engine.Layers(signals, zones, roads), origin, destination, now=GENERATED_AT)
     finally:
         await client.aclose()
     course = data["courses"][0]

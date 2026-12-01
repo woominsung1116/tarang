@@ -36,3 +36,6 @@ docs/tts-samples/
 
 # 작업 중 화면 캡처(대용량). 문서에 쓸 것만 골라 docs/images/에 둔다
 docs/mockups/current_app/
+
+# 발표 원본(대용량·실명 파일명). 저장소에 올리지 않는다
+docs/presentation/

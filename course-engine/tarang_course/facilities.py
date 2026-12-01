@@ -1,12 +1,14 @@
 """도로 시설 레이어(과속방지턱·횡단보도·무인단속카메라·주차장·안전표지 등)와 회전 규칙 레이어를 읽고 조회한다.
 
 원문·한계는 data/public/facilities/PROVENANCE.md, 만들기는 scripts/build_facility_layers.py·build_turn_restrictions.py.
-엔진·응답에는 아직 연결하지 않았다. 여기 함수는 파일을 읽는 것 말고는 순수 함수다.
+엔진은 금지 회전 걸러내기(TurnRules), 코스 facilities 필드와 시설 순위 보탬(course_hits)에 쓴다. 여기 함수는 파일을 읽는 것 말고는 순수 함수다.
 
 - PointLayer: 점 레이어 하나. near(좌표 주변), along(경로 위: 진행 거리·옆 거리)
 - TurnRules: 교차로별 회전 규칙. near, prohibited(이 진입·진출 방위의 회전이 금지인가), violations(경로가 한 금지 회전)
 - FacilityStore: data/facilities_korea/ 폴더에서 레이어를 이름으로 처음 쓸 때 읽는다
 - summarize_route: 경로 하나에 대해 "과속방지턱 N곳(위치·진행 거리), 단속카메라 N곳, 횡단보도 N곳, 금지 회전 N곳"
+- course_hits·calming_hits·calming_near: 코칭·코스 고르기에 쓰는 시설만 거른 경로 위 시설(응답 facilities와 한 출처), 감속 시설,
+  좌표 주변 감속 시설 수
 
 모든 레이어는 "있는 것만 안다". 레이어에 없다고 그 시설이 없는 것이 아니다(지역마다 채움이 다르다).
 """
@@ -364,12 +366,60 @@ def _on_course_road(row: dict[str, Any]) -> bool:
     return row.get("carRoad") is not False
 
 
+def _precise_bump(row: dict[str, Any]) -> bool:
+    """코스 위 과속방지턱으로 말할 만한 점: 자동차 도로 위(또는 모름)이고 주소 대표점 좌표(approx)가 아니다."""
+    return _on_course_road(row) and not row.get("approx")
+
+
+def _unsignalized_crossing(row: dict[str, Any]) -> bool:
+    """코스 위 신호 없는 횡단보도로 말할 만한 점: 자동차 도로 위(또는 모름)이고 신호 없음(false)이 확인됐다(신호 모름 null은 아니다)."""
+    return _on_course_road(row) and row.get("signals") is False
+
+
+def _calming_crossing(row: dict[str, Any]) -> bool:
+    """감속 시설로 세는 횡단보도: 신호 없는 고원식 횡단보도. 응답 facilities의 unsignalizedCrossings에 "raised": true로 실리는 것과
+    같다(근거와 응답이 한 거르기). 신호 있는 고원식은 신호가 정지를 정하고, 신호 모르는 고원식은 응답에 실을 자리가 없어 앱이
+    그 앞에서 코칭하지 못한다. 그래서 둘 다 세지 않는다(README 3장 "시설 순위 보탬")."""
+    return _unsignalized_crossing(row) and row.get("raised") is True
+
+
+def course_hits(path: list[list[float]], store) -> dict[str, list[PathHit]]:
+    """코스가 지나는 시설(코칭·코스 고르기에 쓰는 것만), 종류별 진행 거리순. 코스 facilities 필드와 시설 순위 보탬이 함께 쓰는
+    한 출처다: 순위의 근거가 된 시설은 모두 응답 facilities에 실린다.
+
+    speedBumps: 과속방지턱(approx·옆길 제외), speedCameras: 제한속도를 아는 단속 카메라, unsignalizedCrossings: 신호 없음(false)이
+    확인된 횡단보도(옆길 제외, 신호 모름은 넣지 않는다. 고원식이면 row["raised"]가 True). store는 layer(이름)만 쓴다."""
+    return {
+        "speedBumps": [h for h in store.layer(SPEED_BUMPS).along(path, BUMP_M) if _precise_bump(h.row)],
+        "speedCameras": [h for h in store.layer(CAMERAS).along(path, CAMERA_M) if h.row.get("speedLimitKmh")],
+        "unsignalizedCrossings": [h for h in store.layer(CROSSINGS).along(path, CROSSING_M) if _unsignalized_crossing(h.row)],
+    }
+
+
+def calming_hits(hits: dict[str, list[PathHit]]) -> list[PathHit]:
+    """감속 시설(과속방지턱 + 신호 없는 고원식 횡단보도), 진행 거리순. 같은 자리(진행 거리 BUMP_M 안)의 둘은 한 곳으로 센다
+    (고원식 과속방지턱 table과 고원식 횡단보도가 같은 시설을 두 레이어에 담는 일이 있다). 같은 시설을 두 번 지나면 두 번 센다."""
+    raised = [h for h in hits["unsignalizedCrossings"] if _calming_crossing(h.row)]
+    out: list[PathHit] = []
+    for h in sorted(hits["speedBumps"] + raised, key=lambda h: h.along_m):
+        if not out or h.along_m - out[-1].along_m > BUMP_M:
+            out.append(h)
+    return out
+
+
+def calming_near(store, lat: float, lon: float, radius_m: float) -> int:
+    """좌표 주변 감속 시설 점 수(calming_hits와 같은 거르기). 그 지역 레이어가 얼마나 채워졌는지 보는 데 쓴다."""
+    bumps = sum(1 for r in store.layer(SPEED_BUMPS).near(lat, lon, radius_m) if _precise_bump(r))
+    raised = sum(1 for r in store.layer(CROSSINGS).near(lat, lon, radius_m) if _calming_crossing(r))
+    return bumps + raised
+
+
 def summarize_route(path: list[list[float]], store: FacilityStore) -> dict[str, Any]:
     """코스 경로 하나의 시설 요약. 응답에 붙이기 전 단계의 값이다(연결 형식은 README 연결 제안).
 
     각 목록은 진행 거리순, 항목마다 lat·lon·alongM(출발점부터 m)·offsetM. counts는 목록 길이."""
     # approx(주소 대표점 좌표인 공공 과속방지턱)는 "여기 턱이 있다"고 말할 만큼 정확하지 않아 뺀다
-    bumps = [h.as_dict() for h in store.layer(SPEED_BUMPS).along(path, BUMP_M) if _on_course_road(h.row) and not h.row.get("approx")]
+    bumps = [h.as_dict() for h in store.layer(SPEED_BUMPS).along(path, BUMP_M) if _precise_bump(h.row)]
     crossings = [h.as_dict() for h in store.layer(CROSSINGS).along(path, CROSSING_M) if _on_course_road(h.row)]
     cameras = [h.as_dict() for h in store.layer(CAMERAS).along(path, CAMERA_M)]
     signs = [h.as_dict() for h in store.layer(SIGNS).along(path, SIGN_M)]

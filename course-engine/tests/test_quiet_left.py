@@ -125,7 +125,7 @@ def quiet(*indices):
 def run(by_seed, level=1, signals=None, roads=None, count=1, seeds=4):
     client = FakeClient(by_seed)
     body = asyncio.run(
-        engine.generate(client, signals or SignalIndex([]), 35.2310, 129.0840, level, count, seeds=seeds, now=NOW, roads=roads)
+        engine.generate(client, engine.Layers(signals or SignalIndex([]), roads=roads), 35.2310, 129.0840, level, count, seeds=seeds, now=NOW)
     )
     return body, client
 

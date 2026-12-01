@@ -11,6 +11,8 @@
 
 import json
 import math
+import re
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -56,6 +58,100 @@ class Facility:
     lat: float
     lon: float
     speed_limit_kmh: int
+    name: str = ""  # 시설 이름(원문 그대로). 실제 경계와 짝지을 때 facility_name_keys로 대조한다
+    region: str = ""  # 시군구(region_key). 모르면 ""
+
+
+# 시설 이름 대조(실제 경계 ↔ 표준데이터 시설). 표기 차이: 괄호 메모, 여러 시설을 "/"·"+"로 이은 이름, 구간 번호("-1구간"),
+# 병설·부설·부속 유치원(그 학교와 같은 구역), 초등학교 줄임(초교·초등·초), 분교장↔분교
+_BRACKETS = re.compile(r"[(\[{（［｛【〈<][^)\]}）］｝】〉>]*[)\]}）］｝】〉>]")
+_SEPARATORS = re.compile(r"[/+,·&]")
+_SEGMENT = re.compile(r"[-_]?\d+구간$")
+_ATTACHED = re.compile(r"[-_]?(?:병설|부설|부속)(?:유치원)?$")
+_ELEMENTARY = re.compile(r"초(?:등학교|교|등)")
+NAME_SUFFIX_MIN = 3  # 한 이름이 다른 이름의 끝과 같을 때(시·도를 앞에 붙인 정식 이름 "서울재동초") 같은 시설로 볼 짧은 쪽 최소 글자 수
+# 끝 일치에서 앞에 붙어도 되는 시·도 이름(줄임·정식). "대한빛초"와 "한빛초"처럼 앞 글자가 지역 이름이 아니면 다른 시설이다
+_PROVINCE = re.compile(
+    r"^(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청북|충청남|충북|충남|전라북|전라남|전북|전남|경상북|경상남|경북|경남|제주)"
+    r"(?:특별자치시|특별자치도|특별시|광역시|도)?"
+)
+DISTRICT_STEM_MIN = 2  # 시군구 이름에서 시·군·구를 뗀 줄기가 이보다 짧으면("중구" → "중") 줄기는 지역 이름으로 보지 않는다
+
+
+def facility_name_keys(name: str | None) -> set[str]:
+    """시설 이름 → 대조 열쇠 집합(이름 하나에 시설이 여럿이면 여럿). 정규화 규칙은 모두 여기 둔다: NFKC·소문자, 공백·괄호 안
+    메모 제거, "/"·"+" 등으로 나누기, 끝의 구간 번호·병설(부설·부속) 유치원 떼기, 초등학교 줄임을 "초"로, 분교장을 분교로."""
+    text = _BRACKETS.sub("", unicodedata.normalize("NFKC", name or "").lower())
+    keys = set()
+    for part in _SEPARATORS.split(re.sub(r"\s+", "", text)):
+        part = _ATTACHED.sub("", _SEGMENT.sub("", part))
+        part = _ELEMENTARY.sub("초", part).replace("분교장", "분교").strip("-_.")
+        if part:
+            keys.add(part)
+    return keys
+
+
+def _district_names(regions: tuple[str, ...]) -> set[str]:
+    """시군구(region_key 값들) → 이름 앞에 붙을 수 있는 꼴: 낱말 그대로("종로구"), 시·군·구를 뗀 줄기("종로"), 줄기의 앞부분
+    ("마산회원" → "마산": 통합 전 시 이름이 구 이름 앞에 남은 곳). 줄기·앞부분은 DISTRICT_STEM_MIN자 이상만."""
+    out = set()
+    for word in (w for r in regions for w in (r or "").split()):
+        out.add(word)
+        stem = word[:-1] if word.endswith(("시", "군", "구")) else word
+        out.update(stem[:k] for k in range(DISTRICT_STEM_MIN, len(stem) + 1))
+    return out
+
+
+def _region_prefix(prefix: str, districts: set[str]) -> bool:
+    """끝 일치에서 앞에 붙은 부분이 지역 이름인가: 시·도 이름(_PROVINCE) 다음에, 비었거나 그 시설의 시군구 이름(들)이다."""
+    rest = _PROVINCE.sub("", prefix, count=1)
+    while rest:
+        word = next((d for d in sorted(districts, key=len, reverse=True) if rest.startswith(d)), None)
+        if word is None:
+            return False
+        rest = rest[len(word):]
+    return True
+
+
+def names_match(a: set[str], b: set[str], regions: tuple[str, ...] = ()) -> bool:
+    """두 열쇠 집합이 같은 시설을 가리키는가: 같은 열쇠가 있거나, 한 열쇠가 다른 열쇠의 끝과 같고(짧은 쪽 NAME_SUFFIX_MIN자 이상) 앞에
+    붙은 부분이 지역 이름이다(시·도 이름, 그리고 regions로 준 그 시설들의 시군구 이름. "서울재동초"·"구미신당초"(구미시)는 같고
+    "대한빛초"·"한빛초"는 다르다)."""
+    districts = _district_names(regions)
+    for x in a:
+        for y in b:
+            short, long_ = (x, y) if len(x) <= len(y) else (y, x)
+            if short == long_:
+                return True
+            if len(short) >= NAME_SUFFIX_MIN and long_.endswith(short) and _region_prefix(long_[: len(long_) - len(short)], districts):
+                return True
+    return False
+
+
+def region_key(address: str | None) -> str:
+    """주소 → 시군구("종로구", "천안시 서북구"). 첫 낱말은 시·도로 보고 건너뛴다. 시군구 낱말이 없으면 ""(모름)."""
+    words = (address or "").split()
+    if len(words) < 2 or not words[1].endswith(("시", "군", "구")):
+        return ""
+    if words[1].endswith("시") and len(words) > 2 and words[2].endswith("구"):
+        return f"{words[1]} {words[2]}"
+    return words[1]
+
+
+def same_region(a: str, b: str) -> bool:
+    """시군구가 맞는가. 한쪽이 모름이면 맞는 것으로 본다. "화성시"와 "화성시 만세구"처럼 한쪽이 시 이름만이면 맞다(구가 새로 생긴 시)."""
+    return not a or not b or a == b or a.startswith(b + " ") or b.startswith(a + " ")
+
+
+# 이 거리 안에서는 이름만 맞으면 같은 시설이다(시군구 표기 차이는 자료 오류로 본다). 실제 경계와 이름이 맞는 표준데이터 시설
+# 13,591쌍(경계에서 350m 안) 가운데 시군구가 어긋난 12쌍은 모두 경계에서 95m 안이었고, 같은 도로명 주소를 표준데이터는 의창구,
+# 경찰청은 성산구로 적는 식의 표기 차이였다(2026-12-01). 원문 시설 점과 표준데이터 좌표의 차이(p90 117.7m)보다 조금 넓게 둔다
+NAME_ONLY_M = 150
+
+
+def same_facility(a_keys: set[str], a_region: str, b_keys: set[str], b_region: str, distance_m: float) -> bool:
+    """이름 열쇠(facility_name_keys)가 맞고, NAME_ONLY_M보다 떨어져 있으면 시군구도 맞는가(같은 이름의 다른 시설을 거른다)."""
+    return names_match(a_keys, b_keys, (a_region, b_region)) and (distance_m <= NAME_ONLY_M or same_region(a_region, b_region))
 
 
 @dataclass(frozen=True)
@@ -262,7 +358,10 @@ def _facilities(path: Path, default_kmh: int) -> list[Facility]:
     out = []
     for f in json.loads(path.read_text())["features"]:
         p = f["properties"]
-        out.append(Facility(float(p["lat"]), float(p["lon"]), int(p.get("speedLimitKmh") or default_kmh)))
+        out.append(Facility(
+            float(p["lat"]), float(p["lon"]), int(p.get("speedLimitKmh") or default_kmh),
+            (p.get("name") or "").strip(), region_key(p.get("address") or p.get("managedBy")),
+        ))
     return out
 
 

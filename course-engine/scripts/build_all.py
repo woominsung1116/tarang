@@ -10,7 +10,6 @@ GraphHopper가 떠 있어야 한다(번들 코스·리플레이·경유지 확�
 """
 
 import argparse
-import hashlib
 import json
 import subprocess
 import sys
@@ -18,6 +17,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+
+from tarang_course.provenance import files_digest, git_commit, sha256_file as sha256
+from tarang_course.zone_boundaries import BOUNDARY_FILE
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
@@ -40,6 +42,11 @@ BUILD = [
     ["uv", "run", "--python", "3.12", "scripts/collect_zones.py", "build", "--region", "korea"],
     ["uv", "run", "--with", "osmium", "python", "scripts/build_signal_layer.py", "--region", "korea"],
     ["uv", "run", "--with", "osmium", "python", "scripts/build_road_layer.py", "--region", "korea"],
+    # 시설 레이어(OSM 추출 + 받아 둔 공공데이터·경찰청 원문)와 실제 보호구역 경계(경찰청 원문 + 한국 전체 구역 대조). 원문 받기
+    # (collect_facilities.py)는 서비스키·호출 한도가 있어 여기 넣지 않는다(README 6장)
+    ["uv", "run", "--with", "osmium", "python", "scripts/collect_osm_facilities.py"],
+    ["uv", "run", "--with", "pyproj", "python", "scripts/build_facility_layers.py"],
+    ["uv", "run", "--with", "pyproj", "python", "scripts/build_zone_boundaries.py"],
     ["uv", "run", "python", "scripts/build_demo_courses.py"],
     ["uv", "run", "python", "scripts/build_replays.py"],
     ["uv", "run", "python", "scripts/check_waypoints.py"],
@@ -60,7 +67,8 @@ DERIVED = [
     "data/public/zones/korea_elderly_zones.geojson",
     "data/public/zones/korea_accident_hotspots.geojson",
     "data/roads_korea/index.json",
-    # 표준노드링크 전국 결합 타일·회전 규칙·시설 레이어(git 제외). 만들기는 README 6장 "추가 레이어"(BUILD 단계에는 아직 넣지 않았다)
+    f"data/public/zones/{BOUNDARY_FILE}",  # 실제 보호구역 경계(형식 버전이 이름에 든다, zone_boundaries.FORMAT_VERSION)
+    # 시설 레이어(위 BUILD)와 표준노드링크 전국 결합 타일·회전 규칙(git 제외, README 6장 "추가 레이어". 타일·회전 규칙은 BUILD에 아직 없다)
     "data/roads_korea_v2/index.json",
     "data/roads_korea_v3/index.json",
     "data/turn_restrictions_korea.json",
@@ -71,15 +79,9 @@ DERIVED = [
     )),
 ]
 # 폴더 파생물: 파일 이름순 (이름, sha256)을 이어 붙인 해시
-DERIVED_DIRS = ["data/roads_korea/tiles", "data/roads_korea_v2/tiles", "data/roads_korea_v3/tiles"]
-
-
-def sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
+DERIVED_DIRS = ["data/roads_korea/tiles", "data/roads_korea_v2/tiles", "data/roads_korea_v3/tiles", "data/public/facilities/osm"]
+# 받아 둔 공공데이터 원문: <부모>/<데이터셋>/<받은 날짜>/. 데이터셋마다 가장 최근 날짜 폴더를 해시한다
+RAW_PARENTS = ["data/public/zones/raw", "data/public/facilities/raw"]
 
 
 def run(cmd: list[str]) -> None:
@@ -100,11 +102,20 @@ def gh_image() -> str | None:
 
 
 def dir_digest(path: Path) -> dict:
-    files = sorted(p for p in path.iterdir() if p.is_file())
-    h = hashlib.sha256()
-    for f in files:
-        h.update(f"{f.name}:{sha256(f)}\n".encode())
-    return {"files": len(files), "bytes": sum(f.stat().st_size for f in files), "sha256": h.hexdigest()}
+    return files_digest([p for p in path.iterdir() if p.is_file()])
+
+
+def raw_sources(root: Path = ROOT) -> dict:
+    """원문 폴더(데이터셋마다 가장 최근 날짜) → 파일 해시. 받은 시각이 적힌 manifest.json은 빼서 같은 원문이면 같은 해시다
+    (경찰청 보호구역 현황은 경계 레이어 머리 builtFrom.rawSha256과 같은 값)."""
+    out = {}
+    for parent in RAW_PARENTS:
+        for dataset in sorted(p for p in (root / parent).glob("*") if p.is_dir()):
+            days = sorted(p for p in dataset.iterdir() if p.is_dir())
+            if days:
+                files = [p for p in days[-1].iterdir() if p.is_file() and p.name != "manifest.json"]
+                out[days[-1].relative_to(root).as_posix()] = files_digest(files)
+    return out
 
 
 def gh_road_data_timestamp() -> str | None:
@@ -119,6 +130,7 @@ def write_manifest() -> None:
     previous = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else {}
     manifest = {
         "generated": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "gitCommit": git_commit(ROOT),  # 이 MANIFEST를 쓴 코드(커밋하지 않은 변경이 있으면 +dirty)
         "osm": {
             "file": PBF.relative_to(ROOT).as_posix(),
             "source": "Geofabrik south-korea-latest.osm.pbf",
@@ -136,6 +148,7 @@ def write_manifest() -> None:
             if (ROOT / rel).exists()
         },
         "derivedDirs": {rel: dir_digest(ROOT / rel) for rel in DERIVED_DIRS if (ROOT / rel).is_dir()},
+        "raw": raw_sources(),
         "rebuild": "uv run python scripts/build_all.py [--collect]",
     }
     MANIFEST.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n")

@@ -81,6 +81,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(NoRedirect)
 
 
+def _query_key(url: str) -> str:
+    """주소 쿼리의 서비스키 값(이름은 대소문자 무관). 없으면 ""."""
+    query = urllib.parse.urlsplit(url).query
+    return next((v for k, v in urllib.parse.parse_qsl(query) if k.lower() == "servicekey"), "")
+
+
 def _get(url: str, tries: int = MAX_TRIES) -> bytes:
     """5xx·타임아웃은 간격을 늘려 가며(RETRY_WAIT_S) 다시 시도. 오류 메시지에 URL(키 포함)을 넣지 않는다. 리다이렉트는 따라가지 않는다.
 
@@ -94,10 +100,13 @@ def _get(url: str, tries: int = MAX_TRIES) -> bytes:
         except urllib.error.HTTPError as e:
             if 300 <= e.code < 400:
                 raise SystemExit(f"HTTP {e.code}: 리다이렉트는 따라가지 않는다(서비스키 보호)") from None
-            body = e.read()[:400]
-            if e.code == 403 and b"NOT_REGISTERED" in body:
+            body = e.read()  # 키 검사는 자르기 전 전체 본문으로 한다(잘린 자리에 키가 걸치면 has_key가 놓친다)
+            if e.code == 403 and b"NOT_REGISTERED" in body[:400]:
                 raise NotRegistered from None
             if e.code < 500 and e.code != 429:
+                key = _query_key(url)
+                if key and has_key(body, key):  # 오류 본문이 키를 되돌려 주면 출력하지 않는다
+                    raise SystemExit(f"HTTP {e.code}: 응답 본문에 서비스키가 들어 있어 출력하지 않는다") from None
                 raise SystemExit(f"HTTP {e.code}: {body.decode('utf-8', 'replace')[:200]}") from None
             err = f"HTTP {e.code}"
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
@@ -187,7 +196,12 @@ def _paged(slug: str, url: str, today: str, params: dict, total_of, rows_of, max
                 print(f"{slug}: 403 등록되지 않은 서비스키 — 공공데이터포털 {pk} 활용신청(또는 승인 반영)을 확인. 건너뜀")
                 return calls
             calls += 1
-            doc = json.loads(body)
+            if has_key(body, key):
+                raise SystemExit(f"{slug}: 응답에 서비스키가 들어 있어 저장하지 않는다")
+            try:
+                doc = json.loads(body)
+            except ValueError:
+                raise SystemExit(f"{slug}: JSON이 아닌 응답 {body[:200].decode('utf-8', 'replace')}") from None
             if total_of(doc) is None:
                 raise SystemExit(f"{slug}: 예상과 다른 응답 {body[:200].decode('utf-8', 'replace')}")
             pages.append(_save_page(d, f.name, body))
@@ -233,8 +247,19 @@ class _Calls:
 
 
 def has_key(body: bytes, key: str) -> bool:
-    """응답에 서비스키가 원문 또는 URL 인코딩 꼴로 되돌아왔는가. 그런 응답은 저장도 출력도 하지 않는다."""
-    return key.encode() in body or urllib.parse.quote(key, safe="").encode() in body
+    """응답에 서비스키가 원문 또는 URL 인코딩 꼴로 되돌아왔는가. 그런 응답은 저장도 출력도 하지 않는다.
+    인코딩 꼴: quote(일부·전부, 퍼센트 대소문자 무관), quote_plus, 섞인 꼴, 두 번 인코딩. 본문을 퍼센트 디코딩해 가며(+를 공백으로
+    읽는 것과 아닌 것 둘 다) 키 원문이 나오는지 본다."""
+    if not key:
+        return False
+    text = body.decode("latin-1")
+    for unquote in (urllib.parse.unquote, urllib.parse.unquote_plus):
+        seen = text
+        for _ in range(3):
+            if key in seen:
+                return True
+            seen = unquote(seen)
+    return key in seen
 
 
 def _police_pages(label: str, pk: str, url: str, params: dict, path_for, key: str, calls: _Calls, legacy: Path | None = None) -> int:

@@ -75,7 +75,7 @@ def test_composed_loops_do_not_use_up_all_navi_checks(monkeypatch):
 
     monkeypatch.setattr(engine, "nav_waypoints", fake_nav)
     lat, lon = pt(10, 10)
-    p = aio.run(plan(FakeGH(), engine.SignalIndex([]), lat, lon, 1, 3, seeds=4, roads=RoadLayer(grid())))
+    p = aio.run(plan(FakeGH(), engine.Layers(roads=RoadLayer(grid())), lat, lon, 1, 3, seeds=4))
     # round_trip(유턴, 1800m)도 내비 확인을 받는다. 고르는 것은 조건에 맞는 순환(일치 0.6, 경고와 함께) 1개다
     assert 1800 in calls
     assert [c.violations for c in p.chosen] == [[]] and p.nav[p.chosen[0].seed][1] < engine.NAV_FOLLOW_MIN
@@ -231,7 +231,7 @@ def test_courses_with_a_verified_prohibited_turn_are_not_given(monkeypatch):
             return [PathHit({"confidence": kind}, 100.0, 0.0)] if kind else []
 
     assert [len(p["points"]["coordinates"]) for p in by_seed.values()] == [5, 6, 7]
-    p = asyncio.run(plan(GH(), SignalIndex([]), 35.0, 129.0, 1, 3, seeds=3, turn_rules=Rules()))
+    p = asyncio.run(plan(GH(), engine.Layers(turn_rules=Rules()), 35.0, 129.0, 1, 3, seeds=3))
     assert sorted(c.seed for c in p.chosen) == [1, 2]
-    p = asyncio.run(plan(GH(), SignalIndex([]), 35.0, 129.0, 1, 3, seeds=3))
+    p = asyncio.run(plan(GH(), engine.Layers(), 35.0, 129.0, 1, 3, seeds=3))
     assert sorted(c.seed for c in p.chosen) == [0, 1, 2]

@@ -139,17 +139,17 @@ def test_region_without_signals_or_speed_data_is_told():
     gh = make_gh_path([2, 2], distance=2000)
     far_signals = SignalIndex([[37.5, 127.0]])  # 레이어는 있는데 출발지(35.0, 129.0) 근처에는 없다
     sparse = RoadLayer([way(1, [north(0), north(400)], source="default_5030")])
-    body = asyncio.run(engine.generate(Client(gh), far_signals, 35.0, 129.0, 1, 1, seeds=1, roads=sparse))
+    body = asyncio.run(engine.generate(Client(gh), engine.Layers(far_signals, roads=sparse), 35.0, 129.0, 1, 1, seeds=1))
     notes = body["courses"][0]["debug"]["notes"]  # 지역 자료 부족은 엔진 사정이라 사용자 문장(dataNotes)이 아니라 debug에 남긴다
     assert engine.NOTE_NO_SIGNALS in notes and engine.NOTE_ROAD_SPEED_SPARSE in notes
     assert body["attributions"][-1] == engine.NOTE_OSM and body["dataNotes"] == []
     near = SignalIndex([[35.001, 129.0]])
     observed = RoadLayer([way(1, [north(0), north(400)], source="osm")])
-    body = asyncio.run(engine.generate(Client(gh), near, 35.0, 129.0, 1, 1, seeds=1, roads=observed))
+    body = asyncio.run(engine.generate(Client(gh), engine.Layers(near, roads=observed), 35.0, 129.0, 1, 1, seeds=1))
     notes = body["courses"][0]["debug"]["notes"]
     assert engine.NOTE_NO_SIGNALS not in notes and engine.NOTE_ROAD_SPEED_SPARSE not in notes
     # 레이어가 아예 없으면(배포 문제) 지역 안내를 하지 않는다
-    body = asyncio.run(engine.generate(Client(gh), SignalIndex([]), 35.0, 129.0, 1, 1, seeds=1))
+    body = asyncio.run(engine.generate(Client(gh), engine.Layers(), 35.0, 129.0, 1, 1, seeds=1))
     notes = body["courses"][0]["debug"]["notes"]
     assert engine.NOTE_NO_SIGNALS not in notes and engine.NOTE_ROAD_SPEED_SPARSE not in notes
 

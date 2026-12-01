@@ -387,7 +387,7 @@ def test_missing_zone_and_road_files_still_serve_courses():
     )
     with TestClient(create_app(settings, client=gh)) as client:
         resp = client.get(URL)
-        assert client.app.state.zones is None and client.app.state.roads is None
+        assert client.app.state.layers.zones is None and client.app.state.layers.roads is None
     assert resp.status_code == 200
     assert not any("보호구역" in n or "노드링크" in n for n in resp.json()["dataNotes"] + resp.json()["attributions"])
     assert "road" not in resp.json()["courses"][0]["debug"]

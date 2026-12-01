@@ -320,3 +320,70 @@ def test_zone_fclty_reads_files_saved_under_the_old_name_as_page_one(cf, fclty_r
     cf.zone_fclty("20261201", zones, max_calls=10)
     assert calls == []
     assert __import__("json").loads((out / "manifest.json").read_text())["rows"] == 6
+
+
+KEY = "Ab+c/D9=="  # 공공데이터포털 키처럼 +·/·=가 든 값
+
+
+@pytest.mark.parametrize("echo", [
+    KEY,  # 원문
+    "Ab%2Bc%2FD9%3D%3D",  # quote(safe="")
+    "Ab%2bc%2fD9%3d%3d",  # 소문자 퍼센트 인코딩
+    "Ab%2Bc%2FD9%3D%3D".replace("%2B", "+"),  # 섞인 꼴
+    "Ab%2Bc/D9==",  # quote(safe="/=")
+])
+def test_has_key_sees_every_encoding_of_the_key(cf, echo):
+    assert cf.has_key(f'{{"msg": "bad key {echo}"}}'.encode(), KEY)
+
+
+def test_has_key_sees_quote_plus_form(cf):
+    import urllib.parse
+
+    assert cf.has_key(urllib.parse.quote_plus("a b+c").encode(), "a b+c")  # "a+b%2Bc"
+    assert not cf.has_key(b"nothing here", KEY)
+
+
+def test_a_4xx_body_that_echoes_the_key_is_not_printed(cf, monkeypatch):
+    import io
+    import urllib.parse
+
+    def echo(request, timeout):
+        url = request.full_url
+        body = f"<error>SERVICE_KEY_IS_NOT_REGISTERED {url.split('serviceKey=')[1].split('&')[0]}</error>".encode()
+        raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(cf._OPENER, "open", echo)
+    with pytest.raises(SystemExit) as e:
+        cf._get("https://apis.data.go.kr/x?" + urllib.parse.urlencode({"serviceKey": KEY, "pageNo": 1}))
+    message = str(e.value)
+    assert "401" in message and "서비스키" in message
+    assert not cf.has_key(message.encode(), KEY) and "Ab" not in message
+
+
+def test_a_4xx_body_without_the_key_is_still_shown(cf, monkeypatch):
+    import io
+
+    def plain(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad", {}, io.BytesIO(b"INVALID_REQUEST_PARAMETER_ERROR"))
+
+    monkeypatch.setattr(cf._OPENER, "open", plain)
+    with pytest.raises(SystemExit, match="INVALID_REQUEST_PARAMETER_ERROR"):
+        cf._get("https://apis.data.go.kr/x?serviceKey=SECRET&pageNo=1")
+
+
+# --- _paged(과속방지턱·표준데이터 OpenAPI): 키가 되돌아온 응답은 저장도 출력도 하지 않는다 ---
+
+
+@pytest.mark.parametrize("echo", [b"SE/CRET", b"SE%2FCRET"])
+def test_paged_refuses_answers_that_echo_the_key(cf, monkeypatch, tmp_path, echo):
+    monkeypatch.setattr(cf, "RAW", tmp_path / "raw")
+    monkeypatch.setattr(cf, "service_key", lambda: "SE/CRET")
+    good = b'{"response":{"body":{"totalCount":1,"items":{"item":[{"a":1}]}},"k":"' + echo + b'"}}'
+    bad = b'{"oops":"' + echo + b'"}'
+    for body in (good, bad):
+        monkeypatch.setattr(cf, "_get", lambda url, body=body: body)
+        with pytest.raises(SystemExit) as e:
+            cf._paged("t", "https://example.invalid/x", "20261201", {}, lambda d: d.get("response", {}).get("body", {}).get("totalCount"),
+                      lambda d: d["response"]["body"]["items"]["item"], 5, "test", "0")
+        assert "CRET" not in str(e.value)
+        assert not any(p.is_file() for p in (tmp_path / "raw").rglob("*"))

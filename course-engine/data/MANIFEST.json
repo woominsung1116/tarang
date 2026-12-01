@@ -1,5 +1,6 @@
 {
- "generated": "2026-11-26T04:15:45Z",
+ "generated": "2026-12-01T06:03:11Z",
+ "gitCommit": "b6f0b00e154430300dbe5bf7065b1714a071fe58+dirty",
  "osm": {
   "file": "data/south-korea-latest.osm.pbf",
   "source": "Geofabrik south-korea-latest.osm.pbf",
@@ -56,6 +57,10 @@
    "bytes": 51185,
    "sha256": "52bf4a89942579988cffa5ecf07ec0d93fc62afbbe81777497710382f4a4eff1"
   },
+  "data/public/zones/korea_zone_boundaries_v2.geojson": {
+   "bytes": 18117468,
+   "sha256": "d2e245d00970fb885e2ee7524e3d2c5c930f22375bc6ecabae25e4295bde0600"
+  },
   "data/roads_korea_v2/index.json": {
    "bytes": 51262,
    "sha256": "93ff1c51f51c83bc119ba387128ca926b4f826c5b72e7e5378117acc0e70572c"
@@ -68,49 +73,53 @@
    "bytes": 9954656,
    "sha256": "035f96bf08ff80489e45e217ef742db1c8ca7498464644ae460c57cc483f55da"
   },
+  "data/signals_crossroads.json": {
+   "bytes": 440062,
+   "sha256": "3e049f343270259ea7bd4724696471c310e66d68d7499ba82c311fc48926b895"
+  },
   "data/facilities_korea/speed_bumps.json": {
-   "bytes": 4368195,
-   "sha256": "143fe1d8c66de255d73d3ad8059fb0d7f8760a54095ee2956bd34d9dbcce7c07"
+   "bytes": 4405716,
+   "sha256": "afcf1e23d062f380eaebb7177301cf25cf3cae197a2a9031587c0bdff31e2875"
   },
   "data/facilities_korea/crossings.json": {
-   "bytes": 5170871,
-   "sha256": "318674b2da976b6a2a9e5c282e50781b438ceed1dddd05b74f59029e08c22846"
+   "bytes": 5192059,
+   "sha256": "c30f16eb1972f1515c5013b4aa6c76251a9f5454fd2a114d0d29ed48494ddc2c"
   },
   "data/facilities_korea/cameras.json": {
    "bytes": 4336174,
-   "sha256": "cdbd67a0c213f67c6a40e313a5fb8072f95a9151b5ec912b1f46d7381f4e9295"
+   "sha256": "82f6ed1558e42bd79730cafaf2808d990393296a4e0840891bd6752af30fa7d1"
   },
   "data/facilities_korea/parking.json": {
    "bytes": 5663363,
-   "sha256": "81e3e5266fcec56995eefb688c32015db1902e8f1d73e5b50f0135add462f5e1"
+   "sha256": "c627d83036ea3d9ea10b48affd0e2773e6660c7a26e25decbdadd4900aa84867"
   },
   "data/facilities_korea/signs.json": {
    "bytes": 3884385,
-   "sha256": "567c8ae6ffaa12f20ab209fa4ef92b9bbdbb85e7aac9fede543c029909188670"
+   "sha256": "9b4ab1a80984ff39a246408b077dc45acc7e24444842abc07c4e0caedeb2a6ea"
   },
   "data/facilities_korea/public_signals.json": {
    "bytes": 12344214,
-   "sha256": "28338501c4375e1331a1659ce83c53443a174340d43d43028f172cf3c86297f3"
+   "sha256": "3e2a3037d96f36b010d6fb259fce7357067e051cade52ebe4c766a39d2c4dca9"
   },
   "data/facilities_korea/oneway_roads.json": {
    "bytes": 184062,
-   "sha256": "17c0f2a0ffd311e8cbe9f8e74a22e872d986cc64307d161c843d6c563aa753b0"
+   "sha256": "113944c8c23bdd69d91b9ae7d0203eabd7a5641cf02b74a8c53614475d42d620"
   },
   "data/facilities_korea/stop_give_way.json": {
    "bytes": 36799,
-   "sha256": "43f03bcd72a333a5ca36fb9e7721be1b69732106ab4cea8b88675ece9026f687"
+   "sha256": "39f54af568a853dab8e444c6879fdc2af1697d5350cd523831e5d68dc5f16045"
   },
   "data/facilities_korea/roundabouts.json": {
    "bytes": 90957,
-   "sha256": "caf5df84afcbc0e5851931ddbb53fea46a3f4894aa39d61cff528a7d67653125"
+   "sha256": "563c39b04215606a6fb2331e9e92eb98c9a312aee2a5dbfdfc1f220f96c97c47"
   },
   "data/facilities_korea/schools.json": {
    "bytes": 967721,
-   "sha256": "a63433fab3fd1eb6e17b7d12160e9cea76f8bf266bef3d5c8d15a9e88374ff50"
+   "sha256": "558f50f64aacbdc2882d536f1adf8acd562271339b8bf02512c14110431f8019"
   },
   "data/facilities_korea/barriers.json": {
    "bytes": 308587,
-   "sha256": "11a4bd0c08b95a6ab880919b0be69088d399e2fa03e2382cdc4354b56e48dc83"
+   "sha256": "b6f3d3443fcc6672dcfc2a534989777d17a7fe9065113257a51db7fe908a5636"
   }
  },
  "derivedDirs": {
@@ -128,6 +137,88 @@
    "files": 4588,
    "bytes": 350893030,
    "sha256": "478f947356f9b7f518c432395c3804aaf6d98e00273ab7de0e85cb68d988c8a7"
+  },
+  "data/public/facilities/osm": {
+   "files": 9,
+   "bytes": 13115171,
+   "sha256": "a31eebce9ec72b4cd3284d0bc891c75c214a78b3903bc6e9cd0e32018603e821"
+  }
+ },
+ "raw": {
+  "data/public/zones/raw/accident_hotspots/20261022": {
+   "files": 3,
+   "bytes": 7268312,
+   "sha256": "dd578941b6f4e3ca90680c1cb540c7294df828c05b44c2b4e9e67afba5aee53a"
+  },
+  "data/public/zones/raw/child_zones/20261022": {
+   "files": 3,
+   "bytes": 556352,
+   "sha256": "337bac9b201afc5fca70810b94bfff14783c40ba8313cd4e1c676cd887a23939"
+  },
+  "data/public/zones/raw/elderly_zones/20261022": {
+   "files": 2,
+   "bytes": 196602,
+   "sha256": "f52564a874a6c57e0a4788970653e4613d96aadae2448355f0d232f936630d0b"
+  },
+  "data/public/zones/raw/police_zone_list/20261201": {
+   "files": 296,
+   "bytes": 6370006,
+   "sha256": "3f6299819276563451e98cc15661bf91855290654668657a1725f787287b9722"
+  },
+  "data/public/facilities/raw/bus_lanes/20261126": {
+   "files": 2,
+   "bytes": 18966,
+   "sha256": "a409ce5a598ac70792eed0c3c5391ff72e48b0c6f564c1ecc6e95792b9ba4a5d"
+  },
+  "data/public/facilities/raw/cameras/20261126": {
+   "files": 6,
+   "bytes": 2183281,
+   "sha256": "66c4dba3bb1a762dbccd8739dde11a011b0e556e27625c7f14e646d20fe79f8f"
+  },
+  "data/public/facilities/raw/crosswalks/20261126": {
+   "files": 6,
+   "bytes": 1303877,
+   "sha256": "f20a69991b20a464fdbedcde162e9d9f5a24453b7b3307920255592d43199f00"
+  },
+  "data/public/facilities/raw/oneway_roads/20261126": {
+   "files": 2,
+   "bytes": 87972,
+   "sha256": "ce9f89df026b79f34a603d339d92c545263e09f968277a8382b772ab872c4412"
+  },
+  "data/public/facilities/raw/parking/20261126": {
+   "files": 3,
+   "bytes": 849113,
+   "sha256": "b5920f1ed5f22e9fab8562e7f1e6ebda7fe7852c3ea8bf56028401d1ff9b1bc5"
+  },
+  "data/public/facilities/raw/pedestrian_priority_roads/20261126": {
+   "files": 2,
+   "bytes": 21196,
+   "sha256": "46234e32e82e8ef7740cebc905cefc8828c3c709ff6dec015249ae92cf7a2e36"
+  },
+  "data/public/facilities/raw/safety_signs/20261126": {
+   "files": 6,
+   "bytes": 1330723,
+   "sha256": "a26225e0ab3636df1e62a81c467c283a24da5806d0b31da25796d6642e2dbab5"
+  },
+  "data/public/facilities/raw/seoul_signals/20261126": {
+   "files": 1,
+   "bytes": 10341381,
+   "sha256": "524f9375000f61014e3ed1481d4debe44b6a83a88a5b6ea5141426df3329034d"
+  },
+  "data/public/facilities/raw/speed_bumps_mois/20261126": {
+   "files": 1050,
+   "bytes": 3847605,
+   "sha256": "3d6eabc95a508c96725a990e619538863a8b4c5277f53ac8ccf75776e37a5f07"
+  },
+  "data/public/facilities/raw/traffic_lights/20261126": {
+   "files": 6,
+   "bytes": 1153179,
+   "sha256": "348a9d7224723422cc8a910b467c5b6018b69973c16b6440b6b628ecd5e889f1"
+  },
+  "data/public/facilities/raw/zone_facilities/20261201": {
+   "files": 157,
+   "bytes": 3848048,
+   "sha256": "03caa713c64724c7294bc41fe1999b6835c5e37c0136bb37e383fd2a975e463d"
   }
  },
  "rebuild": "uv run python scripts/build_all.py [--collect]"

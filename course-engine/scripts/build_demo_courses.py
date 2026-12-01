@@ -12,12 +12,13 @@
 import argparse
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from tarang_course import engine
 from tarang_course.graphhopper import GraphHopperClient
-from tarang_course.server import Settings, data_path, load_facilities, load_roads, load_signals, load_turn_rules, load_zones
+from tarang_course.server import Settings, load_layers
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT.parent / "tarang-android" / "app" / "src" / "main" / "assets" / "courses" / "demo_pnu.json"
@@ -86,17 +87,15 @@ async def build(
     engine.COMPOSE_WIDE_START_MAX_M = engine.COMPOSE_START_MAX_M
     engine.COMPOSE_MAX_ROUTES = 96
     engine.COMPOSE_TIMEOUT_S = 30.0
-    st = Settings.from_env()
-    signals, zones, roads = load_signals(st.signals_file), load_zones(st.zones_dir, st.school_zone_buffer_m), load_roads(st.roads_file)
-    turn_rules = load_turn_rules(data_path(turns, "turns_file"))
-    store = load_facilities(data_path(facilities, "facilities_dir"))
-    speed_layer = load_roads(data_path(speed_roads, "speed_roads_file")) if speed_roads else None
+    # 서버와 같은 표(server.LAYERS)로 읽는다. 선택 레이어는 인자로만(서버 설정과 같은 이름·검증)
+    st = replace(Settings.from_env(), turns_file=turns, facilities_dir=facilities, speed_roads_file=speed_roads)
+    layers = load_layers(st)
     client = GraphHopperClient(gh, timeout_s=10)
     try:
         results = [
             await engine.generate(
-                client, signals, *ORIGIN, level, POOL, seeds=SEEDS, zones=zones, roads=roads,
-                nav_check_factor=NAV_CHECK_FACTOR, turn_rules=turn_rules, compose_always=True, nav_follow=nav_follow, facilities=store, speed_roads=speed_layer,
+                client, layers, *ORIGIN, level, POOL, seeds=SEEDS, nav_check_factor=NAV_CHECK_FACTOR, compose_always=True,
+                features=engine.Features(nav_follow=nav_follow),
             )
             for level in LEVELS
         ]  # fmt: skip

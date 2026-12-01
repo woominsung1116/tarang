@@ -155,7 +155,7 @@ class Client:
 def test_course_debug_and_attribution():
     gh = make_gh_path([2, 2], distance=2000)  # 35.0에서 북쪽 300m 갔다 돌아온다
     layer = RoadLayer([way(1, straight(400), lanes=3, oneway=1, speed=30, source="nodelink")])
-    body = asyncio.run(engine.generate(Client(gh), SignalIndex([]), LAT0, LON0, 1, 1, seeds=1, roads=layer))
+    body = asyncio.run(engine.generate(Client(gh), engine.Layers(roads=layer), LAT0, LON0, 1, 1, seeds=1))
     (c,) = body["courses"]
     road = c["debug"]["road"]
     assert road["maxSpeedKmh"] == 30 and road["maxSpeedConfidence"] == "VERIFIED"
@@ -166,7 +166,7 @@ def test_course_debug_and_attribution():
 def test_two_lanes_per_direction_is_debug_only():
     gh = make_gh_path([2, 2], distance=2000)
     layer = RoadLayer([way(1, straight(400), lanes=2, oneway=1, speed=30, source="nodelink")])
-    body = asyncio.run(engine.generate(Client(gh), SignalIndex([]), LAT0, LON0, 1, 1, seeds=1, roads=layer))
+    body = asyncio.run(engine.generate(Client(gh), engine.Layers(roads=layer), LAT0, LON0, 1, 1, seeds=1))
     (c,) = body["courses"]
     assert c["debug"]["road"]["stretches"] == {FAST_ROAD: 0, WIDE_ROAD: 0, MULTI_LANE_ROAD: 1}
     assert c["warnings"] == [] and c["debug"]["violations"] == []
@@ -176,7 +176,7 @@ def test_two_lanes_per_direction_is_debug_only():
 def test_no_attribution_when_course_is_outside_road_data():
     gh = make_gh_path([2, 2], distance=2000)
     far = RoadLayer([way(1, [[36.0, 128.0], [36.01, 128.0]])])
-    body = asyncio.run(engine.generate(Client(gh), SignalIndex([]), LAT0, LON0, 1, 1, seeds=1, roads=far))
+    body = asyncio.run(engine.generate(Client(gh), engine.Layers(roads=far), LAT0, LON0, 1, 1, seeds=1))
     assert roads.ATTRIBUTION not in body["attributions"] + body["dataNotes"]
     assert body["courses"][0]["debug"]["road"]["matchedShare"] == 0.0
 

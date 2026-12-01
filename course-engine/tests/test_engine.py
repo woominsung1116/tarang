@@ -39,7 +39,7 @@ class FakeClient:
 
 def run(by_seed: dict, level: int = 1, count: int = 3, signals: SignalIndex | None = None, seeds: int = 6) -> dict:
     client = FakeClient(by_seed)
-    return asyncio.run(engine.generate(client, signals if signals is not None else SignalIndex([]), 35.2310, 129.0840, level, count, seeds=seeds, now=NOW))
+    return asyncio.run(engine.generate(client, engine.Layers(signals if signals is not None else SignalIndex([])), 35.2310, 129.0840, level, count, seeds=seeds, now=NOW))
 
 
 def test_response_matches_course_contract():
@@ -180,7 +180,7 @@ def test_partial_upstream_failure_still_returns_courses():
 def test_seeds_use_level_target_distance():
     client = FakeClient({})
     with pytest.raises(engine.NoCourse):
-        asyncio.run(engine.generate(client, SignalIndex([]), 35.2, 129.0, 3, 1, seeds=4))
+        asyncio.run(engine.generate(client, engine.Layers(), 35.2, 129.0, 3, 1, seeds=4))
     assert sorted(client.calls) == [(4500, s) for s in range(4)]
 
 
@@ -218,7 +218,7 @@ def test_focus_prefers_courses_with_the_goal_skills_after_level_rules():
     }
     client = FakeClient(by_seed)
     body = asyncio.run(
-        engine.generate(client, SignalIndex([]), 35.231, 129.084, 1, 3, seeds=3, now=NOW, focus=frozenset({"U_TURN"}))
+        engine.generate(client, engine.Layers(), 35.231, 129.084, 1, 3, seeds=3, now=NOW, focus=frozenset({"U_TURN"}))
     )
     # 위반이 같으면(셋 다 가중 4) focus 기술(유턴)이 있는 코스가 앞선다(s2), 그다음 짧은 순. 단계 조건이 먼저인 것은
     # test_strict_candidate_wins_and_no_fallback_note(조건에 맞는 코스가 있으면 그것만 낸다)
@@ -245,7 +245,7 @@ def test_course_the_navigation_would_not_follow_is_dropped():
     good = make_gh_path([2, 2], distance=1500)  # 북쪽 300m 왕복: 내비와 같다
     bad = make_gh_path([2, 2, 2, 2, 2], distance=1400)  # 북쪽 600m 왕복. 위반 없고 더 짧아 순위로는 먼저
     client = NavClient({0: bad, 1: good}, nav_300m_north)
-    body = asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, 1, 2, seeds=2, now=NOW))
+    body = asyncio.run(engine.generate(client, engine.Layers(), 35.0, 129.0, 1, 2, seeds=2, now=NOW))
     (only,) = body["courses"]
     assert only["debug"]["seed"] == 1 and only["debug"]["navMatch"] >= engine.NAV_MIN_MATCH
     assert len(only["waypoints"]) == 2 and engine.WARN_NAV_DIFFERS not in only["warnings"]
@@ -255,7 +255,7 @@ def test_when_no_course_matches_the_best_one_comes_with_a_warning():
     bad = make_gh_path([2, 2, 2, 2, 2], distance=1400)
     worse = make_gh_path([2, 2, 2, 2, 2, 2, 2], distance=1900)
     client = NavClient({0: bad, 1: worse}, nav_300m_north)
-    body = asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, 1, 2, seeds=2, now=NOW))
+    body = asyncio.run(engine.generate(client, engine.Layers(), 35.0, 129.0, 1, 2, seeds=2, now=NOW))
     (only,) = body["courses"]
     assert only["debug"]["seed"] == 0 and only["debug"]["navMatch"] < engine.NAV_MIN_MATCH
     assert only["warnings"][-1] == engine.WARN_NAV_DIFFERS
@@ -278,7 +278,7 @@ def test_route_skills_breaks_down_a_point_to_point_route():
 
     lat, lon = turn_point(2)
     body = asyncio.run(
-        engine.route_skills(RouteClient({}), SignalIndex([[lat, lon]]), (35.0, 129.0), (35.05, 129.0))
+        engine.route_skills(RouteClient({}), engine.Layers(SignalIndex([[lat, lon]])), (35.0, 129.0), (35.05, 129.0))
     )
     assert set(body) == {"schemaVersion", "distanceM", "skillCounts", "maneuvers", "warnings", "dataNotes", "attributions"}
     assert body["distanceM"] == 4200
@@ -290,7 +290,7 @@ def test_route_skills_breaks_down_a_point_to_point_route():
 
 def test_route_skills_without_route_is_no_course():
     with pytest.raises(engine.NoCourse):
-        asyncio.run(engine.route_skills(FakeClient({}), SignalIndex([]), (35.0, 129.0), (35.05, 129.0)))
+        asyncio.run(engine.route_skills(FakeClient({}), engine.Layers(), (35.0, 129.0), (35.05, 129.0)))
 
 
 class StubZones:
@@ -317,7 +317,7 @@ def test_zone_relaxed_retry_still_runs_when_one_seed_hit_an_upstream_error():
             return make_gh_path([2], distance=2000)
 
     client = ZoneClient({})
-    body = asyncio.run(engine.generate(client, SignalIndex([]), 35.231, 129.084, 1, 3, seeds=4, now=NOW, zones=StubZones()))
+    body = asyncio.run(engine.generate(client, engine.Layers(zones=StubZones()), 35.231, 129.084, 1, 3, seeds=4, now=NOW))
     assert body["courses"]
     assert len(client.calls) == 8  # 구역 4 + 구역 없이 4
 
@@ -330,7 +330,7 @@ def test_zone_retry_skipped_when_every_seed_hit_an_upstream_error():
 
     client = DownClient({})
     with pytest.raises(UpstreamUnavailable):
-        asyncio.run(engine.generate(client, SignalIndex([]), 35.231, 129.084, 1, 3, seeds=4, now=NOW, zones=StubZones()))
+        asyncio.run(engine.generate(client, engine.Layers(zones=StubZones()), 35.231, 129.084, 1, 3, seeds=4, now=NOW))
     assert len(client.calls) == 4  # 죽은 경로 엔진에 한 번 더 보내지 않는다
 
 
@@ -356,7 +356,7 @@ def test_nav_deadline_keeps_round_trip_courses_unverified():
     async def go():
         loop = asyncio.get_running_loop()
         started = loop.time()
-        p = await engine.plan(client, SignalIndex([]), 35.0, 129.0, 1, 3, seeds=4, now=NOW, nav_deadline=started + 0.1)
+        p = await engine.plan(client, engine.Layers(), 35.0, 129.0, 1, 3, seeds=4, now=NOW, nav_deadline=started + 0.1)
         return p, loop.time() - started
 
     p, took = asyncio.run(go())
@@ -372,7 +372,7 @@ def test_passed_nav_deadline_sends_no_nav_requests():
 
     async def go():
         deadline = asyncio.get_running_loop().time() - 1
-        return await engine.plan(client, SignalIndex([]), 35.0, 129.0, 1, 3, seeds=2, now=NOW, nav_deadline=deadline)
+        return await engine.plan(client, engine.Layers(), 35.0, 129.0, 1, 3, seeds=2, now=NOW, nav_deadline=deadline)
 
     p = asyncio.run(go())
     assert client.nav_calls == 0
@@ -436,7 +436,7 @@ def test_nav_deadline_log_tells_unverified_from_measured_low(caplog):
 
     async def go():
         deadline = asyncio.get_running_loop().time() + 0.2
-        return await engine.plan(client, SignalIndex([]), 35.0, 129.0, 1, 3, seeds=3, now=NOW, nav_deadline=deadline)
+        return await engine.plan(client, engine.Layers(), 35.0, 129.0, 1, 3, seeds=3, now=NOW, nav_deadline=deadline)
 
     with caplog.at_level("INFO", logger="tarang_course.engine"):
         p = asyncio.run(go())
@@ -476,7 +476,7 @@ def test_goal_course_waypoints_sit_just_after_the_practice_turns():
     from tarang_course.geo import cumulative, haversine, point_at
 
     client = GoalClient(one_way([0, -2, 0, 0, -2, 0, 0]))  # 좌회전 200m·500m, 전체 800m
-    body = asyncio.run(engine.goal_course(client, SignalIndex([]), ORIGIN, DEST, now=NOW))
+    body = asyncio.run(engine.goal_course(client, engine.Layers(), ORIGIN, DEST, now=NOW))
     (c,) = body["courses"]
     assert c["level"] == 4 and c["id"] == f"L4-G-35.000-129.000-35.007-129.000-{engine.path_hash(c['path'])}"
     assert c["debug"]["navMatch"] == 1.0 and engine.WARN_NAV_DIFFERS not in c["warnings"]
@@ -497,7 +497,7 @@ def test_goal_course_waypoints_sit_just_after_the_practice_turns():
 def test_goal_course_drops_waypoints_when_no_pair_makes_the_nav_follow():
     detour = {"points": {"coordinates": [[129.0, 35.0], [129.01, 35.0], [129.0, 35.0072]]}}
     client = GoalClient(one_way([0, -2, 0, 0, -2, 0, 0]), nav_path=detour)
-    (c,) = asyncio.run(engine.goal_course(client, SignalIndex([]), ORIGIN, DEST, now=NOW))["courses"]
+    (c,) = asyncio.run(engine.goal_course(client, engine.Layers(), ORIGIN, DEST, now=NOW))["courses"]
     assert c["waypoints"] == [] and c["debug"]["navMatch"] < engine.NAV_MIN_MATCH
     assert c["warnings"][-1] == engine.WARN_NAV_DIFFERS
     assert len(client.route_calls) == 1 + engine.NAV_MAX_PAIRS  # 후보를 모두 시험했다
@@ -510,7 +510,7 @@ def test_goal_course_unverified_keeps_turn_waypoints():
                 raise UpstreamUnavailable("down")
             return self.gh_path
 
-    (c,) = asyncio.run(engine.goal_course(NoNav(one_way([0, -2, 0, 0, -2, 0, 0])), SignalIndex([]), ORIGIN, DEST, now=NOW))["courses"]
+    (c,) = asyncio.run(engine.goal_course(NoNav(one_way([0, -2, 0, 0, -2, 0, 0])), engine.Layers(), ORIGIN, DEST, now=NOW))["courses"]
     assert len(c["waypoints"]) == 2 and c["debug"]["navMatch"] is None and engine.WARN_NAV_DIFFERS not in c["warnings"]
 
 
@@ -538,7 +538,7 @@ def test_long_goal_path_is_capped_and_turn_distances_stay_on_the_original_path()
                            {"sign": -2, "street_name": "b", "interval": [3000, n - 1], "distance": 2700.0},
                            {"sign": 4, "street_name": "", "interval": [n - 1, n - 1], "distance": 0.0}]}
     a = engine.analyze(gh, SignalIndex([]))
-    (c,) = asyncio.run(engine.goal_course(GoalClient(gh), SignalIndex([]), (35.0, 129.0), (35.054, 129.0), now=NOW))["courses"]
+    (c,) = asyncio.run(engine.goal_course(GoalClient(gh), engine.Layers(), (35.0, 129.0), (35.054, 129.0), now=NOW))["courses"]
     assert len(a.path) == n and len(c["path"]) <= engine.MAX_PATH_POINTS
     assert c["path"][0] == a.path[0] and haversine(*c["path"][-1], *a.path[-1]) < 0.2
     assert [m["distanceFromStartM"] for m in c["maneuvers"]] == [m.distance_from_start_m for m in a.maneuvers]
@@ -549,7 +549,7 @@ def test_long_goal_path_is_capped_and_turn_distances_stay_on_the_original_path()
 
 def test_goal_course_without_unknown_left_has_no_left_note():
     client = GoalClient(one_way([0, 2, 0, 0, 2, 0, 0]))
-    body = asyncio.run(engine.goal_course(client, SignalIndex([]), ORIGIN, DEST, now=NOW))
+    body = asyncio.run(engine.goal_course(client, engine.Layers(), ORIGIN, DEST, now=NOW))
     assert body["dataNotes"] == [] and body["attributions"] == [engine.NOTE_OSM]
     assert engine.NOTE_UNKNOWN_LEFT not in body["dataNotes"]
 
@@ -580,11 +580,11 @@ def test_nav_follow_off_picks_by_level_rules_without_navi_checks():
 
     bad = make_gh_path([2, 2, 2, 2, 2], distance=1400)  # 내비(북쪽 300m 왕복)가 따라가지 않는 코스
     client = Counting({0: bad}, nav_300m_north)
-    off = asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, 1, 2, seeds=1, now=NOW, nav_follow=False))
+    off = asyncio.run(engine.generate(client, engine.Layers(), 35.0, 129.0, 1, 2, seeds=1, now=NOW, features=engine.Features(nav_follow=False)))
     (c,) = off["courses"]
     assert Counting.routes == 0 and c["debug"]["navMatch"] is None and len(c["waypoints"]) == 2
     assert engine.WARN_NAV_DIFFERS not in c["warnings"]
-    on = asyncio.run(engine.generate(client, SignalIndex([]), 35.0, 129.0, 1, 2, seeds=1, now=NOW))
+    on = asyncio.run(engine.generate(client, engine.Layers(), 35.0, 129.0, 1, 2, seeds=1, now=NOW))
     assert Counting.routes > 0 and engine.WARN_NAV_DIFFERS in on["courses"][0]["warnings"]
     # 떨어진 곳에서 시작하는 코스의 안내
     a = engine.analyze(make_gh_path([2, 2], distance=1500), SignalIndex([]))
@@ -627,7 +627,7 @@ def test_course_carries_facilities_only_when_a_store_is_given():
             return PointLayer(self.layers.get(name, []))
 
     client = FakeClient({0: gh})
-    with_store = asyncio.run(engine.generate(client, SignalIndex([]), 35.2310, 129.0840, 1, 1, seeds=1, now=NOW, facilities=Store()))
+    with_store = asyncio.run(engine.generate(client, engine.Layers(facilities=Store()), 35.2310, 129.0840, 1, 1, seeds=1, now=NOW))
     f = with_store["courses"][0]["facilities"]
     assert set(f) == {"speedBumps", "speedCameras", "unsignalizedCrossings"}
     # 시험 경로는 갔다가 같은 길로 돌아오므로 같은 시설을 두 번 지날 수 있다(지날 때마다 한 항목, 진행 거리순)
@@ -641,5 +641,5 @@ def test_course_carries_facilities_only_when_a_store_is_given():
         def layer(self, name):
             return PointLayer([])
 
-    assert "facilities" not in asyncio.run(engine.generate(client, SignalIndex([]), 35.2310, 129.0840, 1, 1, seeds=1, now=NOW, facilities=Empty()))["courses"][0]
+    assert "facilities" not in asyncio.run(engine.generate(client, engine.Layers(facilities=Empty()), 35.2310, 129.0840, 1, 1, seeds=1, now=NOW))["courses"][0]
     assert "facilities" not in run({0: gh}, count=1)["courses"][0]

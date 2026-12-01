@@ -18,7 +18,7 @@ NOW = datetime(2026, 11, 24, tzinfo=UTC)
 
 def run(by_seed: dict, level: int, signals: SignalIndex | None = None, count: int = 1) -> dict:
     client = FakeClient(by_seed)
-    return asyncio.run(engine.generate(client, signals or SignalIndex([]), 35.2310, 129.0840, level, count, seeds=4, now=NOW))
+    return asyncio.run(engine.generate(client, engine.Layers(signals or SignalIndex([])), 35.2310, 129.0840, level, count, seeds=4, now=NOW))
 
 
 def test_level1_fallback_prefers_fewer_u_turns_over_extra_signalized_lefts():

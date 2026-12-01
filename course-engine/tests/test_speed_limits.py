@@ -8,7 +8,6 @@ from test_engine import FakeClient
 
 from tarang_course import engine
 from tarang_course.engine import _merge_runs, speed_limits
-from tarang_course.geo import SignalIndex
 from tarang_course.roads import RoadLayer
 from tarang_course.zones import Facility, ZoneLayer
 
@@ -82,15 +81,15 @@ def test_courses_carry_speed_limits_when_layers_know_them_and_it_can_be_switched
     roads = RoadLayer([{"id": 1, "coords": pts[:2], "oneway": 0, "lanes": None, "maxSpeedKmh": 30, "speedSource": "osm",
                         "lanesSource": None, "highway": "residential"}])  # fmt: skip
     client = FakeClient({0: gh})
-    body = asyncio.run(engine.generate(client, SignalIndex([]), 35.2310, 129.0840, 1, 1, seeds=1, roads=roads))
+    body = asyncio.run(engine.generate(client, engine.Layers(roads=roads), 35.2310, 129.0840, 1, 1, seeds=1))
     limits = body["courses"][0]["speedLimits"]
     assert limits and all(set(x) == {"fromM", "toM", "kmh", "source"} for x in limits)
     assert all(x["source"] == "observed" and x["kmh"] == 30 and isinstance(x["fromM"], int) for x in limits)
     assert math.isclose(sum(x["toM"] - x["fromM"] for x in limits), 2 * engine.path_length(pts[:2]), abs_tol=60)  # 갔다 온 길
-    off = asyncio.run(engine.generate(client, SignalIndex([]), 35.2310, 129.0840, 1, 1, seeds=1, roads=roads, with_speed_limits=False))
+    off = asyncio.run(engine.generate(client, engine.Layers(roads=roads), 35.2310, 129.0840, 1, 1, seeds=1, features=engine.Features(speed_limits=False)))
     assert "speedLimits" not in off["courses"][0]
     # 레이어가 없으면 필드도 없다
-    assert "speedLimits" not in asyncio.run(engine.generate(client, SignalIndex([]), 35.2310, 129.0840, 1, 1, seeds=1))["courses"][0]
+    assert "speedLimits" not in asyncio.run(engine.generate(client, engine.Layers(), 35.2310, 129.0840, 1, 1, seeds=1))["courses"][0]
 
 
 def test_implausibly_low_observed_values_are_left_out_and_a_speed_only_layer_can_be_given():
@@ -104,9 +103,7 @@ def test_implausibly_low_observed_values_are_left_out_and_a_speed_only_layer_can
         return RoadLayer([{"id": 1, "coords": pts[:2], "oneway": 0, "lanes": None, "maxSpeedKmh": kmh, "speedSource": source,
                            "lanesSource": None, "highway": "residential"}])  # fmt: skip
 
-    body = asyncio.run(engine.generate(
-        FakeClient({0: gh}), SignalIndex([]), 35.2310, 129.0840, 1, 1, seeds=1, roads=layer(30, "default_5030"), speed_roads=layer(40, "osm"),
-    ))  # fmt: skip
+    body = asyncio.run(engine.generate(FakeClient({0: gh}), engine.Layers(roads=layer(30, "default_5030"), speed_roads=layer(40, "osm")), 35.2310, 129.0840, 1, 1, seeds=1))  # fmt: skip
     assert {(x["kmh"], x["source"]) for x in body["courses"][0]["speedLimits"]} == {(40, "observed")}
 
 

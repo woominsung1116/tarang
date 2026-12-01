@@ -37,7 +37,7 @@ async def measure(client: GraphHopperClient, signals, zones=None, roads=None) ->
     for name, (lat, lon) in ORIGINS.items():
         for level in LEVELS:
             try:
-                body = await engine.generate(client, signals, lat, lon, level, COUNT, zones=zones, roads=roads)
+                body = await engine.generate(client, engine.Layers(signals, zones=zones, roads=roads), lat, lon, level, COUNT)
             except engine.NoCourse:
                 out[(name, level)] = None
                 continue

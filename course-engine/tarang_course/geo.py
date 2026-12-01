@@ -121,3 +121,26 @@ class SignalIndex:
             for dj in range(-span_lon, span_lon + 1)
             for plat, plon in self._cells.get((ci + di, cj + dj), ())
         )
+
+
+# 공공데이터 원문 WKT 한 값의 상한(레이어 만들기 스크립트). 2026-12-01 경찰청 원문의 가장 큰 값은 보호구역 현황 21,682자·꼭짓점
+# 568개, 보호구역 시설물 46,842자·꼭짓점 1,686개다. 상한은 그 40배 넘게 둔다: 넘는 값은 깨진 응답으로 보고 버린다(그대로 읽으면
+# 변환·묶기가 메모리와 시간을 한없이 쓴다)
+WKT_MAX_CHARS = 2_000_000
+WKT_MAX_VERTICES = 50_000
+
+
+class OversizedGeometry(ValueError):
+    """WKT가 WKT_MAX_CHARS·WKT_MAX_VERTICES를 넘는다. 부르는 쪽은 그 행을 버리고 stats의 oversizedGeometry로 센다."""
+
+
+def read_wkt(text: str):
+    """상한 안의 WKT만 읽는다. 문자열이 길면 읽기 전에, 꼭짓점이 많으면 읽은 뒤 OversizedGeometry. 깨진 WKT는 shapely 예외 그대로."""
+    import shapely
+
+    if len(text) > WKT_MAX_CHARS:
+        raise OversizedGeometry(f"WKT {len(text)}자")
+    geom = shapely.from_wkt(text)
+    if geom is not None and shapely.get_num_coordinates(geom) > WKT_MAX_VERTICES:
+        raise OversizedGeometry(f"꼭짓점 {shapely.get_num_coordinates(geom)}개")
+    return geom

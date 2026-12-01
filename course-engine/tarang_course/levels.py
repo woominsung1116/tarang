@@ -122,6 +122,32 @@ LEVELS: dict[int, LevelSpec] = {
 
 
 @dataclass(frozen=True)
+class FacilityPrefs:
+    """시설 순위 보탬(TARAANG_FACILITY_RANKING, engine.facility_ranker). 단계 조건이 아니라 같은 위반 안의 순서만 바꾼다.
+
+    시설 레이어는 "있는 것만 안다"(지역마다 채움이 다르다). 그래서 위험 쪽은 알려진 시설이 기준을 넘을 때만 뒤로 보내고(기준 이하와
+    0개는 같다), 감속 시설 선호는 출발지 주변 레이어가 채워진 지역(CALMING_COVERAGE_MIN)에서만 켠다."""
+
+    # 감속 시설(과속방지턱·신호 없는 고원식 횡단보도)을 이만큼 번 이상 지나는 코스를 먼저(0이면 보지 않는다). 고유 시설 수가 아니라
+    # 지나는 횟수다: 같은 턱을 갈 때·올 때 지나면 2번(facilities.calming_hits, 응답 facilities 항목 수와 같은 셈)
+    calming_min: int = 0
+    crossings_per_km_max: float | None = None  # 신호 없는 횡단보도가 km당 이보다 많으면 뒤로(None이면 보지 않는다)
+    avoid_speed_cameras: bool = False  # 속도 단속 카메라를 지나는 코스를 뒤로
+
+
+# 단계별 시설 순위 보탬. 숫자는 모두 코칭 가설값이다(시험 주행 전, 근거는 README 3장 "시설 순위 보탬").
+# 1단계(출발·정지): 감속 시설을 2번 이상 지남(감속·정지를 되풀이해 연습), 신호 없는 횡단보도 km당 4곳 초과·속도 단속 카메라는 뒤로.
+# 2단계: 신호 없는 횡단보도를 1단계의 두 배까지 허용. 3단계는 제한하지 않는다. 4단계(목표 경로)는 사용자의 실제 길이라 보지 않는다
+FACILITY_PREFS: dict[int, FacilityPrefs] = {
+    1: FacilityPrefs(calming_min=2, crossings_per_km_max=4.0, avoid_speed_cameras=True),
+    2: FacilityPrefs(crossings_per_km_max=8.0),
+}
+# 출발지에서 단계의 구역 반경(LevelSpec.zone_radius_m) 안 감속 시설 점이 이보다 적으면 그 지역 레이어가 비었다고 보고 감속 시설
+# 선호를 끈다(알려진 몇 점이 코스를 고르지 않게). 21곳 실측 분포는 README 3장
+CALMING_COVERAGE_MIN = 20
+
+
+@dataclass(frozen=True)
 class Violation:
     """단계 조건에서 벗어난 내용. 사용자 문장은 user_message가 따로 만든다(기계용 값과 섞지 않는다)."""
 

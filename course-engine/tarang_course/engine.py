@@ -16,7 +16,7 @@ import logging
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -36,9 +36,10 @@ from .analysis import (
     waypoint_candidates,
 )
 from .composer import Constraints, compose_loops, compose_nav_loops, distinct_loops
+from .facilities import calming_hits, calming_near, course_hits
 from .geo import SignalIndex, haversine, path_length, route_match
 from .graphhopper import GraphHopperClient, RouteNotFound, UpstreamUnavailable
-from .levels import LEVELS, QUIET_LEFT, LevelSpec, Violation, user_message, violations
+from .levels import CALMING_COVERAGE_MIN, FACILITY_PREFS, LEVELS, QUIET_LEFT, LevelSpec, Violation, user_message, violations
 from .navnet import NavNet
 from .practice_graph import SEARCH_RADIUS_M, build_chains, ways_near
 from .roads import FAST_ROAD, MAJOR_ROAD, WIDE_ROAD, RoadLayer
@@ -150,6 +151,30 @@ async def _cpu(fn, *args):
     return await asyncio.get_running_loop().run_in_executor(_CPU, fn, *args)
 
 
+@dataclass(frozen=True)
+class Layers:
+    """코스를 만들 때 읽는 데이터 레이어 묶음. 서버는 기동 때 server.LAYERS 표로 한 번 채워 모든 경로(/v1/courses, /v1/goal-course,
+    /v1/route-skills, 데우기)에 같은 묶음을 넘긴다. None은 "그 레이어 없음"(그 기능을 쓰지 않는다)."""
+
+    signals: SignalIndex = field(default_factory=lambda: SignalIndex([]))  # 신호(+ 공공 신호등·신호 교차로 점)
+    zones: ZoneLayer | None = None  # 보호구역·사고다발지역 원 어림(+ 실제 경계면 zone_boundaries.BoundedZoneLayer)
+    roads: RoadLayer | None = None  # 차로 수·제한속도(코스 선택)
+    turn_rules: Any = None  # 금지 회전(facilities.TurnRules): 확인된 금지 회전을 하는 코스를 내지 않는다(prohibited_turn)
+    facilities: Any = None  # 시설(facilities.FacilityStore): 코스 선택 필드 facilities, 시설 순위 보탬
+    speed_roads: Any = None  # 제한속도(speedLimits)에만 쓰는 도로 레이어. None이면 roads
+
+
+@dataclass(frozen=True)
+class Features:
+    """동작 스위치 묶음(레이어가 아닌 설정). 기본값이 서버 기본값과 같다(server.features_of가 설정에서 만든다)."""
+
+    nav_follow: bool = True  # 내비 일치도를 재서 고르고 경고한다(끄면 타랑이 길 안내를 직접 하는 흐름)
+    compose_levels: frozenset[int] = COMPOSE_LEVELS  # 조건 기반 구성(composer)을 쓰는 단계
+    left_penalty_s: float = LEFT_PENALTY_S  # 1단계 round_trip 좌회전 벌점(초)
+    speed_limits: bool = True  # 코스에 선택 필드 speedLimits를 싣는다
+    facility_ranking: bool = False  # 시설 순위 보탬(facility_ranker, 1·2단계). 시설 레이어가 있어야 뜻이 있다
+
+
 class NoCourse(Exception):
     pass
 
@@ -168,6 +193,8 @@ class Candidate:
     start_offset_m: float = 0.0
     chords: int = 0  # 구성한 순환의 지름길 수(composer.Loop.chords). 적을수록 경유지 2개 내비가 순환을 따라가기 쉽다
     via: tuple = ()  # 내비가 따라가게 설계한 순환의 경유지 후보 쌍들(composer.Loop.via). 내비 확인에서 먼저 시험한다
+    # 시설 순위 보탬(facility_ranker): (알려진 위험 시설 규칙에 걸린 수, 감속 시설 선호를 못 채웠으면 1). 끄면 늘 (0, 0)이라 순서가 같다
+    facility_rank: tuple[int, int] = (0, 0)
 
     @property
     def penalty(self) -> int:
@@ -246,6 +273,8 @@ def select(spec: LevelSpec, candidates: list[Candidate], count: int, focus: froz
             (school_entries(c) > 0) if easy_first else 0,
             lefts(c) if easy_first else 0,
             turns(c) > EASY_TURNS if easy_first else 0,
+            # 시설 순위 보탬(1·2단계, 켰을 때만): 회전 난이도 다음, 길이 선호 앞(README 3장 "시설 순위 보탬")
+            c.facility_rank,
             not EASY_RANGE_M[0] <= c.analysis.distance_m <= EASY_RANGE_M[1] if easy_first else not spec.distance_ok(c.analysis.distance_m),
             turns(c) if easy_first else 0,
             school_entries(c) if avoid_school else 0,
@@ -502,29 +531,53 @@ FACILITY_MAX = 40  # 코스 facilities의 종류별 항목 수 상한(진행 거
 
 def course_facilities(path: list[list[float]], store) -> dict[str, list[dict[str, Any]]] | None:
     """코스가 지나는 시설(4.1 선택 필드 facilities): 과속방지턱, 속도 단속 카메라, 신호 없는 횡단보도. 각 항목은 진행 거리순
-    {lat, lon, alongM}(카메라는 speedLimitKmh도). store는 facilities.FacilityStore. 하나도 없으면 None(필드를 싣지 않는다).
+    {lat, lon, alongM}(카메라는 speedLimitKmh도, 고원식 횡단보도는 raised: true). store는 facilities.FacilityStore. 하나도 없으면 None(필드를 싣지 않는다).
 
-    "있는 것만 안다": 목록에 없다고 그 시설이 없는 것은 아니다. 좌표가 주소 대표점인 과속방지턱(approx)과 옆길(보행로·service 길)
-    위의 점은 뺀다. 제한속도를 모르는 카메라(주정차 단속 등)도 뺀다."""
-    from .facilities import BUMP_M, CAMERA_M, CAMERAS, CROSSING_M, CROSSINGS, SPEED_BUMPS
-
-    def on_road(row: dict) -> bool:
-        return row.get("carRoad") is not False
+    "있는 것만 안다": 목록에 없다고 그 시설이 없는 것은 아니다. 거르기는 facilities.course_hits(시설 순위 보탬과 같은 규칙):
+    좌표가 주소 대표점인 과속방지턱(approx)과 옆길(보행로·service 길) 위의 점, 제한속도를 모르는 카메라(주정차 단속 등)는 뺀다."""
 
     def item(hit, **more) -> dict[str, Any]:
         return {"lat": hit.row["lat"], "lon": hit.row["lon"], "alongM": round(hit.along_m), **more}
 
+    hits = course_hits(path, store)
     out = {
-        "speedBumps": [item(h) for h in store.layer(SPEED_BUMPS).along(path, BUMP_M) if on_road(h.row) and not h.row.get("approx")],
-        "speedCameras": [
-            item(h, speedLimitKmh=h.row["speedLimitKmh"]) for h in store.layer(CAMERAS).along(path, CAMERA_M) if h.row.get("speedLimitKmh")
-        ],
-        "unsignalizedCrossings": [
-            item(h) for h in store.layer(CROSSINGS).along(path, CROSSING_M) if on_road(h.row) and h.row.get("signals") is False
-        ],
+        "speedBumps": [item(h) for h in hits["speedBumps"]],
+        "speedCameras": [item(h, speedLimitKmh=h.row["speedLimitKmh"]) for h in hits["speedCameras"]],
+        # 고원식이면 선택 필드 "raised": true(앱 계약 4.1, 불리언만). 아니면 키를 싣지 않는다
+        "unsignalizedCrossings": [item(h, **({"raised": True} if h.row.get("raised") is True else {})) for h in hits["unsignalizedCrossings"]],
     }
     out = {k: sorted(v, key=lambda x: x["alongM"])[:FACILITY_MAX] for k, v in out.items() if v}
     return out or None
+
+
+def facility_ranker(spec: LevelSpec, store, lat: float, lon: float):
+    """시설 순위 보탬 함수(Analysis → Candidate.facility_rank), 단계에 규칙이 없거나(3·4단계) 시설 레이어가 없으면 None.
+
+    규칙은 levels.FACILITY_PREFS(코칭 가설값). 레이어에 없는 시설은 "모름"이라 없음을 근거로 순위를 바꾸지 않는다:
+    위험(신호 없는 횡단보도 km당 기준 초과, 속도 단속 카메라)은 알려진 시설이 있을 때만 뒤로 보내고, 감속 시설 선호는 출발지에서
+    구역 반경 안 감속 시설이 CALMING_COVERAGE_MIN점 이상인 지역(레이어가 채워진 곳)에서만 켠다. 비교는 한 요청의 후보끼리만이다."""
+    prefs = FACILITY_PREFS.get(spec.level)
+    if prefs is None or store is None:
+        return None
+    calming_on = prefs.calming_min > 0 and calming_near(store, lat, lon, spec.zone_radius_m) >= CALMING_COVERAGE_MIN
+
+    def rank(a: Analysis) -> tuple[int, int]:
+        hits = course_hits(a.path, store)
+        km = max(a.distance_m, 1.0) / 1000
+        hazards = 0
+        if prefs.crossings_per_km_max is not None and len(hits["unsignalizedCrossings"]) / km > prefs.crossings_per_km_max:
+            hazards += 1
+        if prefs.avoid_speed_cameras and hits["speedCameras"]:
+            hazards += 1
+        return hazards, int(calming_on and len(calming_hits(hits)) < prefs.calming_min)
+
+    return rank
+
+
+def prohibited_turn(path: list[list[float]], turn_rules) -> bool:
+    """경로가 확인된 출처(OSM 회전 제한)의 금지 회전을 하는가. 표준노드링크 출처는 코드 뜻이 추정이라 쓰지 않는다. 순환 코스(plan)와
+    목표 코스(goal_course)가 같은 규칙을 쓴다."""
+    return turn_rules is not None and any(h.row["confidence"] == "VERIFIED" for h in turn_rules.violations(path))
 
 
 def fallback_note(levels: str, strict: int) -> str:
@@ -1087,28 +1140,24 @@ class Plan:
 
 async def plan(
     client: GraphHopperClient,
-    signals: SignalIndex,
+    layers: Layers,
     lat: float,
     lon: float,
     level: int,
     count: int = MAX_COUNT,
     seeds: int = DEFAULT_SEEDS,
     now: datetime | None = None,
-    zones: ZoneLayer | None = None,
-    roads: RoadLayer | None = None,
     focus: frozenset[str] = frozenset(),
     nav_check_factor: int = NAV_CHECK_FACTOR,
     nav_deadline: float | None = None,
-    turn_rules=None,
     compose_always: bool = False,
-    nav_follow: bool = True,
-    facilities=None,
-    compose_levels: frozenset[int] | None = None,
-    left_penalty_s: float | None = None,
-    with_speed_limits: bool = True,
-    speed_roads=None,
+    features: Features = Features(),
 ) -> Plan:
     """후보 생성·채점·선택. 후보가 하나도 없으면 NoCourse, GraphHopper가 응답하지 않으면 UpstreamUnavailable.
+
+    layers(Layers): 읽어 둔 레이어. features(Features): 동작 스위치.
+    features.facility_ranking: 시설 레이어(layers.facilities)가 있으면 같은 위반 안에서 시설로 순서를 바꾼다(facility_ranker,
+    1·2단계만). 끄면 후보마다 facility_rank가 (0, 0)이라 고르는 순서·응답이 켜기 전과 같다.
 
     nav_deadline(이벤트 루프 시각): 내비 경유지 확인 마감. 넘기면 확인을 멈추고 남은 코스는 일치도 None(choose_navigable).
 
@@ -1119,9 +1168,9 @@ async def plan(
     GraphHopper 오류일 때만(경로 엔진 고장) 다시 만들지 않는다.
     보호구역 진입 지점은 어느 쪽이든 표시한다.
     """
+    signals, zones, roads, turn_rules, facilities = layers.signals, layers.zones, layers.roads, layers.turn_rules, layers.facilities
+    nav_follow, compose_levels, left_penalty_s = features.nav_follow, features.compose_levels, features.left_penalty_s
     spec = LEVELS[level]
-    compose_levels = COMPOSE_LEVELS if compose_levels is None else compose_levels
-    left_penalty_s = LEFT_PENALTY_S if left_penalty_s is None else left_penalty_s
     if left_penalty_s > 0 and level == 1:
         penalty = [{"if": "change_angle < -25", "add": str(left_penalty_s)}]
         spec = replace(spec, custom_model={**spec.custom_model, "turn_penalty": penalty})
@@ -1172,18 +1221,26 @@ async def plan(
             upstream_errors += up
             route_errors += no_route
         extra_searched = len(spec.extra_targets_m) * seeds
+    # 시설 순위 보탬: 구성한 순환을 앞 2 × count개로 자르기 전에 매긴다(자르는 순서에도 들어가게). 위반·조건 충족 여부는 바꾸지 않는다
+    rank = await _cpu(facility_ranker, spec, facilities, lat, lon) if features.facility_ranking else None
+
+    def ranked(cands: list[Candidate]) -> list[Candidate]:
+        return [replace(c, facility_rank=rank(c.analysis)) for c in cands]
+
+    if rank is not None:
+        composed, candidates = await _cpu(lambda: (ranked(composed), ranked(candidates)))
+        marks.append(("facility", clock()))
     # 구성한 순환은 위반 0이라 순위 맨 앞을 차지한다. 내비 확인(최대 NAV_CHECK_FACTOR × count)을 다 쓰면 내비가 따라가는
     # round_trip은 재 보지도 못하고 따라가기 어려운 순환이 대체로 나간다(양재·정자 1단계). 앞 2 × count개만 넣는다
     composed = select(spec, composed, 2 * count)
     candidates = composed + candidates
     if not candidates and upstream_errors:
         raise UpstreamUnavailable(f"{upstream_errors}/{seeds} seeds failed")
-    # 금지 회전(facilities.TurnRules): 확인된 출처(OSM 회전 제한)의 금지 회전을 실제로 하는 코스는 내지 않는다.
-    # 표준노드링크 출처는 코드 뜻이 추정이라 쓰지 않는다
+    # 금지 회전(facilities.TurnRules): 확인된 출처의 금지 회전을 실제로 하는 코스는 내지 않는다(prohibited_turn)
     turn_dropped: list[int] = []
 
     def illegal(c: Candidate) -> bool:
-        bad = any(h.row["confidence"] == "VERIFIED" for h in turn_rules.violations(c.analysis.path))
+        bad = prohibited_turn(c.analysis.path, turn_rules)
         if bad:
             turn_dropped.append(c.seed)
         return bad
@@ -1208,6 +1265,8 @@ async def plan(
             )  # fmt: skip
             compose_stats = {**{k: compose_stats.get(k, 0) + v for k, v in late_stats.items()}, "late": 1}
             if late:
+                if rank is not None:
+                    late = await _cpu(ranked, late)
                 candidates = select(spec, late, 2 * count) + candidates
                 # 확인 상한은 생성 1건 전체에 건다: 앞에서 GraphHopper로 잰 코스 수만큼 뺀다. 다만 새로 구성한 순환은 적어도
                 # count개는 잴 수 있게 한다(앞에서 상한을 다 썼으면 늦은 구성이 헛일이 된다). 전체는 (NAV_CHECK_FACTOR + 1) × count 이하
@@ -1234,8 +1293,8 @@ async def plan(
     seen = None if facilities is None else {c.seed: course_facilities(c.analysis.path, facilities) for c in plan_.chosen}
     limits = None
     # speed_roads: 제한속도에만 쓰는 도로 레이어(관측값이 더 많은 타일). 없으면 코스 선택에 쓴 레이어로 만든다
-    speed_layer = speed_roads if speed_roads is not None else roads
-    if with_speed_limits and (speed_layer is not None or zones is not None):
+    speed_layer = layers.speed_roads if layers.speed_roads is not None else roads
+    if features.speed_limits and (speed_layer is not None or zones is not None):
         limits = await _cpu(lambda: {c.seed: speed_limits(c.analysis.path, speed_layer, zones) for c in plan_.chosen})
     return replace(plan_, nav_follow=nav_follow, facilities=seen, speed_limits=limits)
 
@@ -1323,47 +1382,38 @@ def render(p: Plan, count: int) -> dict[str, Any]:
 
 async def generate(
     client: GraphHopperClient,
-    signals: SignalIndex,
+    layers: Layers,
     lat: float,
     lon: float,
     level: int,
     count: int,
     seeds: int = DEFAULT_SEEDS,
     now: datetime | None = None,
-    zones: ZoneLayer | None = None,
-    roads: RoadLayer | None = None,
     focus: frozenset[str] = frozenset(),
     nav_check_factor: int = NAV_CHECK_FACTOR,
-    turn_rules=None,
     compose_always: bool = False,
-    nav_follow: bool = True,
-    facilities=None,
-    compose_levels: frozenset[int] | None = None,
-    with_speed_limits: bool = True,
-    speed_roads=None,
+    features: Features = Features(),
 ) -> dict[str, Any]:
     """4.1 형식 응답(plan + render). 스크립트·테스트용. 서버는 plan을 캐시하고 count마다 render한다."""
     p = await plan(
-        client, signals, lat, lon, level, count, seeds, now, zones, roads, focus, nav_check_factor,
-        turn_rules=turn_rules, compose_always=compose_always, nav_follow=nav_follow, facilities=facilities,
-        compose_levels=compose_levels, with_speed_limits=with_speed_limits, speed_roads=speed_roads,
+        client, layers, lat, lon, level, count, seeds, now, focus, nav_check_factor,
+        compose_always=compose_always, features=features,
     )  # fmt: skip
     return render(p, count)
 
 
 async def route_skills(
     client: GraphHopperClient,
-    signals: SignalIndex,
+    layers: Layers,
     origin: tuple[float, float],
     destination: tuple[float, float],
-    zones: ZoneLayer | None = None,
-    roads: RoadLayer | None = None,
 ) -> dict[str, Any]:
     """목표 경로(출발 → 도착)를 운전 기술로 분해한다(IDEA 3.1, ARCHITECTURE.md 4.2 `/v1/route-skills`).
 
     경로는 GraphHopper 기본 차량 경로(단계 조건·구역 감점 없음)다. 사용자가 실제로 갈 길에 가깝게 본다.
     경로가 없으면 NoCourse, GraphHopper가 답하지 않으면 UpstreamUnavailable.
     """
+    signals, zones, roads = layers.signals, layers.zones, layers.roads
     a = await _route_analysis(client, signals, origin, destination, zones, roads)
     return {
         "schemaVersion": SCHEMA_VERSION,
@@ -1441,15 +1491,12 @@ def cap_path(path: list[list[float]], max_points: int = MAX_PATH_POINTS) -> list
 
 async def goal_course(
     client: GraphHopperClient,
-    signals: SignalIndex,
+    layers: Layers,
     origin: tuple[float, float],
     destination: tuple[float, float],
-    zones: ZoneLayer | None = None,
-    roads: RoadLayer | None = None,
     nav_deadline: float | None = None,
     now: datetime | None = None,
-    with_speed_limits: bool = True,
-    speed_roads=None,
+    features: Features = Features(),
 ) -> dict[str, Any]:
     """목표 경로(출발 → 도착)를 4단계 편도 코스 1개로(4.1 코스 형식, `/v1/goal-course`).
 
@@ -1458,15 +1505,21 @@ async def goal_course(
     확인하면 늘 일치해 아무것도 검증하지 못하고, 다른 내비를 이 경로에 묶는 수단은 연습 회전 뒤 경유지뿐이라 항상 2개를
     시도한다. 잰 일치도가 모두 NAV_MIN_MATCH 미만이면 경유지 없이 WARN_NAV_DIFFERS를 붙인다. 하나도 재지 못하면
     (GraphHopper 무응답·마감) 회전 기준 경유지를 일치도 None(확인 못 함)으로 준다(순환 코스와 같은 규칙).
+
+    레이어·스위치는 순환 코스와 같은 묶음(layers, features)이다. 시설 레이어가 있으면 선택 필드 facilities를 싣는다.
+    금지 회전 레이어는 쓰지 않는다: 목표 경로는 사용자의 실제 길 하나라 다른 경로를 고를 수 없고, 거절(NoCourse → 404)하면 앱이
+    "연습 코스를 찾지 못했어요"라는 맞지 않는 문장을 보인다. 목표 전용 안내는 앱 계약과 함께 따로 정한다. 시설 순위 보탬은 4단계에 규칙이 없다.
     """
+    signals, zones, roads = layers.signals, layers.zones, layers.roads
     a = await _route_analysis(client, signals, origin, destination, zones, roads)
     waypoints, nav_match = await nav_waypoints(client, origin[0], origin[1], a, nav_deadline, destination)
     warnings = route_warnings(a)
     if nav_match is not None and nav_match < NAV_MIN_MATCH:
         waypoints = []
         warnings.append(WARN_NAV_DIFFERS)
-    speed_layer = speed_roads if speed_roads is not None else roads
-    limits = await _cpu(speed_limits, a.path, speed_layer, zones) if with_speed_limits else None
+    speed_layer = layers.speed_roads if layers.speed_roads is not None else roads
+    limits = await _cpu(speed_limits, a.path, speed_layer, zones) if features.speed_limits else None
+    seen = await _cpu(course_facilities, a.path, layers.facilities) if layers.facilities is not None else None
     path = await _cpu(cap_path, a.path)
     streets = [s for s, _ in sorted(a.street_lengths.items(), key=lambda kv: -kv[1])][:2]
     (o_lat, o_lon), (d_lat, d_lon) = origin, destination
@@ -1481,8 +1534,9 @@ async def goal_course(
         "maneuvers": maneuvers_json(a),
         "skillCounts": dict(sorted(a.skill_counts.items())),
         "warnings": warnings,
-        # 구간별 제한속도(선택). 진행 거리는 줄이기 전 경로(a.path) 기준이다(회전 지점 distanceFromStartM과 같다)
+        # 구간별 제한속도·시설(선택). 진행 거리는 줄이기 전 경로(a.path) 기준이다(회전 지점 distanceFromStartM과 같다)
         **({"speedLimits": limits} if limits else {}),
+        **({"facilities": seen} if seen else {}),
         "debug": {
             "navMatch": nav_match,
             **({"road": a.road.as_debug()} if a.road is not None else {}),
