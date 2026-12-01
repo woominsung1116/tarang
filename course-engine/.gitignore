@@ -4,6 +4,7 @@ data/*
 !data/signals_busan.json
 !data/signals_busan_merged.json
 !data/signals_korea.json
+!data/signals_crossroads.json
 !data/roads_geumjeong.json
 !data/MANIFEST.json
 !data/public/
@@ -14,6 +15,7 @@ data/public/zones/*
 !data/public/zones/busan_elderly_zones.geojson
 !data/public/zones/busan_accident_hotspots.geojson
 !data/public/zones/PROVENANCE.md
+!data/public/zones/sgg_codes.txt
 !data/public/signals/
 data/public/signals/*
 !data/public/signals/PROVENANCE.md

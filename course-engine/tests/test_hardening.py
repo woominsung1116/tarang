@@ -1,6 +1,7 @@
 """보안·구조 점검 반영: 구성 계산이 이벤트 루프를 막지 않고 마감을 지킨다, /healthz는 상태만, 데우기 상한, 설정 검증."""
 
 import asyncio
+import json
 import time
 from pathlib import Path
 
@@ -126,7 +127,8 @@ def test_healthz_tells_only_status_and_internal_status_is_loopback_only():
     with TestClient(app, client=("127.0.0.1", 50000)) as local:
         body = local.get("/internal/status").json()
         assert set(body) == {"layers", "warm", "settings"} and body["warm"] is True
-        assert set(body["layers"]) == {"signals", "road_ways", "turn_rules", "facilities", "speed_road_ways"}
+        assert set(body["layers"]) == {"signals", "road_ways", "turn_rules", "facilities", "speed_road_ways", "zone_boundaries"}
+        assert body["layers"]["zone_boundaries"] == 0  # 기본은 꺼짐
         assert all(isinstance(v, int) for v in body["layers"].values())
         # 프록시를 거쳐 온 요청(접속자 IP 헤더가 있다)은 루프백에서 왔어도 내부 요청이 아니다
         assert local.get("/internal/status", headers={"X-Real-IP": "203.0.113.9"}).status_code == 404
@@ -149,7 +151,7 @@ def test_warmup_points_are_capped():
     [
         {"compose_levels": "1,9"}, {"compose_levels": "x"}, {"left_penalty_s": -1.0}, {"left_penalty_s": float("inf")},
         {"left_penalty_s": 601.0}, {"turns_file": "/etc/passwd"}, {"extra_signals_file": "../outside.json"},
-        {"facilities_dir": "/tmp"},
+        {"facilities_dir": "/tmp"}, {"crossroad_signals_file": "../outside.json"}, {"zone_boundaries_file": "/etc/passwd"},
     ],
 )  # fmt: skip
 def test_bad_settings_fail_at_startup(bad):
@@ -164,13 +166,49 @@ def test_engine_settings_come_from_settings_not_module_environment():
     assert Settings.from_env({"TARAANG_COMPOSE_LEVELS": ""}).compose_levels == ""  # 빈 값: 구성 끔
 
 
-@pytest.mark.parametrize("name", ["turns_file", "extra_signals_file", "facilities_dir", "speed_roads_file"])
+@pytest.mark.parametrize(
+    "name", ["turns_file", "extra_signals_file", "crossroad_signals_file", "facilities_dir", "speed_roads_file", "zone_boundaries_file"]
+)
 def test_a_layer_that_was_asked_for_but_is_missing_stops_the_server(name):
     """지정한 레이어 파일이 없으면 조용히 끄지 않고 기동에 실패한다(운영에서 꺼진 채 도는 것을 놓치지 않게)."""
     gh = GraphHopperClient("http://gh.test", transport=httpx.MockTransport(ok_handler))
     settings = Settings(seeds=4, signals_file=Path("/nonexistent/signals.json"), **{name: str(DATA_DIR / "no-such-layer-here")})
     with pytest.raises(FileNotFoundError):
         with TestClient(create_app(settings, client=gh)):
+            pass
+
+
+BOUNDARY_FEATURE = {
+    "type": "Feature",
+    "properties": {"zoneKind": "child", "speedLimitKmh": None, "zoneId": "z1", "source": "fixture"},
+    "geometry": {"type": "Polygon", "coordinates": [[[129.083, 35.230], [129.085, 35.230], [129.085, 35.232], [129.083, 35.232], [129.083, 35.230]]]},
+}
+
+
+def boundary_app(monkeypatch, tmp_path, text: str):
+    """데이터 폴더를 tmp_path로 바꿔(실제 data/는 건드리지 않는다) 그 안의 경계 파일을 켠 앱."""
+    from tarang_course import server
+
+    monkeypatch.setattr(server, "DATA_DIR", tmp_path)
+    (tmp_path / "zone_boundaries.geojson").write_text(text)
+    gh = GraphHopperClient("http://gh.test", transport=httpx.MockTransport(ok_handler))
+    settings = Settings(seeds=4, signals_file=Path("/nonexistent/signals.json"), zone_boundaries_file=str(tmp_path / "zone_boundaries.geojson"))
+    return create_app(settings, client=gh)
+
+
+def test_zone_boundary_layer_loads_and_shows_in_internal_status(monkeypatch, tmp_path):
+    from tarang_course.zone_boundaries import BoundedZoneLayer
+
+    app = boundary_app(monkeypatch, tmp_path, json.dumps({"type": "FeatureCollection", "features": [BOUNDARY_FEATURE]}))
+    with TestClient(app, client=("127.0.0.1", 50000)) as local:
+        assert local.get("/internal/status").json()["layers"]["zone_boundaries"] == 1
+        assert isinstance(app.state.zones, BoundedZoneLayer)
+
+
+def test_a_broken_zone_boundary_file_stops_the_server(monkeypatch, tmp_path):
+    app = boundary_app(monkeypatch, tmp_path, '{"type": "FeatureCollection", "features": [')
+    with pytest.raises(ValueError):
+        with TestClient(app):
             pass
 
 

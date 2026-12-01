@@ -2,7 +2,7 @@
 
 신호 유무는 신호 레이어(signal_layer) 점이 회전 지점 30m 안에 있는지로만 판단한다. 점이 없으면
 "신호 없음"이 아니라 "정보 없음"(UNKNOWN)이고, 좌회전이면 비보호로 간주해 어려운 쪽으로 분류한다.
-어린이보호구역에 들어가는 지점은 SCHOOL_ZONE maneuver로 더한다(zones.school_entries).
+어린이보호구역에 들어가는 지점은 SCHOOL_ZONE maneuver로 더한다(zones.zone_entries: 원 어림은 ESTIMATED, 실제 경계는 VERIFIED).
 
 회전은 GraphHopper instruction sign으로 분류한다. 단 round_trip 경유지(sign 5) 바로 뒤 instruction은 새 구간의
 첫 안내라 GraphHopper가 꺾임과 상관없이 sign 0(직진)으로 준다. 경유지가 교차로에 놓이면 그 자리의 회전이 빠지므로
@@ -55,8 +55,8 @@ class Maneuver:
     lat: float
     lon: float
     distance_from_start_m: float
-    # VERIFIED | UNKNOWN (회전, 신호 근거) | ESTIMATED (보호구역은 시설 중심 원으로 어림, 회전은 신호는 있으나
-    # 경유지 자리를 기하로 잡았고 교차로인지 모름)
+    # VERIFIED | UNKNOWN (회전, 신호 근거) | ESTIMATED (회전은 신호는 있으나 경유지 자리를 기하로 잡았고 교차로인지 모름).
+    # 보호구역은 VERIFIED(실제 구역 경계) | ESTIMATED(시설 중심 원으로 어림)
     confidence: str
     speed_limit_kmh: int | None = None  # 보호구역만. 응답에는 넣지 않고 경고 문장에 쓴다
     # 신호 정보 없는 좌회전 중 교차로에 모인 길이 모두 한적한 길(roads.junction_quiet)인 곳. 내부 분류라 응답에는 넣지 않는다
@@ -159,9 +159,10 @@ def analyze(
             )
         )
     if zones is not None:
-        for e in zones.school_entries(path):
+        for z in zones.zone_entries(path):
+            e = z.entry
             street = next((name for idx, name in reversed(street_at) if idx <= e.path_index), "")
-            maneuvers.append(Maneuver(SCHOOL_ZONE, street, e.lat, e.lon, e.distance_m, "ESTIMATED", e.speed_limit_kmh))
+            maneuvers.append(Maneuver(SCHOOL_ZONE, street, e.lat, e.lon, e.distance_m, z.confidence, e.speed_limit_kmh))
         maneuvers.sort(key=lambda m: m.distance_from_start_m)
     return Analysis(
         distance_m=round(gh_path["distance"]),

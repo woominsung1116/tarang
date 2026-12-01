@@ -121,3 +121,41 @@ def test_crosswalk_near_turn_does_not_verify_left_turn(tmp_path):
 
 def test_default_layer_is_merged_when_present():
     assert sl.default_signals_file() == (sl.MERGED_FILE if sl.MERGED_FILE.exists() else sl.OSM_ONLY_FILE)
+
+
+def test_snap_keeps_the_given_source_name():
+    points, _ = sl.snap_controllers([controller("intersection", 10)], [J], source="rti_crossroads")
+    assert points[0]["sources"] == ["rti_crossroads"]
+
+
+def test_crossroad_layer_adds_points_and_area_attribution(tmp_path):
+    """신호 교차로 레이어(TARAANG_CROSSROAD_SIGNALS_FILE)는 기본 레이어에 점을 더하고, 출처는 그 범위 안 출발지에만 붙는다."""
+    from tarang_course.server import load_signals
+
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps([[35.23, 129.08]]))
+    layer = tmp_path / "crossroads.json"
+    area = {"text": "신호 교차로 데이터: 테스트", "bbox": [126.1, 33.2, 126.9, 33.6]}
+    layer.write_text(json.dumps({"attribution": [], "attributionAreas": [area],
+                                 "points": [{"lat": 33.5, "lon": 126.5, "sources": ["rti_crossroads"], "ids": ["rti:x:1"]}]}))
+    index = load_signals(base, crossroads=layer)
+    assert len(index) == 2 and index.near(33.5, 126.5, 30)
+    assert index.attribution_at(33.5, 126.5) == ["신호 교차로 데이터: 테스트"]
+    assert index.attribution_at(35.23, 129.08) == []
+    assert len(load_signals(base)) == 1  # 설정하지 않으면 그대로
+
+
+def test_crossroad_layer_missing_file_raises(tmp_path):
+    from tarang_course.server import load_signals
+
+    with pytest.raises(FileNotFoundError):
+        load_signals(tmp_path / "none.json", crossroads=tmp_path / "missing.json")
+
+
+@pytest.mark.skipif(not sl.CROSSROADS_FILE.exists(), reason="signals_crossroads.json 없음")
+def test_built_crossroad_layer_is_snapped_and_attributed():
+    raw = json.loads(sl.CROSSROADS_FILE.read_text())
+    assert raw["points"] and all(p["sources"] == ["rti_crossroads"] for p in raw["points"])
+    assert all(p["snapDistanceM"] <= sl.SNAP_RADIUS_M for p in raw["points"])
+    assert raw["stats"]["excluded_flashing"] >= 0 and raw["attributionAreas"]
+    assert all(a["text"].startswith("신호 교차로 데이터") for a in raw["attributionAreas"])

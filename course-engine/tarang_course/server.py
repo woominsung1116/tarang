@@ -30,6 +30,7 @@ from .graphhopper import GraphHopperClient, UpstreamUnavailable
 from .signal_layer import load_signal_index, server_signals_file
 from . import roads as roads_module
 from .roads import ROAD_FILE, ROADS_DIR, RoadLayer, TiledRoadLayer, load_road_layer
+from .zone_boundaries import BoundedZoneLayer, read_boundaries
 from .zones import DEFAULT_BUFFER_M, ZONES_DIR, ZoneLayer, load_zone_layer
 
 log = logging.getLogger("tarang_course")
@@ -91,6 +92,14 @@ class Settings:
     # 공공 신호등 레이어(data/facilities_korea/public_signals.json). 빈 값(기본)이면 쓰지 않는다. 주면 그 차량 신호등 점을 신호
     # 레이어에 더해 "신호 있는 좌회전" 판정(30m 안 신호 점)에 쓴다
     extra_signals_file: str = ""
+    # 신호 교차로 레이어(data/signals_crossroads.json: 교통안전 신호등 실시간 정보의 교차로 맵 정보, 서울·울산·제주). 빈 값(기본)이면
+    # 쓰지 않는다. 주면 그 점을 신호 레이어에 더한다(extra_signals_file과 같은 판정)
+    crossroad_signals_file: str = ""
+    # 실제 보호구역 경계 레이어(data/public/zones/korea_zone_boundaries.geojson: 경찰청 전국 보호구역 현황). 빈 값(기본)이면 쓰지
+    # 않는다. 주면 경계가 있는 어린이보호구역 진입은 실제 경계로(SCHOOL_ZONE VERIFIED), 없는 곳은 지금처럼 원 어림(ESTIMATED)으로
+    # 잡는다. speedLimits의 구역 구간도 같은 규칙이다(source는 zone_estimated 그대로). 경로 탐색 회피 영역은 원 어림 그대로다
+    # (zone_boundaries.BoundedZoneLayer)
+    zone_boundaries_file: str = ""
     # 시설 레이어 폴더(data/facilities_korea). 빈 값(기본)이면 쓰지 않는다. 주면 코스에 선택 필드 facilities(과속방지턱·속도 단속
     # 카메라·신호 없는 횡단보도)를 싣는다
     facilities_dir: str = ""
@@ -165,7 +174,7 @@ class Settings:
             raise ValueError("TARAANG_COMPOSE_LEVELS는 1–3단계만")
         if not 0 <= self.left_penalty_s <= LEFT_PENALTY_MAX_S:
             raise ValueError(f"TARAANG_LEFT_PENALTY_S는 0–{LEFT_PENALTY_MAX_S:g}")
-        for name in ("turns_file", "extra_signals_file", "facilities_dir", "speed_roads_file"):
+        for name in ("turns_file", "extra_signals_file", "crossroad_signals_file", "zone_boundaries_file", "facilities_dir", "speed_roads_file"):
             data_path(getattr(self, name), name)  # 데이터 폴더 밖이면 ValueError
         if self.nav_follow not in ("required", "off"):
             raise ValueError("TARAANG_NAV_FOLLOW는 required 또는 off")
@@ -327,20 +336,28 @@ def url_host(url: str) -> str:
     return f"{parts.hostname}:{port}"
 
 
-def load_signals(path: Path, extra: Path | None = None) -> SignalIndex:
-    """신호 레이어. extra(공공 신호등 레이어 public_signals.json, 설정 TARAANG_EXTRA_SIGNALS_FILE)를 주면 그 차량 신호등 점을 더한다.
-    extra를 줬는데 파일이 없거나 깨졌으면 예외(기동 실패): 지정한 레이어가 조용히 꺼진 채 돌지 않게."""
+def load_signals(path: Path, extra: Path | None = None, crossroads: Path | None = None) -> SignalIndex:
+    """신호 레이어. extra(공공 신호등 레이어 public_signals.json, 설정 TARAANG_EXTRA_SIGNALS_FILE)를 주면 그 차량 신호등 점을,
+    crossroads(신호 교차로 레이어 signals_crossroads.json, 설정 TARAANG_CROSSROAD_SIGNALS_FILE)를 주면 그 점을 더한다.
+    둘 중 하나를 줬는데 파일이 없거나 깨졌으면 예외(기동 실패): 지정한 레이어가 조용히 꺼진 채 돌지 않게."""
     try:
         index = load_signal_index(path)
     except FileNotFoundError:
         log.warning("signals_missing", extra={"fields": {"path": str(path)}})
         index = SignalIndex([])
-    if extra is None:
+    if extra is None and crossroads is None:
         return index
-    points, attribution = vehicle_signal_points(extra)
-    return SignalIndex(
-        [list(p) for p in index.points] + points, index.attribution + [a for a in attribution if a not in index.attribution], index.attribution_areas
-    )
+    points, attribution, areas = [list(p) for p in index.points], list(index.attribution), list(index.attribution_areas)
+    if extra is not None:
+        more, more_attribution = vehicle_signal_points(extra)
+        points += more
+        attribution += [a for a in more_attribution if a not in attribution]
+    if crossroads is not None:
+        layer = load_signal_index(crossroads)
+        points += [list(p) for p in layer.points]
+        attribution += [a for a in layer.attribution if a not in attribution]
+        areas += layer.attribution_areas
+    return SignalIndex(points, attribution, areas)
 
 
 def vehicle_signal_points(path: Path) -> tuple[list[list[float]], list[str]]:
@@ -363,6 +380,15 @@ def load_zones(directory: Path, buffer_m: float) -> ZoneLayer | None:
     except FileNotFoundError:
         log.warning("zones_missing", extra={"fields": {"path": str(directory)}})
         return None
+
+
+def with_boundaries(zones: ZoneLayer | None, buffer_m: float, path: Path | None) -> ZoneLayer | None:
+    """경계 레이어를 구역 레이어와 한 묶음으로(BoundedZoneLayer). 설정이 비었으면 구역 레이어 그대로. 지정한 파일이 없거나
+    깨졌으면 예외(기동 실패). 구역 레이어가 없으면 시설 0개 레이어(원 어림·표준데이터 출처 없음)에 경계만 싣는다."""
+    if path is None:
+        return zones
+    boundaries = read_boundaries(path)
+    return BoundedZoneLayer(zones if zones is not None else ZoneLayer([], [], [], buffer_m, attribution=[]), boundaries)
 
 
 def load_roads(path: Path) -> RoadLayer | TiledRoadLayer | None:
@@ -476,6 +502,7 @@ def layer_sizes(state) -> dict[str, int]:
         "turn_rules": len(state.turn_rules) if state.turn_rules is not None else 0,
         "facilities": sum(len(state.facilities.layer(name)) for name in FACILITY_LAYERS) if state.facilities is not None else 0,
         "speed_road_ways": len(state.speed_roads) if state.speed_roads is not None else 0,
+        "zone_boundaries": len(state.zones.boundaries) if isinstance(state.zones, BoundedZoneLayer) else 0,
     }
 
 
@@ -487,8 +514,16 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         app.state.client = client or GraphHopperClient(settings.gh_url, settings.gh_timeout_s, settings.gh_max_concurrency)
         # 좁은 길 규칙은 도로 레이어를 읽기 전에 정한다(프로세스 전체에 적용되는 값이다)
         roads_module.NARROW_ROAD_RULES = settings.narrow_road_rules
-        app.state.signals = load_signals(settings.signals_file, data_path(settings.extra_signals_file, "extra_signals_file"))
-        app.state.zones = load_zones(settings.zones_dir, settings.school_zone_buffer_m)
+        app.state.signals = load_signals(
+            settings.signals_file,
+            data_path(settings.extra_signals_file, "extra_signals_file"),
+            data_path(settings.crossroad_signals_file, "crossroad_signals_file"),
+        )
+        app.state.zones = with_boundaries(
+            load_zones(settings.zones_dir, settings.school_zone_buffer_m),
+            settings.school_zone_buffer_m,
+            data_path(settings.zone_boundaries_file, "zone_boundaries_file"),
+        )
         app.state.roads = load_roads(settings.roads_file)
         # 지정한 선택 레이어가 없거나 깨졌으면 여기서 예외가 나 서버가 뜨지 않는다(조용히 꺼진 채 돌지 않는다)
         app.state.turn_rules = load_turn_rules(data_path(settings.turns_file, "turns_file"))

@@ -17,6 +17,8 @@ DATA = Path(__file__).resolve().parent.parent / "data"
 MERGED_FILE = DATA / "signals_busan_merged.json"
 OSM_ONLY_FILE = DATA / "signals_busan.json"
 KOREA_FILE = DATA / "signals_korea.json"  # 한국 전체(scripts/build_signal_layer.py --region korea). 서버 기본값
+# 교통안전 신호등 실시간 정보의 교차로 맵 정보(15157604)를 교차점에 붙인 점(--region crossroads). 설정 TARAANG_CROSSROAD_SIGNALS_FILE로 켠다
+CROSSROADS_FILE = DATA / "signals_crossroads.json"
 
 # 차량 신호제어기로 쓰는 공공 데이터 종류. midblock(단일로, 대부분 보행 신호)·pedestrian_crossing·unknown은 뺀다
 VEHICLE_KINDS = {"intersection", "reversible_lane"}
@@ -65,7 +67,7 @@ class GridIndex:
 
 
 def snap_controllers(
-    controllers: list[dict[str, Any]], junctions: list[tuple[float, float]], radius_m: float = SNAP_RADIUS_M
+    controllers: list[dict[str, Any]], junctions: list[tuple[float, float]], radius_m: float = SNAP_RADIUS_M, source: str = "busan_public"
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """차량 신호제어기를 가장 가까운 교차점에 붙인다. 반경 안에 교차점이 없으면 버린다(어디인지 모르는 신호는 근거가 아니다).
 
@@ -86,7 +88,7 @@ def snap_controllers(
         i, d = hit
         point = by_junction.setdefault(
             i,
-            {"lat": junctions[i][0], "lon": junctions[i][1], "sources": ["busan_public"], "ids": [], "snapDistanceM": round(d, 1)},
+            {"lat": junctions[i][0], "lon": junctions[i][1], "sources": [source], "ids": [], "snapDistanceM": round(d, 1)},
         )
         point["ids"].append(c["id"])
         point["snapDistanceM"] = min(point["snapDistanceM"], round(d, 1))

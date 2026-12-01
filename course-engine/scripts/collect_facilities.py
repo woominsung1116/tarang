@@ -10,11 +10,16 @@
   files     포털 파일데이터 CSV(로그인·키 없음): 서울특별시 신호등(T-GIS 보유) 15113147
   zone-fclty  경찰청 전국 보호구역 시설물 현황(15142023, 서비스키, 개발계정 300건/일): 보호구역관리번호마다 point/line/polygon 3회.
             --zones 파일(관리번호 한 줄에 하나)과 --max-calls로 하루 한도 안에서만 부른다
+  zone-list   경찰청 전국 보호구역 현황(15142010, 서비스키, 개발계정 300건/일): 시군구코드마다 보호구역 목록과 실제 경계.
+            --sgg 파일(시군구코드 한 줄에 하나, 기본 data/public/zones/sgg_codes.txt). 원문은 data/public/zones/raw/police_zone_list/<YYYYMMDD>/
+  rti-crossroads  교통안전 신호등 실시간 정보의 교차로 맵 정보(15157604 /crsrd_map_info, 서비스키, 개발계정 5,000건/일).
+            전국 약 4,200행. 원문은 data/public/signals/rti/crsrd_map_info/<YYYYMMDD>/. 호출 사이 RTI_CALL_GAP_S초,
+            응답 결과 코드가 K0가 아니면(키 오류 포함) 바로 멈춘다. --region 지자체코드로 그 지역 건수만 볼 수 있다(1회)
 
 서비스키: 환경변수 TARAANG_DATA_GO_KR_KEY 또는 course-engine/.env. 키는 출력·저장하지 않는다(오류 메시지에도 URL을 넣지 않는다).
 활용신청이 안 된 API는 403 SERVICE_KEY_IS_NOT_REGISTERED_ERROR가 온다: 그 데이터셋은 건너뛰고 다음으로 간다.
 
-사용: uv run python scripts/collect_facilities.py std|bumps|std-api|files|zone-fclty [--only slug,...] [--max-calls N]
+사용: uv run python scripts/collect_facilities.py std|bumps|std-api|files|zone-fclty|zone-list|rti-crossroads [--only slug,...] [--max-calls N]
 """
 
 import argparse
@@ -218,29 +223,196 @@ def std_api(today: str, only: set[str] | None, max_calls: int) -> None:
                lambda d: d["response"]["body"]["items"], max_calls, slug, ds["pk"])
 
 
+class _CallCap(Exception):
+    """이 실행의 호출 상한에 닿았다. 받은 쪽은 저장돼 있고 다음 실행이 이어받는다."""
+
+
+class _Calls:
+    def __init__(self, cap: int):
+        self.cap, self.n = cap, 0
+
+
+def has_key(body: bytes, key: str) -> bool:
+    """응답에 서비스키가 원문 또는 URL 인코딩 꼴로 되돌아왔는가. 그런 응답은 저장도 출력도 하지 않는다."""
+    return key.encode() in body or urllib.parse.quote(key, safe="").encode() in body
+
+
+def _police_pages(label: str, pk: str, url: str, params: dict, path_for, key: str, calls: _Calls, legacy: Path | None = None) -> int:
+    """경찰청 OpenAPI 한 대상(시군구 하나, 또는 구역 하나 × 종류 하나)의 모든 쪽을 받아 저장하고 받은 행 수를 돌려준다.
+
+    - 이미 있는 쪽 파일은 다시 부르지 않는다. legacy(옛 이름 파일)가 있으면 1쪽으로 본다.
+    - 다음 쪽은 받은 행 수가 totalCount에 닿을 때까지 부른다(서버가 한 쪽에 numOfRows보다 적게 줘도 빠뜨리지 않는다).
+      행이 0인 쪽이 totalCount 전에 오면 멈춘다(조용히 덜 받지 않는다).
+    - 결과 코드가 성공·0건이 아닌 응답, 서비스키가 되돌아온 응답은 저장하지 않고 멈춘다: 저장하면 다음 실행이 받은 것으로 알고 건너뛴다.
+    - 호출 상한에 닿으면 _CallCap."""
+    page, got = 1, 0
+    while True:
+        f = path_for(page)
+        if page == 1 and not f.exists() and legacy is not None and legacy.exists():
+            f = legacy
+        fresh = not f.exists()
+        if fresh:
+            if calls.n >= calls.cap:
+                raise _CallCap(f"{label} {page}쪽")
+            q = urllib.parse.urlencode({"serviceKey": key, "pageNo": page, "numOfRows": PAGE, **params, "type": "json"})
+            try:
+                body = _get(f"{url}?{q}")
+            except NotRegistered:
+                raise SystemExit(f"{label}: 403 등록되지 않은 서비스키 — 공공데이터포털 {pk} 활용신청(심의승인) 반영을 확인") from None
+            calls.n += 1
+            time.sleep(CALL_GAP_S)
+            if has_key(body, key):
+                raise SystemExit(f"{label}: 응답에 서비스키가 들어 있어 저장하지 않는다")
+        else:
+            body = gzip.decompress(f.read_bytes())
+        total, n = zone_list_page(body)
+        if total is None:
+            raise SystemExit(f"{label}: 예상과 다른 응답 {body[:200].decode('utf-8', 'replace')}")
+        if fresh:
+            f.write_bytes(gzip.compress(body, mtime=0))
+        got += n
+        if got >= total:
+            return got
+        if n == 0:
+            raise SystemExit(f"{label}: totalCount {total}인데 {got}행에서 빈 쪽이 왔다. 받은 쪽은 남기고 멈춘다")
+        page += 1
+
+
+def _page_manifest(d: Path) -> list[dict]:
+    return [{"file": x.name, "bytes": x.stat().st_size, "sha256": hashlib.sha256(x.read_bytes()).hexdigest()} for x in sorted(d.glob("*.json.gz"))]
+
+
 def zone_fclty(today: str, zones_file: Path, max_calls: int) -> None:
-    """보호구역관리번호마다 pointlist·linelist·polygonlist를 받는다(한 구역 3회 이상). 응답은 손대지 않고 저장한다."""
-    key, calls = service_key(), 0
+    """보호구역관리번호마다 polygonlist·linelist·pointlist를 끝 쪽까지 받는다(_police_pages). 파일 <관리번호>_<종류>_p<쪽>.json.gz.
+    1쪽만 받던 때의 이름(<관리번호>_<종류>.json.gz)은 1쪽으로 읽는다."""
+    key, calls, rows = service_key(), _Calls(max_calls), 0
     d = RAW / "zone_facilities" / today
     d.mkdir(parents=True, exist_ok=True)
-    for no in [z.strip() for z in zones_file.read_text().split() if z.strip()]:
-        for op in ("polygonlist", "linelist", "pointlist"):
-            f = d / f"{no}_{op}.json.gz"
-            if f.exists():
-                continue
+    zones = [z.strip() for z in zones_file.read_text().split() if z.strip()]
+    try:
+        for no in zones:
+            for op in ("polygonlist", "linelist", "pointlist"):
+                rows += _police_pages(f"zone-fclty {no} {op}", "15142023", f"{ZONE_FCLTY_URL}/{op}", {"ptznMngNo": no}, key=key, calls=calls,
+                                      path_for=lambda page, no=no, op=op: d / f"{no}_{op}_p{page:03d}.json.gz", legacy=d / f"{no}_{op}.json.gz")
+    except _CallCap as e:
+        print(f"zone-fclty: 호출 상한 {max_calls}에서 멈춤({e}부터 남음). 받은 파일은 {d}")
+        return
+    _write_manifest(d, {"dataset": "경찰청_전국 보호구역 시설물 현황", "publicDataPk": "15142023", "endpoint": ZONE_FCLTY_URL,
+                        "zones": len(zones), "rows": rows, "pages": _page_manifest(d)})
+    print(f"zone-fclty: 구역 {len(zones)}곳 {rows}행, 호출 {calls.n}회 → {d}")
+
+
+ZONE_LIST_URL = "https://apis.data.go.kr/1320000/safetyzonedtlinfo/getdtllist"
+ZONE_LIST_RAW = ROOT / "data" / "public" / "zones" / "raw" / "police_zone_list"
+SGG_CODES = ROOT / "data" / "public" / "zones" / "sgg_codes.txt"
+ZONE_LIST_EMPTY_CODE = "ERR_03"  # "조회된 데이터가 없습니다. : 0건"
+
+
+def zone_list(today: str, sgg_file: Path, max_calls: int) -> None:
+    """시군구코드마다 보호구역 목록(경계 포함)을 끝 쪽까지 받는다(_police_pages). 0건 응답도 저장한다(다시 부르지 않게)."""
+    key, calls, rows = service_key(), _Calls(max_calls), 0
+    d = ZONE_LIST_RAW / today
+    d.mkdir(parents=True, exist_ok=True)
+    codes = [c.strip() for c in sgg_file.read_text().split() if c.strip()]
+    try:
+        for sgg in codes:
+            rows += _police_pages(f"zone-list {sgg}", "15142010", ZONE_LIST_URL, {"sggCd": sgg}, key=key, calls=calls,
+                                  path_for=lambda page, sgg=sgg: d / f"{sgg}_p{page:03d}.json.gz")
+    except _CallCap as e:
+        print(f"zone-list: 호출 상한 {max_calls}에서 멈춤({e}부터 남음). 받은 파일은 {d}")
+        return
+    _write_manifest(d, {"dataset": "경찰청_전국 보호구역 현황", "publicDataPk": "15142010", "endpoint": ZONE_LIST_URL,
+                        "sggCodes": len(codes), "rows": rows, "pages": _page_manifest(d)})
+    print(f"zone-list: 시군구 {len(codes)}곳 {rows}행, 호출 {calls.n}회 → {d}")
+
+
+def zone_list_page(body: bytes) -> tuple[int | None, int]:
+    """(전체 건수, 이 페이지 행 수). 성공 응답이 아니면 (None, 0).
+
+    0건은 결과 코드 ZONE_LIST_EMPTY_CODE(body 없음, 2026-12-01 실측) 또는 성공 코드에 totalCount 0으로 온다.
+    결과 메시지 글자로 판정하지 않는다: "300건 초과" 같은 한도 오류 메시지에도 "0건"이 들어 있다."""
+    try:
+        r = json.loads(body)["response"]
+    except (ValueError, KeyError, TypeError):
+        return None, 0
+    header, b = r.get("header") or {}, r.get("body") or {}
+    if str(header.get("resultCode")) == ZONE_LIST_EMPTY_CODE:
+        return 0, 0
+    if str(header.get("resultCode")) != "00" or "totalCount" not in b:
+        return None, 0
+    items = (b.get("items") or {}).get("item") or []
+    return int(b["totalCount"]), len(items if isinstance(items, list) else [items])
+
+
+RTI_URL = "https://apis.data.go.kr/B551982/rti/crsrd_map_info"
+RTI_RAW = ROOT / "data" / "public" / "signals" / "rti" / "crsrd_map_info"
+RTI_PAGE = 1000
+# 이 게이트웨이는 2026-11-26 병렬 호출 뒤 이 PC를 잠시 막았다. 한 프로세스로, 호출 사이 3초 넘게
+RTI_CALL_GAP_S = 3.0
+
+
+def _rti_call(key: str, params: dict) -> dict:
+    """한 번 부르고 간격을 둔다. 결과 코드가 K0가 아니면 멈춘다(키 오류 코드에 계속 부르지 않는다). 응답에 키가 있으면 저장하지 않는다."""
+    q = urllib.parse.urlencode({"serviceKey": key, "type": "json", **params})
+    try:
+        body = _get(f"{RTI_URL}?{q}")
+    except NotRegistered:
+        raise SystemExit("rti-crossroads: 403 등록되지 않은 서비스키 — 공공데이터포털 15157604 활용신청을 확인") from None
+    finally:
+        time.sleep(RTI_CALL_GAP_S)
+    if has_key(body, key):
+        raise SystemExit("rti-crossroads: 응답에 서비스키가 들어 있어 저장하지 않고 멈춘다")
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        raise SystemExit(f"rti-crossroads: JSON이 아닌 응답 {len(body)}B(키 오류일 수 있음). 멈춘다") from None
+    code = (doc.get("header") or {}).get("resultCode")
+    if code == "K3":  # NODATA_ERROR: 그 조건에 행이 없다(키 문제 아님)
+        doc["body"] = {"totalCount": 0, "items": {"item": []}}
+    elif code != "K0":
+        raise SystemExit(f"rti-crossroads: 결과 코드 {code}({(doc.get('header') or {}).get('resultMsg')}). 멈춘다")
+    doc["_raw"] = body
+    return doc
+
+
+def rti_crossroads(today: str, max_calls: int, region: str | None) -> None:
+    """교차로 맵 정보 전체(또는 --region 한 지역 건수만). 받은 페이지는 다시 받지 않는다."""
+    key = service_key()
+    if region:
+        for code in region.split(",")[:max_calls]:
+            doc = _rti_call(key, {"pageNo": 1, "numOfRows": 1, "stdgCd": code.strip()})
+            print(f"rti-crossroads {code.strip()}: totalCount {doc['body'].get('totalCount')}")
+        return
+    d = RTI_RAW / today
+    d.mkdir(parents=True, exist_ok=True)
+    calls, page, total, pages, rows, size = 0, 1, None, [], 0, RTI_PAGE
+    while total is None or (page - 1) * size < total:
+        f = d / f"page_{page:04d}.json.gz"
+        if f.exists():
+            body = gzip.decompress(f.read_bytes())
+            doc = json.loads(body)
+            pages.append({"file": f.name, "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)})
+        else:
             if calls >= max_calls:
-                print(f"zone-fclty: 호출 상한 {max_calls}에서 멈춤. 받은 구역 파일은 {d}")
+                print(f"rti-crossroads: 호출 상한 {max_calls}에서 멈춤(page {page}부터 남음)")
                 return
-            q = urllib.parse.urlencode({"serviceKey": key, "pageNo": 1, "numOfRows": PAGE, "ptznMngNo": no, "type": "json"})
-            try:
-                body = _get(f"{ZONE_FCLTY_URL}/{op}?{q}")
-            except NotRegistered:
-                print("zone-fclty: 403 등록되지 않은 서비스키 — 공공데이터포털 15142023 활용신청(심의승인) 반영을 확인")
-                return
+            doc = _rti_call(key, {"pageNo": page, "numOfRows": RTI_PAGE})
             calls += 1
-            f.write_bytes(gzip.compress(body, mtime=0))
-            time.sleep(CALL_GAP_S)
-    print(f"zone-fclty: 호출 {calls}회 → {d}")
+            body = doc.pop("_raw")
+            pages.append(_save_page(d, f.name, body))
+        b = doc["body"]
+        total = int(b["totalCount"])
+        got = len((b.get("items") or {}).get("item") or [])
+        if page == 1 and got:
+            size = got  # 서버가 한 페이지 행 수를 더 작게 자르면 그 수로 맞춘다
+        rows += got
+        page += 1
+        if not got:
+            break
+    _write_manifest(d, {"dataset": "행정안전부 한국지역정보개발원_(전국 통합데이터) 교통안전 신호등 실시간 정보 — 교차로 맵 정보",
+                        "publicDataPk": "15157604", "endpoint": RTI_URL, "rows": rows, "reportedTotal": total,
+                        "pageSize": size, "complete": rows >= (total or 0), "pages": pages})
+    print(f"rti-crossroads: {rows}/{total}행, 한 페이지 {size}행, 호출 {calls}회 → {d}")
 
 
 def portal_file(slug: str, pk: str, detail_pk: str, name: str, today: str) -> None:
@@ -271,11 +443,13 @@ PORTAL_FILES = {
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=["std", "bumps", "std-api", "zone-fclty", "files"])
+    ap.add_argument("cmd", choices=["std", "bumps", "std-api", "zone-fclty", "zone-list", "files", "rti-crossroads"])
+    ap.add_argument("--region", help="rti-crossroads: 쉼표로 나눈 지자체코드(stdgCd)마다 건수만 본다(코드마다 1회)")
     ap.add_argument("--only", help="쉼표로 나눈 slug")
     ap.add_argument("--max-calls", type=int, default=250, help="서비스키 API 호출 상한(이 실행, 데이터셋마다)")
     ap.add_argument("--start-page", type=int, default=1, help="bumps: 이 페이지부터")
     ap.add_argument("--zones", type=Path, help="zone-fclty: 보호구역관리번호 목록 파일")
+    ap.add_argument("--sgg", type=Path, default=SGG_CODES, help="zone-list: 시군구코드 목록 파일")
     args = ap.parse_args()
     today = date.today().strftime("%Y%m%d")
     only = set(args.only.split(",")) if args.only else None
@@ -289,6 +463,10 @@ def main() -> None:
         for slug, f in PORTAL_FILES.items():
             if not only or slug in only:
                 portal_file(slug, f["pk"], f["detail"], f["name"], today)
+    elif args.cmd == "rti-crossroads":
+        rti_crossroads(today, args.max_calls, args.region)
+    elif args.cmd == "zone-list":
+        zone_list(today, args.sgg, args.max_calls)
     else:
         if not args.zones:
             raise SystemExit("--zones 파일이 필요하다")

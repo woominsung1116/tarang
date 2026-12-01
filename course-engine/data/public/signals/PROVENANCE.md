@@ -81,3 +81,16 @@ CSV는 모두 CP949 인코딩이다.
 - 공공: 부산 공공 차량 신호제어기를 교차점에 붙인 1,454점을 `signals_busan_merged.json`에서 그대로 가져온다(위 부산 절의 방법). 부산 밖 공공 신호 데이터는 넣지 않았다. 전국신호등표준데이터(data.go.kr 15028198)는 이번에 붙이지 않았다. 사전 조사에서 형식이 이 파서와 다르고 부산이 빠져 있으며 내려받기 5만 행 제한이 있다고 보고됐다(이 저장소에서 다시 확인하지 않음). 붙이려면 새 파서와 교차점 붙이기 검증이 필요하다.
 - 출처 표기: 부산 공공 신호 표기는 출발지가 부산 범위(`regions.BUSAN_BBOX`)일 때만 붙는다(`attributionAreas`, `SignalIndex.attribution_at`).
 - 한계: 보행 신호 제외는 태그 기준이라 `crossing` 태그 없이 단일로 횡단보도에 찍힌 신호 노드는 남는다. 회전 지점 30m 조회라 교차로에서 30m 넘게 떨어진 단일로 신호는 판정에 거의 걸리지 않는다.
+
+
+## 신호 교차로 레이어 `data/signals_crossroads.json` (2026-11-27)
+
+- 데이터셋: 행정안전부 한국지역정보개발원_(전국 통합데이터) 교통안전 신호등 실시간 정보 [15157604](https://www.data.go.kr/data/15157604/openapi.do)의 교차로 맵 정보 `GET https://apis.data.go.kr/B551982/rti/crsrd_map_info`(서비스키 필요, 개발계정 5,000건/일, 포털 표기 "이용허락범위 제한 없음, 무료", 등록 2026-03-12 / 수정 2026-04-06). 출처 표시는 "행정안전부 한국지역정보개발원, 공공데이터포털(data.go.kr)".
+- 수집: 2026-11-27, `uv run --env-file .env python scripts/collect_facilities.py rti-crossroads`. 한 페이지 1,000행 × 5회, 호출 사이 3초, 한 프로세스. 원문은 `rti/crsrd_map_info/20261127/page_000N.json.gz`(받은 그대로 gzip), 행 수·sha256은 같은 폴더 `manifest.json`. 응답에 서비스키가 없음을 저장 전에 검사한다.
+- 건수: 4,239행, 지자체 3곳뿐이다. 서울특별시 2,779(갱신 시각 `totDt` 2026-09-08), 제주특별자치도 1,058(2026-04-12·13), 울산광역시 402(2026-04-02). `stdgCd`로 부산·대구·인천·세종·충북·경기를 물으면 모두 `K3 NODATA_ERROR`(행 없음)다.
+- 필드: `stdgCd`(지자체 코드), `lclgvNm`, `crsrdId`(지자체 안 번호, 지자체+번호 중복 없음), `crsrdNm`, `mapCtptIntLat/Lot`(교차로 맵 중심점), `laneWdth`, `lmtSpdTypeNm`, `lmtSpd`(3,505행 빈 값, 채워진 값도 `833`·`416, 833` 같은 코드라 쓰지 않음), `regId`, `regDt`, `totDt`.
+- 만들기: `uv run --with osmium python scripts/build_signal_layer.py --region crossroads`. 교차로명에 `(상시점멸)`이 붙은 4행(모두 제주)은 뺀다(점멸 신호는 신호 좌회전 연습 대상이 아니다). 나머지 4,235점을 60m 안 가장 가까운 자동차 도로 교차점(선분 3개 이상 OSM 노드)으로 옮긴다: 3,860행 옮김(이동 거리 중앙값 6.5m: 제어기함이 아니라 교차로 중심이라 부산 제어기 28–43m보다 가깝다), 375행은 60m 안에 교차점이 없어 버림(서울 259·울산 34·제주 82). 같은 교차점에 옮겨진 행은 한 점 → 3,774점(서울 2,435·울산 368·제주 971).
+- 기존 점과 겹침(30m, 집계만): 기본 신호 레이어(`signals_korea.json`)와 598점, 공공 신호등 레이어(`facilities_korea/public_signals.json`의 차량 신호등)와 2,282점이 겹친다. 둘 다와 겹치지 않는 새 점은 1,330(서울 144·울산 244·제주 942). 파일에는 겹치는 점도 모두 담는다: 이 레이어만 따로 켜고 끌 수 있게(같은 자리 점이 둘이어도 30m 조회 결과는 같다).
+- 점 필드: `lat, lon, sources(["rti_crossroads"]), ids("rti:<stdgCd>:<crsrdId>"), snapDistanceM`. 출처 표기는 `attributionAreas`(지자체별 점 범위)로 그 범위 안 출발지에만 붙는다.
+- 서버: 설정 `TARAANG_CROSSROAD_SIGNALS_FILE=data/signals_crossroads.json`(기본 끔). 효과 실측은 엔진 README 3장.
+- 한계: 신호 운영 여부를 행마다 확인하지 않았다(이 API의 신호 현시·잔여시간 정보 `tl_drct_info`로 확인할 수 있으나 받지 않았다). `(상시점멸)` 표기가 없는 점멸 운영 교차로는 남는다. 가장 가까운 교차점에 붙이므로 교차점이 촘촘한 곳에서는 이웃 교차점에 붙을 수 있다.

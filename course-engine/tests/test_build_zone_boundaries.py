@@ -1,0 +1,127 @@
+"""경찰청 보호구역 현황 원문 → 실제 경계 레이어 변환(scripts/build_zone_boundaries.py). 좌표 변환기는 가짜를 쓴다."""
+
+import gzip
+import importlib.util
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "build_zone_boundaries.py"
+SQUARE = "POLYGON((0 0,100 0,100 100,0 100,0 0))"
+
+
+@pytest.fixture(scope="module")
+def bz():
+    spec = importlib.util.spec_from_file_location("build_zone_boundaries", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def to_wgs84(xy):
+    """원문 1m = 0.00001도, 원점 (129, 35)."""
+    return np.column_stack([129 + xy[:, 0] * 1e-5, 35 + xy[:, 1] * 1e-5])
+
+
+def row(**over):
+    base = {"ptznMngNo": 264101008795, "trgtFcltNm": " 구서초등학교 ", "fcltTypeCd": "1", "useYn": "Y", "sggCd": "26410",
+            "roadNmAddr": "부산광역시 금정구 구서중앙로 35", "fturGeomVl": f"GEOMETRYCOLLECTION(POINT(50 50),{SQUARE})"}
+    return {**base, **over}
+
+
+def test_zone_polygon_becomes_a_lon_lat_feature(bz):
+    feature, why = bz.to_feature(row(), to_wgs84)
+    assert why == ""
+    assert feature["properties"] == {"zoneKind": "child", "speedLimitKmh": None, "zoneId": "264101008795", "source": bz.SOURCE,
+                                     "name": "구서초등학교", "sggCd": "26410",
+                                     "facilityLat": pytest.approx(35.0005), "facilityLon": pytest.approx(129.0005)}
+    assert feature["geometry"]["type"] == "Polygon"
+    lons, lats = zip(*feature["geometry"]["coordinates"][0])
+    assert (min(lons), max(lons), min(lats), max(lats)) == pytest.approx((129, 129.001, 35, 35.001))
+
+
+@pytest.mark.parametrize("code, kind", [("1", "child"), ("2", "elderly"), ("3", "disabled")])
+def test_facility_type_code_maps_to_zone_kind(bz, code, kind):
+    assert bz.to_feature(row(fcltTypeCd=code), to_wgs84)[0]["properties"]["zoneKind"] == kind
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"fturGeomVl": "MULTIPOINT((50 50))"}, "noPolygon"),  # 시설 점만 입력한 구역
+    ({"fturGeomVl": None}, "noPolygon"),
+    ({"fturGeomVl": "POLYGON((0 0,"}, "noPolygon"),  # 깨진 WKT
+    ({"fturGeomVl": "POLYGON((0 0,0.1 0,0.1 0.1,0 0))"}, "noPolygon"),  # 그리다 만 조각
+    ({"useYn": "N"}, "notInUse"),
+    ({"fcltTypeCd": "9"}, "unknownKind"),
+    ({"fturGeomVl": "POLYGON((900000 0,900100 0,900100 100,900000 0))"}, "outsideKorea"),
+])
+def test_rows_without_a_usable_boundary_are_dropped_with_a_reason(bz, over, why):
+    assert bz.to_feature(row(**over), to_wgs84) == (None, why)
+
+
+def test_several_polygons_of_one_zone_are_one_geometry(bz):
+    wkt = f"GEOMETRYCOLLECTION(POINT(50 50),{SQUARE},POLYGON((50 50,150 50,150 150,50 150,50 50)),POLYGON((500 500,600 500,600 600,500 500)))"
+    geometry = bz.to_feature(row(fturGeomVl=wkt), to_wgs84)[0]["geometry"]
+    assert geometry["type"] == "MultiPolygon" and len(geometry["coordinates"]) == 2  # 겹친 둘은 하나로
+
+
+def test_self_crossing_polygon_is_repaired_not_dropped(bz):
+    bowtie = "POLYGON((0 0,100 100,100 0,0 100,0 0))"
+    feature, why = bz.to_feature(row(fturGeomVl=bowtie), to_wgs84)
+    assert why == "" and feature["geometry"]["type"] == "MultiPolygon"
+
+
+def test_read_rows_takes_every_page_and_skips_empty_responses(bz, tmp_path):
+    def page(name, body):
+        (tmp_path / name).write_bytes(gzip.compress(json.dumps({"response": body}).encode()))
+
+    page("26410_p001.json.gz", {"header": {"resultCode": "00"}, "body": {"items": {"item": [row(), row(ptznMngNo=2)]}, "totalCount": 3}})
+    page("26410_p002.json.gz", {"header": {"resultCode": "00"}, "body": {"items": {"item": row(ptznMngNo=3)}, "totalCount": 3}})
+    page("11110_p001.json.gz", {"header": {"resultCode": "03", "resultMsg": "조회된 데이터가 없습니다. : 0건"}})
+    assert sorted(r["ptznMngNo"] for r in bz.read_rows(tmp_path)) == [2, 3, 264101008795]
+
+
+def standard(tmp_path, entries):
+    features = [{"properties": {"name": n, "address": a, "lat": lat, "lon": lon}} for n, a, lat, lon in entries]
+    path = tmp_path / "standard.geojson"
+    path.write_text(json.dumps({"features": features}))
+    return path
+
+
+def test_crs_check_measures_distance_to_the_same_named_facility(bz, tmp_path):
+    # 시설 점 (50, 50) → (129.0005, 35.0005). 표준데이터는 북쪽으로 0.0001도(약 11m)
+    path = standard(tmp_path, [("구서초등학교", "부산광역시 금정구 구서중앙로 35", 35.0006, 129.0005)])
+    check = bz.crs_check([row()], to_wgs84, path)
+    assert check["pairs"] == 1 and check["medianM"] == pytest.approx(11.1, abs=0.2) and check["within100mShare"] == 1.0
+
+
+def test_crs_check_ignores_ambiguous_names_and_other_provinces(bz, tmp_path):
+    path = standard(tmp_path, [("구서초등학교", "서울특별시 종로구 1", 37.5, 127.0),  # 다른 시도의 같은 이름
+                               ("중앙초등학교", "부산광역시 a", 35.1, 129.0), ("중앙초등학교", "부산광역시 b", 35.2, 129.1)])
+    rows = [row(), row(ptznMngNo=2, trgtFcltNm="중앙초등학교")]
+    assert bz.crs_check(rows, to_wgs84, path)["pairs"] == 0
+
+
+def test_crs_check_without_standard_data_says_so(bz, tmp_path):
+    assert bz.crs_check([row()], to_wgs84, tmp_path / "missing.geojson")["pairs"] == 0
+
+
+def test_polygon_that_make_valid_turns_into_a_multipolygon_inside_a_collection_is_kept(bz):
+    # 꼬인 고리 + 되돌아오는 꼬리: make_valid가 GeometryCollection(MultiPolygon, LineString)을 준다(실제 원문 111401011499 같은 모양)
+    bowtie_with_spike = "POLYGON((0 0,100 100,100 0,150 0,100 0,0 100,0 0))"
+    _, area = bz.split_geometry(f"GEOMETRYCOLLECTION(POINT(50 50),{bowtie_with_spike})")
+    assert area is not None and area.area == pytest.approx(5000)
+
+
+def test_flatten_reaches_polygons_nested_in_collections(bz):
+    import shapely
+
+    nested = shapely.from_wkt("GEOMETRYCOLLECTION(MULTIPOLYGON(((0 0,10 0,10 10,0 0)),((20 0,30 0,30 10,20 0))),LINESTRING(0 0,1 1))")
+    assert [p.geom_type for p in bz.polygons_in(nested)] == ["Polygon", "Polygon"]
+
+
+def test_a_zone_without_a_facility_point_has_null_facility_coordinates(bz):
+    """원문 시설 점은 표준데이터 시설과 경계를 짝짓는 데 쓴다(tarang_course.zone_boundaries.covered_facilities). 없으면 null."""
+    feature, _ = bz.to_feature(row(fturGeomVl=SQUARE), to_wgs84)
+    assert feature["properties"]["facilityLat"] is None and feature["properties"]["facilityLon"] is None

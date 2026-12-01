@@ -66,8 +66,10 @@ services:
       TARAANG_TURNS_FILE: ${TARANG_TURNS_FILE:-}
       # 빈 값이면 끔
       TARAANG_WARMUP: ${TARANG_WARMUP:-}
-      # 아래 셋도 위 선택 레이어와 같다: 빈 값이면 끔, 지정했는데 없으면 기동 실패
+      # 아래 다섯도 위 선택 레이어와 같다: 빈 값이면 끔, 지정했는데 없으면 기동 실패
       TARAANG_EXTRA_SIGNALS_FILE: ${TARANG_EXTRA_SIGNALS_FILE:-}
+      TARAANG_CROSSROAD_SIGNALS_FILE: ${TARANG_CROSSROAD_SIGNALS_FILE:-}
+      TARAANG_ZONE_BOUNDARIES_FILE: ${TARANG_ZONE_BOUNDARIES_FILE:-}
       TARAANG_FACILITIES_DIR: ${TARANG_FACILITIES_DIR:-}
       TARAANG_SPEED_ROADS_FILE: ${TARANG_SPEED_ROADS_FILE:-}
     volumes:

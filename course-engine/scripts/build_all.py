@@ -64,6 +64,7 @@ DERIVED = [
     "data/roads_korea_v2/index.json",
     "data/roads_korea_v3/index.json",
     "data/turn_restrictions_korea.json",
+    "data/signals_crossroads.json",  # git에 있다. 원문 수집에 서비스키가 필요해 BUILD에 넣지 않는다(README 6장)
     *(f"data/facilities_korea/{name}.json" for name in (
         "speed_bumps", "crossings", "cameras", "parking", "signs", "public_signals", "oneway_roads",
         "stop_give_way", "roundabouts", "schools", "barriers",

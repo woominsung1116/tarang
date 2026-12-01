@@ -42,7 +42,8 @@ from .levels import LEVELS, QUIET_LEFT, LevelSpec, Violation, user_message, viol
 from .navnet import NavNet
 from .practice_graph import SEARCH_RADIUS_M, build_chains, ways_near
 from .roads import FAST_ROAD, MAJOR_ROAD, WIDE_ROAD, RoadLayer
-from .zones import SCHOOL_ZONES, ZoneLayer
+from .zone_boundaries import BOUNDARY_ATTRIBUTION
+from .zones import ESTIMATED, SCHOOL_ZONES, VERIFIED, ZoneLayer
 
 log = logging.getLogger(__name__)
 
@@ -363,7 +364,11 @@ SPEED_LIMITS_MAX = 60  # 코스 speedLimits 구간 수 상한. 넘으면 짧은 
 SPEED_PIECE_MIN_M = 30  # 이보다 짧은 조각은 이웃 구간에 붙인다(교차로 안에서 잠깐 다른 way에 붙는 표본 등)
 SPEED_SOURCES = {2: "observed", 1: "estimated"}  # roads.SPEED_OBSERVED·SPEED_ESTIMATED → 계약 값
 SPEED_MIN_PLAUSIBLE_KMH = 20  # 이보다 낮은 값(표준노드링크에 10km/h인 이면도로가 섞여 있다)은 믿지 않고 모름으로 둔다
-SPEED_ZONE = "zone_estimated"  # 어린이보호구역(시설 중심 원으로 어림한 범위). 실제 구역 경계 자료가 생기면 "zone"
+# 어린이보호구역 구간. 시설 중심 원 어림이고, 보호구역 경계 레이어(TARAANG_ZONE_BOUNDARIES_FILE)를 켜면 실제 경계 안 구간도 이 값이다:
+# 앱(CourseJson.speedLimitSpans)은 모르는 source를 estimated로 읽어 보호구역 속도 안내(ZONE_ESTIMATED만 본다)를 잃는다.
+# 계약(ARCHITECTURE.md 4.1)에 "zone"이 추가되면 실제 경계 구간(BoundaryLayer.school_limits)을 "zone"으로 바꾼다
+SPEED_ZONE = "zone_estimated"
+REAL_ZONE = "real_zone"  # speed_limits 안에서만 쓰는 표시(실제 경계 안 구역 표본). 응답에는 나가지 않는다
 
 
 def speed_limits(path: list[list[float]], roads, zones: ZoneLayer | None) -> list[dict[str, Any]] | None:
@@ -371,7 +376,8 @@ def speed_limits(path: list[list[float]], roads, zones: ZoneLayer | None) -> lis
     모르는 구간은 뺀다(코스 전체를 덮지 않는다). 하나도 모르면 None(필드를 싣지 않는다).
 
     source: observed(도로 타일의 관측값: OSM maxspeed·표준노드링크), estimated(5030 어림값: 이면도로 30·간선 50 등),
-    zone_estimated(어린이보호구역 원 안: 관측값이 더 낮지 않으면 구역 제한속도). 경로는 roads.SAMPLE_M(10m) 간격 표본으로 way에
+    zone_estimated(어린이보호구역 안: 관측값이 더 낮지 않으면 구역 제한속도. 구역 범위는 zones.school_limits가 답한다: 원 어림,
+    경계 레이어를 켜면 SCHOOL_ZONE 진입과 같은 규칙). 경로는 roads.SAMPLE_M(10m) 간격 표본으로 way에
     붙인다(분석의 큰길·빠른 길 판정과 같은 매칭). 같은 값이 이어지면 합치고 SPEED_PIECE_MIN_M보다 짧은 조각은 이웃에 붙인다."""
     from .roads import SAMPLE_M
 
@@ -380,7 +386,7 @@ def speed_limits(path: list[list[float]], roads, zones: ZoneLayer | None) -> lis
         return None
     # 레이어가 이 조회를 모르면(도로 속성만 주는 다른 구현 등) 그 근거 없이 만든다
     road_samples = getattr(roads, "speed_samples", None)
-    zone_limits = getattr(zones, "school_limits", None)
+    zone_limits = getattr(zones, "zone_limits", None)
     if road_samples is not None:
         kmh, source = road_samples(path)
         kmh, source, n = [int(v) for v in kmh], [SPEED_SOURCES.get(int(v)) for v in source], len(kmh)
@@ -392,32 +398,48 @@ def speed_limits(path: list[list[float]], roads, zones: ZoneLayer | None) -> lis
         return None
     if zone_limits is not None:
         mids = [SAMPLE_M / 2 + SAMPLE_M * i for i in range(n)]
-        for i, zone_kmh in enumerate(zone_limits(path, mids)):
+        zone_kmh_at, real_at = zone_limits(path, mids)
+        real = [False] * n
+        for i, zone_kmh in enumerate(zone_kmh_at):
             zone_kmh = int(zone_kmh)
             # 관측값이 구역 값 이하면 관측값을 둔다(더 확실한 근거)
             if zone_kmh and not (source[i] == "observed" and kmh[i] <= zone_kmh):
-                kmh[i], source[i] = zone_kmh, SPEED_ZONE
-    values = [(k, s) if s is not None and k > 0 else None for k, s in zip(kmh, source)]
+                kmh[i], source[i], real[i] = zone_kmh, SPEED_ZONE, bool(real_at[i])
+    else:
+        real = [False] * n
+    # 실제 경계 안 구역 표본은 (kmh, source, REAL_ZONE): 짧아도 이웃에 붙이지 않고(SCHOOL_ZONE 진입이 가리키는 곳과 같게), 이웃을
+    # 메우는 값으로도 쓰지 않는다(구역이 경계 밖으로 번지지 않게). 원 어림만 있으면(경계 레이어 꺼짐) 이 표시가 없어 예전과 같다
+    values = [((k, s, REAL_ZONE) if r else (k, s)) if s is not None and k > 0 else None for k, s, r in zip(kmh, source, real)]
     minimum = SPEED_PIECE_MIN_M
     runs = _merge_runs(values, minimum // SAMPLE_M)
     # 조각 길이 기준이 표본 수를 넘으면 더 키워도 결과가 같다(모든 조각이 이미 짧다). 그래도 넘치면(값 구간이 모름 틈으로
-    # 갈려 서로 붙지 못할 때) 모름을 값으로 메우지 않고 가장 짧은 값 구간부터 모름으로 돌려 상한을 지킨다
+    # 갈려 서로 붙지 못할 때) 모름을 값으로 메우지 않고 가장 짧은 값 구간부터 모름으로 돌려 상한을 지킨다. 상한을 맞출 때는 짧은 실제
+    # 경계 조각도 지키지 않는다(이웃 값으로 바뀐다. 경계 값이 이웃으로 번지지는 않는다)
     while _known_runs(runs) > SPEED_LIMITS_MAX and minimum // SAMPLE_M <= n:
         minimum *= 2
-        runs = _merge_runs(values, minimum // SAMPLE_M)
+        runs = _merge_runs(values, minimum // SAMPLE_M, keep_real_zone=False)
     if _known_runs(runs) > SPEED_LIMITS_MAX:
         runs = _drop_shortest_runs(runs, SPEED_LIMITS_MAX)
-    out = [
-        {"fromM": a * SAMPLE_M, "toM": min(b * SAMPLE_M, round(total)) if b < n else round(total), "kmh": v[0], "source": v[1]}
-        for a, b, v in runs
-        if v is not None
-    ]
+    out: list[dict[str, Any]] = []
+    for a, b, v in runs:
+        if v is None:
+            continue
+        to_m = min(b * SAMPLE_M, round(total)) if b < n else round(total)
+        last = out[-1] if out else None
+        if last is not None and last["toM"] == a * SAMPLE_M and (last["kmh"], last["source"]) == v[:2]:
+            last["toM"] = to_m  # 실제 경계 구간과 같은 값의 원 어림 구간(경계가 없는 이웃 시설)이 맞닿으면 한 구간
+        else:
+            out.append({"fromM": a * SAMPLE_M, "toM": to_m, "kmh": v[0], "source": v[1]})
     return out or None
 
 
-def _merge_runs(values: list, min_len: int) -> list[tuple[int, int, Any]]:
+def _merge_runs(values: list, min_len: int, keep_real_zone: bool = True) -> list[tuple[int, int, Any]]:
     """같은 값이 이어진 구간 [시작, 끝) 목록. min_len 표본보다 짧은 구간은 이웃(앞 구간, 없으면 뒤 구간)의 값으로 바꿔 붙인다.
-    모름(None)인 짧은 틈도 양옆 값이 같으면 메운다. 긴 모름 구간은 그대로 둔다."""
+    모름(None)인 짧은 틈도 양옆 값이 같으면 메운다. 긴 모름 구간은 그대로 둔다.
+
+    실제 경계 안 구역 값(REAL_ZONE 표시)은 메우는 값으로 쓰지 않는다(앞이 그 값이면 뒤 값). 단 keep_real_zone이면 양옆이 같은 그
+    값인 짧은 틈은 그 값으로 잇고(한 구역 안이 쪼개지면 앱 보호구역 속도 안내가 구역을 나간 것으로 보고 다시 나간다), 그 값의 짧은
+    구간도 그대로 둔다. 상한을 맞출 때(keep_real_zone=False)는 잇지 않는다(긴 틈을 이어 구역이 도로로 번지지 않게)."""
     runs: list[list] = []
     for i, v in enumerate(values):
         if runs and runs[-1][2] == v:
@@ -428,13 +450,16 @@ def _merge_runs(values: list, min_len: int) -> list[tuple[int, int, Any]]:
     while changed and len(runs) > 1:
         changed = False
         for k, (a, b, v) in enumerate(runs):
-            if b - a >= min_len:
+            if b - a >= min_len or (keep_real_zone and _real_zone(v)):
                 continue
             prev_v = runs[k - 1][2] if k > 0 else None
             next_v = runs[k + 1][2] if k + 1 < len(runs) else None
             if v is None and prev_v != next_v:
                 continue  # 서로 다른 값 사이의 모름 틈은 그대로 둔다
-            fill = prev_v if prev_v is not None else next_v
+            if keep_real_zone and prev_v == next_v and _real_zone(prev_v):
+                fill = prev_v  # 같은 구역 값 사이의 짧은 틈: 잇는다
+            else:
+                fill = next((x for x in (prev_v, next_v) if x is not None and not _real_zone(x)), None)
             if fill is None or fill == v:
                 continue
             runs[k][2] = fill
@@ -448,6 +473,10 @@ def _merge_runs(values: list, min_len: int) -> list[tuple[int, int, Any]]:
             changed = True
             break
     return [(a, b, v) for a, b, v in runs]
+
+
+def _real_zone(v) -> bool:
+    return v is not None and REAL_ZONE in v
 
 
 def _known_runs(runs: list[tuple[int, int, Any]]) -> int:
@@ -506,8 +535,8 @@ def fallback_note(levels: str, strict: int) -> str:
 
 
 def school_note(courses: list[dict[str, Any]], zones: ZoneLayer | None) -> list[str]:
-    """보호구역을 지나는 코스가 있으면 범위가 어림이라는 한 줄."""
-    if zones is None or not any(c["skillCounts"].get(SCHOOL_ZONE) for c in courses):
+    """보호구역을 원 어림(ESTIMATED)으로 지나는 코스가 있으면 범위가 어림이라는 한 줄. 실제 경계(VERIFIED) 진입만 있으면 붙이지 않는다."""
+    if zones is None or not any(m["skill"] == SCHOOL_ZONE and m["confidence"] == ESTIMATED for c in courses for m in c["maneuvers"]):
         return []
     return [NOTE_SCHOOL_ESTIMATE.format(m=round(zones.buffer_m))]
 
@@ -520,6 +549,14 @@ def data_notes(spec: LevelSpec, chosen: list[Candidate], extra: list[str] = ()) 
         notes.append(fallback_note(str(spec.level), strict))
     notes += extra
     return notes
+
+
+def zone_attribution(zones: ZoneLayer | None, analyses: list[Analysis]) -> list[str]:
+    """구역 레이어 출처. 실제 경계로 잡은 보호구역 진입(VERIFIED)이 있으면 경계 출처(경찰청 전국 보호구역 현황)를 더한다."""
+    if zones is None:
+        return []
+    verified = any(m.skill == SCHOOL_ZONE and m.confidence == VERIFIED for a in analyses for m in a.maneuvers)
+    return zones.attribution + ([BOUNDARY_ATTRIBUTION] if verified else [])
 
 
 def attributions(attribution: list[str]) -> list[str]:
@@ -1242,7 +1279,7 @@ def _finish_plan(
     )
     if not chosen:
         raise NoCourse("no usable candidate")
-    attribution = signals.attribution_at(lat, lon) + (zones.attribution if zones is not None else [])
+    attribution = signals.attribution_at(lat, lon) + zone_attribution(zones, [c.analysis for c in chosen])
     if roads is not None and any(c.analysis.road and c.analysis.road.matched_share for c in chosen):
         attribution += roads.attribution_at(lat, lon)
     notes = region_notes(signals, roads, lat, lon, [c.analysis for c in chosen])
@@ -1362,10 +1399,10 @@ async def _route_analysis(
 def route_notes(
     a: Analysis, signals: SignalIndex, zones: ZoneLayer | None, roads: RoadLayer | None, first: str | None = NOTE_UNKNOWN_LEFT
 ) -> list[str]:
-    """목표 경로 응답의 dataNotes(사용자 안내만): first(route-skills는 비보호 간주 안내), 보호구역 어림, 지역 자료 부족."""
+    """목표 경로 응답의 dataNotes(사용자 안내만): first(route-skills는 비보호 간주 안내), 보호구역 어림(원 어림 진입이 있을 때), 지역 자료 부족."""
     lat, lon = a.path[0]
     notes = [first] if first else []
-    if zones is not None and a.skill_counts.get(SCHOOL_ZONE):
+    if zones is not None and any(m.skill == SCHOOL_ZONE and m.confidence == ESTIMATED for m in a.maneuvers):
         notes.append(NOTE_SCHOOL_ESTIMATE.format(m=round(zones.buffer_m)))
     notes += region_notes(signals, roads, lat, lon, [a])
     return notes
@@ -1374,7 +1411,7 @@ def route_notes(
 def route_attribution(a: Analysis, signals: SignalIndex, zones: ZoneLayer | None, roads: RoadLayer | None) -> list[str]:
     """목표 경로의 레이어 출처(출발지 지역 기준). 도로 출처는 경로가 도로 레이어에 붙었을 때만."""
     lat, lon = a.path[0]
-    attribution = signals.attribution_at(lat, lon) + (zones.attribution if zones is not None else [])
+    attribution = signals.attribution_at(lat, lon) + zone_attribution(zones, [a])
     if roads is not None and a.road is not None and a.road.matched_share:
         attribution += roads.attribution_at(lat, lon)
     return attribution

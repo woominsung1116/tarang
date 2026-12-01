@@ -43,6 +43,9 @@ ORIGIN_CLEAR_M = 100
 SAMPLE_M = 5  # 경로를 이 간격으로 짚어 보호구역 진입을 찾는다
 REENTRY_GAP_M = 50  # 구역을 나와 이보다 짧게 달리고 다시 들어가면 같은 구역으로 본다
 
+VERIFIED = "VERIFIED"  # 실제 구역 경계로 잡은 진입(zone_boundaries.BoundedZoneLayer)
+ESTIMATED = "ESTIMATED"  # 시설 중심 원으로 어림한 진입
+
 ATTRIBUTION = "보호구역·사고다발지역: 공공데이터포털(data.go.kr) 전국어린이보호구역·노인장애인보호구역·교통사고다발지역 표준데이터"
 
 M_PER_DEG_LAT = 111_320.0
@@ -64,6 +67,14 @@ class SchoolEntry:
     lat: float
     lon: float
     speed_limit_kmh: int
+
+
+@dataclass(frozen=True)
+class ZoneEntry:
+    """진입 지점과 그 근거(VERIFIED 실제 경계 | ESTIMATED 원 어림)."""
+
+    entry: SchoolEntry
+    confidence: str
 
 
 class LocalFrame:
@@ -196,6 +207,16 @@ class ZoneLayer:
         inside = (x[:, None] - cx) ** 2 + (y[:, None] - cy) ** 2 <= self.buffer_m**2
         limits = np.where(inside, kmh[None, :], 10_000).min(axis=1)
         return np.where(limits < 10_000, limits, 0).astype(int)
+
+    def zone_entries(self, path: list[list[float]]) -> list[ZoneEntry]:
+        """이 경로의 어린이보호구역 진입 지점과 근거. 분석(SCHOOL_ZONE maneuver)은 이것만 묻는다. 이 레이어는 원 어림뿐이라 전부
+        ESTIMATED이고, 실제 경계를 함께 쓰는 레이어(zone_boundaries.BoundedZoneLayer)가 이 답을 바꾼다."""
+        return [ZoneEntry(e, ESTIMATED) for e in self.school_entries(path)]
+
+    def zone_limits(self, path: list[list[float]], along_m) -> tuple[np.ndarray, np.ndarray]:
+        """(구역 제한속도, 실제 경계 안인지) — 진행 거리 along_m 지점마다. 이 레이어는 원 어림뿐이라 실제 경계 안은 늘 False.
+        제한속도 구간(engine.speed_limits)은 이것만 묻는다."""
+        return self.school_limits(path, along_m), np.zeros(len(along_m), dtype=bool)
 
     def school_entries(self, path: list[list[float]]) -> list[SchoolEntry]:
         """경로가 어린이보호구역(시설 중심 buffer_m 원)에 들어가는 지점. 출발지가 구역 안이면 0m 지점.

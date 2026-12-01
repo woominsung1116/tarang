@@ -14,6 +14,7 @@ uv run python scripts/collect_facilities.py std                        # 포털 
 uv run python scripts/collect_facilities.py files                      # 서울 신호등 CSV(키 없음)
 uv run python scripts/collect_facilities.py bumps --max-calls 1500     # 과속방지턱 OpenAPI(서비스키, 약 1,420회)
 uv run python scripts/collect_facilities.py std-api                    # 표준데이터 OpenAPI 전체 행(서비스키, 2026-11-26에는 403)
+uv run python scripts/collect_facilities.py zone-fclty --zones <관리번호 파일> --max-calls 160  # 보호구역 시설물(서비스키, 금정구 157회)
 uv run --with pyproj python scripts/build_facility_layers.py           # → data/facilities_korea/*.json
 uv run python scripts/measure_layer_samples.py                         # 표본 7곳 반경 1km 개수
 ```
@@ -73,7 +74,7 @@ uv run python scripts/measure_layer_samples.py                         # 표본 
 | --- | --- | --- |
 | 행정안전부_과속방지턱정보 조회서비스 | [15155087](https://www.data.go.kr/data/15155087/openapi.do), `apis.data.go.kr/1741000/speed_bump_info/info` | **받음.** 아래 |
 | 표준데이터 OpenAPI: 안전표지 15028194 · 신호등 15028198 · 횡단보도 15028201 | `api.data.go.kr/openapi/tn_pubr_public_{road_safety_mark,traffic_light,crosswalk}_api` | 403 `SERVICE_KEY_IS_NOT_REGISTERED_ERROR`("등록되지 않은 서비스키"). 5만 행에서 잘린 포털 내려받기분만 썼다 |
-| 경찰청_전국 보호구역 시설물 현황 | [15142023](https://www.data.go.kr/data/15142023/openapi.do) | 403 같은 오류. 형식·한도는 `data/public/zones/PROVENANCE.md` "실제 경계" |
+| 경찰청_전국 보호구역 시설물 현황 | [15142023](https://www.data.go.kr/data/15142023/openapi.do), `apis.data.go.kr/1320000/safetyzonefcltyinfo/{polygonlist,linelist,pointlist}` | **받음(2026-12-01, 부산 금정구 49곳만).** 아래 |
 | 경찰청_전국 보호구역정보 | [15118616](https://www.data.go.kr/data/15118616/openapi.do) | LINK형이라 호출 주소를 모른다 |
 
 403은 활용신청 승인이 게이트웨이에 아직 반영되지 않았거나, 신청 때 고른 인증키가 `.env`의 키와 다를 때 난다. 키가 듣게 되면 `collect_facilities.py std-api`를 다시 돌리고 `build_facility_layers.py`를 다시 돌리면 된다(OpenAPI 전체 행을 끝까지 받은 데이터셋은 그쪽을 쓴다. 단 OpenAPI 응답의 필드 이름은 받아 보지 못했다: camelCase로 가정하고 대문자 코드로 바꾸게 해 두었으니 처음 받을 때 확인할 것).
@@ -82,6 +83,18 @@ uv run python scripts/measure_layer_samples.py                         # 표본 
 
 - **2026-11-26에는 다 받지 못했다**: 전체 141,883행(1,419쪽) 중 1,043쪽 104,300행. 13:04부터 API 응답이 쪽당 30초 이상으로 느려지고 타임아웃이 났다(일 한도 10,000건 중 약 1,100건 사용). 빠진 쪽은 594–799, 1,249–1,419이고 어느 지역인지는 모른다(받은 분은 경기 33,523 · 서울 15,422 · 충남 11,441 · 경남 9,581 · 강원 6,189 · 인천 5,884 · 부산 3,100 …, 울산 258). 같은 날짜에 `collect_facilities.py bumps --max-calls 500`을 다시 돌리면 빠진 쪽만 이어받고, 다 받으면 `manifest.json`이 생긴다. 레이어의 `stats.moisPartial`에 받은 쪽 수가 남는다.
 - **좌표가 턱 위치가 아니라 주소(필지) 대표점인 행이 많다.** 받은 104,300행 가운데 49,300행이 다른 행과 좌표가 완전히 같다(수원시 수일로 한 필지에 28행, 한 좌표에 최대 1,903행). 레이어에서는 같은 좌표의 행을 한 점으로 묶어 `count`(행 수)와 `approx: true`를 붙이고, 10행 이상 몰린 좌표(8,906행)는 위치를 모르는 것으로 보고 버린다. 좌표가 혼자인 행도 주소 지오코딩일 수 있다(가릴 방법이 없다). OSM 과속방지턱 6,997개 중 15m 안에 공공 점이 있는 것은 834개뿐이다: 두 출처가 서로 다른 턱을 담고 있거나 공공 좌표가 15m 넘게 어긋나 있다는 뜻이다.
+
+**보호구역 시설물 현황(경찰청)**: 보호구역마다 시설 정비 사업 도면(CAD)의 도형을 한 행씩 준다. 파라미터는 보호구역관리번호 `ptznMngNo`(필수). 개발계정 하루 300회.
+
+- **받은 범위**: 부산 금정구 보호구역 49곳(관리번호는 `data/public/zones/raw/police_zone_list/20261201/26410_p001.json.gz`의 `ptznMngNo`) × 3종, 호출 157회, 47,855행 → `raw/zone_facilities/20261201/<관리번호>_<종류>_p<쪽>.json.gz`, `manifest.json`. 다른 지역은 받지 않았다.
+- **한 쪽은 `numOfRows` 1,000행까지다.** 3곳이 넘었다: 공덕초 `polygonlist` 8,374행(9쪽), 장전초 `linelist` 1,585행 · `pointlist` 1,322행(2쪽씩). `zone-fclty`는 `totalCount`까지 쪽을 넘긴다.
+- **0건**: body 없이 `resultCode` `ERR_03`, `resultMsg` "조회된 데이터가 없습니다. : 0건"(24회). 3종 모두 0건인 곳이 8곳이다(유치원 4 · 어린이집 1 · 부곡초 · 노인시설 2). 0건 응답도 원문으로 저장한다. 그 밖의 결과 코드는 저장하지 않고 멈춘다.
+- **필드**: `ptznMngNo`, `pjtNo`(관리번호 + 사업연도 4자리 + 일련번호: 2025년 34,236 · 2024년 12,837 · 2026년 782행), `hndleId`(CAD 핸들), `lyrNm`(CAD 계층), `lineKndNm`, `enttyKndNm`(LWPOLYLINE · INSERT · TEXT · HATCH · SOLID · LINE · CIRCLE · POLYLINE · MTEXT), `blckNm`, `colrChcVl`, `tpclrColrVl`, `fturGeomVl`(WKT: `polygonlist` MULTIPOLYGON · LINESTRING, `linelist` LINESTRING, `pointlist` POINT), `ptznFcltySeCd`(계층 번호_세부 코드, 예 `301_224(30)`), `ptznFcltySttsCd`, `aprvDt`, `frstRegDt`, `lastMdfcnDt`(모두 2026). 문자·블록 도형에는 `scrnExpsrCn`(글자), `rttAng`(회전), `wdthSzRt`가 더 붙는다.
+- **좌표계는 EPSG:5186**(중부원점 GRS80, 가산 Y 600,000): 도형 첫 꼭짓점이 금정구 경계(`data/public/zones/boundary_geumjeong.geojson`) 안에 드는 비율이 5186 47,425/47,855, 5181 0, 5187 15. 경계 밖 430행 가운데 414행은 서명초·서명초병설유치원의 같은 도면(경계에서 최대 436m), 나머지 16행은 경계선에 걸친 도형이다. 경계가 있는 44곳에서 각 행을 그 구역의 보호구역 경계(목록 API, EPSG:5181)와 맞춰 보면 65%가 경계 안, 90%가 23m 안이다. 금정구 OSM 횡단보도와 비교하면 평행이동 ±400m 격자 탐색에서 이동 0이 가장 잘 맞는다(체계적 어긋남 없음).
+- **`ptznFcltySttsCd`**: 계층 이름과 맞춰 보면 01 = 현황(43,495), 02 = 제거·철거(1,462), 03 = 개선(2,898)이다. 다만 `0xx_보호구역 영역` 계층 26행도 02다. 코드 정의서와는 대조하지 못했다.
+- **계층(`lyrNm`) 상위 행 수**: 405 노면표시 현황_기타 9,099 · 404 고원식횡단보도 9,071 · 301 안전표지 현황 8,302 · 403 횡단보도 5,925 · 201 신호기 4,824 · 401 주차금지(점선단선복선) 2,750 · 601 기타시설물 1,652 · 415 노면표시 제거_기타 1,087 · 425 노면표시 개선_기타 1,046 · 321 안전표지 개선 603 · 505 도로부속물 기타 451 · 423 횡단보도 개선 400 · 221 신호기 개선 355 · 503 방호울타리 350 · 101 CCTV 280 · 502 미끄럼방지포장 248 · 501 과속방지턱 184 · 504 무단횡단금지시설 82 · 202 경보등 40. 계층 번호의 십의 자리가 0이면 현황, 1이면 제거, 2면 개선이다.
+- **한 행은 시설 하나가 아니라 도형 하나다.** 시설 하나가 여러 행이다(신호기는 LINE·TEXT·CIRCLE·HATCH 기호 묶음, 고원식횡단보도는 빗금 LINE: 공덕초 한 도면에 4,000여 행). 유치원과 이웃 학교가 한 도면을 같이 쓰는 6쌍(구서초·동래초·금사초·서명초·청룡초·금샘초와 각 유치원)은 같은 도형이 두 관리번호로 온다. 같은 계층·같은 도형을 한 번만 세면 40,301행이다. 이 40,301행에서 5m 안 도형을 한 묶음으로 세면 횡단보도 316 · 신호기 252 · CCTV 175 · 과속방지턱 138(묶음당 도형 1개) · 고원식횡단보도 38 묶음이다(시설 수 추정. 붙어 있는 시설은 한 묶음이 된다).
+- 원문은 받기만 했다. 레이어와 서버 연결은 아직 없다.
 
 ## 레이어 `data/facilities_korea/`
 

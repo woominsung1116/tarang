@@ -65,19 +65,42 @@
 - 금정구 GraphHopper areas 파일(`graphhopper_areas_geumjeong.json`)은 부산 빌드에서만 만든다. 서버는 요청마다 출발지 근처 구역만 모아 custom_model을 만든다(`zones.ZoneLayer`, 위경도 사각형으로 먼저 거른다). 강남역 1–3단계 본문 13–44KB, 만드는 데 3–9ms.
 
 
-## 실제 경계 (2026-11-26, 아직 받지 못함)
+## 실제 경계 (2026-12-01 받음)
 
-"실제 구간 데이터가 없다"는 위 서술은 틀렸다. 경찰청이 두 가지를 공개한다. 둘 다 서비스키가 필요하고, 이 날짜에는 받지 못했다.
+"실제 구간 데이터가 없다"는 위 서술은 틀렸다. 경찰청이 보호구역 영역 폴리곤을 공개하고, 서버는 그중 **전국 보호구역 현황**을 선택 레이어로 쓴다.
 
-| 데이터 | 포털 | 내용(포털 명세 기준) | 받는 방법 | 2026-11-26 상태 |
-| --- | --- | --- | --- | --- |
-| 경찰청_전국 보호구역 시설물 현황 | [15142023](https://www.data.go.kr/data/15142023/openapi.do) | 보호구역 영역(M1S1–M2S3) Polygon, 횡단보도·과속방지턱·미끄럼 방지시설(polygonlist), 주차금지선·지그재그선 등(linelist), CCTV·신호기·안전표지·노면표시 등(pointlist). 응답 필드: `ptznMngNo`(보호구역관리번호), `lyrNm`(계층명), `fturGeomVl`(형상 지오메트리 값), `ptznFcltySeCd`(시설물 구분 코드), `ptznFcltySttsCd`, 승인·등록·수정일 | `apis.data.go.kr/1320000/safetyzonefcltyinfo/{pointlist,linelist,polygonlist}`. **`ptznMngNo`가 필수 파라미터**라 구역 하나에 3회 호출. 개발계정 300건/일, 개발·운영 모두 심의승인 | `.env`의 키로 403 `SERVICE_KEY_IS_NOT_REGISTERED_ERROR`(등록되지 않은 서비스키) |
-| 경찰청_전국 보호구역정보 | [15118616](https://www.data.go.kr/data/15118616/openapi.do) | 지자체가 입력한 위치 정보(지오메트리)를 포함하는 어린이·노인·장애인 보호구역 정보 | LINK형: 포털 페이지에 호출 주소가 없다(활용신청 뒤 안내). 개발 자동승인 | 호출 주소를 몰라 시도하지 못함 |
+| 데이터 | 포털 | 받는 방법 | 상태 |
+| --- | --- | --- | --- |
+| 경찰청_전국 보호구역 현황 (**쓰는 것**) | [15142010](https://www.data.go.kr/data/15142010/openapi.do) | `GET https://apis.data.go.kr/1320000/safetyzonedtlinfo/getdtllist`. 시군구코드 `sggCd` 필수, 한 쪽 1,000행까지. 개발계정 300건/일, 심의승인 | 2026-12-01 키 승인 확인, 전국 수집 |
+| 경찰청_전국 보호구역 시설물 현황 | [15142023](https://www.data.go.kr/data/15142023/openapi.do) | `apis.data.go.kr/1320000/safetyzonefcltyinfo/{pointlist,linelist,polygonlist}`, 보호구역관리번호 `ptznMngNo` 필수(구역 하나에 3회) | 2026-12-01 같은 키로 응답하는 것을 확인. 쓰지 않는다 |
+| 경찰청_전국 보호구역정보 | [15118616](https://www.data.go.kr/data/15118616/openapi.do) | LINK형. 도시교통정보센터로 연결되는데 그 서비스는 2025-01-06 이후 갱신이 멈췄고 15142010으로 안내한다 | 쓰지 않는다 |
 
-확인하지 못한 것: 지오메트리 값의 형식(WKT인지, 좌표계), 보호구역관리번호 목록을 어디서 받는지(15118616이 그 목록일 가능성), 구역 종류·제한속도·운영시간 필드 유무, 지자체 입력률.
-한도 계산: 300건/일이면 하루 100구역이다. 전국 어린이·노인보호구역 약 1.9만 곳을 다 받으려면 반년이 넘으므로 시연·우선 지역만 받는다.
+15142010 응답 필드: `ptznMngNo`(보호구역관리번호), `pjtNo`, `trgtFcltNm`(대상 시설 이름), `fcltTypeCd`(1 어린이·2 노인·3 장애인), `fcltDtlTypeCd`, `useYn`, `sggCd`, `emdongCd`, `stdgCd`, `assignType`, `roadNmAddr`, `roadNmDaddr`, `lotnoAddr`, `lotnoDaddr`, `fturGeomVl`. 제한속도·운영시간 필드는 없다(산출물 `speedLimitKmh`는 전부 null, 서버는 30으로 본다).
 
-준비해 둔 것
-- 받기: `uv run python scripts/collect_facilities.py zone-fclty --zones <관리번호 목록 파일> --max-calls 290`. 응답을 `data/public/facilities/raw/zone_facilities/<날짜>/<관리번호>_<op>.json.gz`로 그대로 둔다(받은 것은 다시 부르지 않는다).
-- 읽기: `tarang_course/zone_boundaries.py`. `korea_zone_boundaries.geojson`(폴리곤, properties `zoneKind`·`speedLimitKmh`·`zoneId`·`source`)이 있으면 `BoundaryLayer.school_entries`가 실제 경계 진입 지점을 주고, `entries_with_fallback`이 경계가 있는 구역은 `VERIFIED`, 없는 곳은 지금의 원 어림(`ESTIMATED`)으로 합친다. `zones.py`는 바꾸지 않았고 서버에는 아직 연결하지 않았다.
-- **원문 → `korea_zone_boundaries.geojson` 변환은 아직 없다.** 응답을 실제로 받아 형식을 본 뒤에 쓴다.
+좌표계: `fturGeomVl`은 WKT이고 좌표계는 응답에 없다. EPSG:5181(중부원점 TM)로 읽으면 표준데이터 시설 좌표와 맞는다(아래 대조). 시설물 현황(15142023)은 좌표계가 **EPSG:5186으로 다르다**(같은 구역의 y가 10만 m 차이). 두 원문을 섞을 때 조심한다.
+
+받기·변환
+- 받기: `uv run python scripts/collect_facilities.py zone-list`. 시군구 목록은 `sgg_codes.txt`(한 줄에 하나), 원문은 `raw/police_zone_list/<YYYYMMDD>/`에 그대로 둔다.
+- 변환: `uv run --with pyproj python scripts/build_zone_boundaries.py` → `korea_zone_boundaries.geojson`(FeatureCollection, Polygon/MultiPolygon (lon, lat), properties `zoneKind`(child|elderly|disabled)·`speedLimitKmh`·`zoneId`·`source`·`name`·`sggCd`·`facilityLat`·`facilityLon`(원문 시설 점, 없으면 null), 약 16MB, git 제외). 시설 점만 있는 행(폴리곤 없음)은 버린다.
+- **건수의 기준은 `build_report_boundaries.json`이다.** 아래 숫자는 2026-12-01 수집분을 옮긴 것이고, 다시 받으면 그 파일이 맞다.
+
+2026-12-01 수집 결과
+- 시군구코드 296개 호출, 20,508행. 경계 폴리곤 있는 구역 15,524(어린이 10,958·노인 4,382·장애인 184), 시설 점만 있는 행 4,984는 버렸다(`dropped.noPolygon`). 중복 관리번호 0.
+- 좌표계 대조(EPSG:5181 가정): 표준데이터 시설과 이름·시도가 일치하는 6,704쌍, 거리 중앙 35.0m, p90 117.7m, 100m 안 85.4%(`crsCheck`). 경계와 시설 점은 같은 지점이 아니므로(경계는 시설 주변 도로) 이 거리는 좌표계가 맞는지만 말한다.
+- 광주·전남은 2026년 '전남광주통합특별시'(시군구코드 12xxx)로 바뀌어 옛 코드(29xxx·46xxx)로는 0건(`ERR_03`)이다. 새 코드 27개로 1,733행을 받았다.
+- 그 밖에 0건이던 16곳의 원인: 구가 있는 시의 상위 코드 11곳(수원 41110·성남 41130·안양 41170·안산 41270·고양 41280·용인 41460·청주 43110·천안 44130·포항 47110·창원 48120·전주 52110)은 데이터가 구 코드(예 41111·41113)에 실려 있어 빠진 것이 없다. 2026년 새로 생긴 화성시 4개 구(41591·41593·41595·41597)는 아직 옛 화성시 코드 41590(376행)에, 부천시 3개 구 중 41196은 옛 부천시 코드 41190(178행)에 실려 있다. 응답의 `sggCd`는 모두 요청 코드와 같았다.
+- `sgg_codes.txt`는 위 상위 코드 11개와 옛 29·46 코드를 뺐다. 화성·부천 새 구 코드는 경찰청이 옮겨 실으면 받도록 남겼다.
+
+코스 서버에서 쓰는 방식 (`tarang_course/zone_boundaries.py`, 선택 레이어 `TARAANG_ZONE_BOUNDARIES_FILE`, 기본 꺼짐)
+- 켜면 구역 레이어와 한 묶음(`BoundedZoneLayer`)이 된다. 경로의 어린이보호구역 진입(`zone_entries`)과 구역 제한속도 구간(`school_limits`)을 같은 규칙으로 답한다. 진입은 `entries_with_fallback`이 답한다: 실제 경계 안으로 들어가는 지점은 `SCHOOL_ZONE` `confidence: "VERIFIED"`, 경계가 없는 시설은 지금처럼 150m 원 어림 `"ESTIMATED"`. 그 시설의 경계가 입력됐으면(`covered_facilities`, 기동 때 한 번) 그 시설의 원을 진입과 제한속도 구간 모두에서 버린다. 그 시설의 경계란 (1) 원문 시설 점(`facilityLat`·`facilityLon`, 변환 때 싣는다)이 시설에서 150m(`FACILITY_MATCH_M`, 좌표 대조 p90 117.7m보다 조금 넓게) 안인 경계, 또는 (2) 시설 중심에서 원 반경 + 200m(`COVERED_M`) 안에 있는 "임자 없는" 경계(시설 점이 없거나, 그 점 150m 안에 표준데이터 시설이 없는 경계: 좌표가 어긋난 그 시설의 경계일 수 있다)다. 다른 시설이 차지한 경계는 이웃 시설의 원을 지우지 않는다. 2026-12-01 파일로 어린이보호구역 시설 14,611곳 중 13,636곳이 덮였다(거리만 보던 예전 규칙은 14,403곳: 이웃 시설 경계에 원이 지워진 곳이 섞여 있었다). 경계와 원이 겹치는 곳의 제한속도는 둘 중 낮은 값이다(진입 제한속도도 같다).
+- 파일에서 어린이보호구역(`child`) 폴리곤만 싣는다(노인·장애인보호구역 경계는 쓰지 않는다). 제한속도가 10–120 밖이면 모름(30으로 본다). 폴리곤이 아닌 도형이 있거나 어린이보호구역 폴리곤이 하나도 없으면 기동에 실패한다.
+- 실제 경계 진입이 있는 응답에만 `attributions`에 "보호구역 경계: 경찰청, 공공데이터포털(data.go.kr) 전국 보호구역 현황"을 붙이고, 원 어림 진입이 있는 코스에만 어림 안내(`debug.notes`)를 붙인다.
+- 지정한 파일이 없거나 깨졌으면 서버가 뜨지 않는다. 실린 어린이보호구역 폴리곤 수는 `/internal/status`의 `layers.zone_boundaries`. 켜면 기동이 약 0.8초 늘고 상주 메모리가 약 18MiB 는다(ps RSS, 2026-12-01 로컬).
+
+한계
+- 경로 탐색 회피 영역(GraphHopper `custom_model.areas`)은 원 어림 그대로다. 실제 경계로 바꾸지 않았다.
+- 구간 제한속도(`speedLimits`)의 구역 구간은 진입과 같은 규칙으로 잡지만(`BoundedZoneLayer.school_limits`: 실제 경계 안은 경계 제한속도, 없으면 30, 경계가 덮은 시설의 원은 빼고, 경계 없는 시설은 원 어림) `source`는 `"zone_estimated"` 그대로다. 앱(`CourseJson.speedLimitSpans`)이 `"zone"`을 몰라 `estimated`로 읽고, 그러면 보호구역 속도 안내(`ZONE_ESTIMATED`만 본다)를 잃기 때문이다. 계약(ARCHITECTURE.md 4.1)에 `"zone"`이 추가되면 실제 경계 구간을 `"zone"`으로 바꾼다.
+- 실제 경계 안 구역 조각은 30m보다 짧아도 이웃 구간에 붙이지 않는다(진입 지점과 구역 구간이 같은 곳을 가리키게). 원 어림 조각은 전처럼 붙인다. 실제 경계 값으로 이웃의 짧은 조각을 메우지 않는다(구역이 경계 밖으로 번지지 않게). 단 양옆이 같은 경계 값인 30m 미만 틈은 그 값으로 잇는다(한 구역 안이 쪼개지면 앱 보호구역 속도 안내가 구역을 나간 것으로 보고 다시 나간다). 코스가 60구간 상한을 넘으면 짧은 경계 조각도 이웃 값으로 바뀌고 틈을 잇지 않는다(구역 구간이 빠질 수 있다).
+- 같은 학교를 원 어림과 실제 경계로 두 번 알리는 일이 드물게 남는다. 실제 경계 800곳을 직선으로 지나가 본 검사(2026-12-01)에서 원 어림 진입이 실제 경계 진입 400m 안에 함께 나온 직선 59개 중 55개는 경계가 없는 다른 시설이었고, 4개(0.5%)는 이름이 같은 경계가 근처에 있는 같은 학교였다(그 학교의 원문 시설 점이 150m 넘게 어긋났고 그 경계를 다른 시설이 차지한 경우).
+- 관측 제한속도가 구역 값 이하인 표본은 실제 경계 안이어도 관측값(`observed`)으로 둔다. 그래서 경계 진입 지점이 `observed` 구간에 놓일 수 있고(앱은 그 구간에서 보호구역 속도 안내 대신 과속 판정을 한다), 한 경계 안 구역 구간이 관측 구간으로 끊겨 여러 조각이 될 수 있다.
+- 경찰청 건수와 표준데이터 건수가 시마다 다르다(수원 346 vs 459, 창원 304 vs 398, 부천 182 vs 97). 지자체 입력 차이로 보이며 어느 쪽이 맞는지는 확인하지 않았다.

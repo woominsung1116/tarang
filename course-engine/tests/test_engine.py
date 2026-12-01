@@ -302,7 +302,7 @@ class StubZones:
     def custom_model(self, base, factors, lat, lon, radius_m):
         return {**base, "areas": {"type": "FeatureCollection", "features": [{"id": "z"}]}}
 
-    def school_entries(self, path):
+    def zone_entries(self, path):
         return []
 
 
