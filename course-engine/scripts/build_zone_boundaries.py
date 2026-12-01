@@ -43,6 +43,8 @@ SOURCE_CRS = 5181
 KINDS = {"1": "child", "2": "elderly", "3": "disabled"}
 KOREA_BBOX = (124.0, 33.0, 132.0, 39.0)  # lon/lat — tarang_course.regions.KOREA_BBOX와 같다
 MIN_AREA_M2 = 1.0  # 이보다 작은 조각은 그리다 만 도형으로 보고 버린다
+# 시설 점에서 이보다 먼 폴리곤 조각은 버린다(원문에 다른 구역의 조각이 붙어 있다. 리포트 dropped.farFragments에 조각 수)
+FRAGMENT_MAX_M = 2000.0
 CRS_CHECK_MAX_M = 150.0
 CRS_CHECK_MIN_PAIRS = 20
 # 경계 없는 구역이 표준데이터에 있는지: 이름·시군구가 맞는 표준데이터 시설이 이 거리 안. 2026-12-01 원문의 경계 없는 구역 893곳에서
@@ -103,8 +105,19 @@ def in_korea(west: float, south: float, east: float, north: float) -> bool:
     return KOREA_BBOX[0] <= west and east <= KOREA_BBOX[2] and KOREA_BBOX[1] <= south and north <= KOREA_BBOX[3]
 
 
-def to_feature(row: dict, to_wgs84) -> tuple[dict | None, str]:
-    """(Feature | None, 버린 까닭 | "")."""
+def near_pieces(point, area, counter: Counter | None = None):
+    """area(원문 좌표계, m) 중 시설 점에서 FRAGMENT_MAX_M 안의 조각만. 시설 점이 없으면 그대로. 다 멀면 None. 버린 조각 수를 counter에."""
+    if point is None or area is None:
+        return area
+    pieces = polygons_in(area)
+    near = [p for p in pieces if p.distance(point) <= FRAGMENT_MAX_M]
+    if counter is not None and len(near) < len(pieces):
+        counter["farFragments"] += len(pieces) - len(near)
+    return shapely.union_all(near) if near else None
+
+
+def to_feature(row: dict, to_wgs84, counter: Counter | None = None) -> tuple[dict | None, str]:
+    """(Feature | None, 버린 까닭 | ""). counter: 시설 점에서 먼 조각 수(farFragments)를 센다."""
     why = usable(row)
     if why:
         return None, why
@@ -113,6 +126,7 @@ def to_feature(row: dict, to_wgs84) -> tuple[dict | None, str]:
         point, area = split_geometry(row.get("fturGeomVl"))
     except OversizedGeometry:
         return None, "oversizedGeometry"
+    area = near_pieces(point, area, counter)
     if area is None:
         return None, "noPolygon"
     geom = shapely.set_precision(shapely.transform(area, to_wgs84), 1e-6)
@@ -168,7 +182,7 @@ def build(rows: list[dict], to_wgs84, standard: dict[str, list[Facility]]) -> tu
     standard: 종류(child·elderly) → 표준데이터 시설(장애인보호구역은 노인·장애인 표준데이터와 대조한다)."""
     features, dropped, by_zone, lone = [], Counter(), {}, []
     for row in rows:
-        feature, why = to_feature(row, to_wgs84)
+        feature, why = to_feature(row, to_wgs84, dropped)
         if why == "noPolygon":
             lone.append(row)
         elif feature is None:

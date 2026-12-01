@@ -21,7 +21,7 @@ from tarang_course.engine import Features, Layers
 from tarang_course.facilities import PathHit, PointLayer
 from tarang_course.geo import SignalIndex
 from tarang_course.graphhopper import GraphHopperClient
-from tarang_course.server import LAYERS, Settings, create_app
+from tarang_course.server import LAYERS, SWITCHES, ServerLayers, Settings, create_app
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 COMPOSE_LINE = re.compile(r"^\s+(TARAANG_[A-Z0-9_]+):\s*(.*?)\s*$")
@@ -46,7 +46,10 @@ def test_every_layer_setting_is_in_the_table_once():
     assert len(settings) == len(set(settings))
     path_fields = {f.name for f in fields(Settings) if f.name.endswith(("_file", "_dir")) and f.name != "tiles_file"}
     assert set(settings) == path_fields  # 경로 설정은 모두 표에 있다(지도 타일은 레이어가 아니라 파일 전달)
-    assert {spec.into for spec in LAYERS} == {f.name for f in fields(Layers)}  # 표가 Layers의 모든 칸을 채운다
+    # 표가 엔진 묶음(Layers)과 서버 전용 묶음(ServerLayers)의 모든 칸을 채우고, 두 묶음의 칸 이름은 겹치지 않는다
+    engine_slots, server_slots = {f.name for f in fields(Layers)}, {f.name for f in fields(ServerLayers)}
+    assert not engine_slots & server_slots
+    assert {spec.into for spec in LAYERS} == engine_slots | server_slots
 
 
 @pytest.mark.parametrize("spec", [s for s in LAYERS if s.optional], ids=lambda s: s.setting)
@@ -55,9 +58,29 @@ def test_optional_layers_outside_the_data_folder_fail_at_startup(spec):
         Settings(**{spec.setting: "/etc/passwd"})
 
 
+def test_switch_table_is_the_single_source_of_switches():
+    """SWITCHES 표(Settings 이름, Features 칸, 기본값, 필요한 레이어)가 features_of·LayerSpec.required_by·상태 화면을 만든다."""
+    from tarang_course.server import features_of, switch_values
+
+    names = [s.setting for s in SWITCHES]
+    assert len(names) == len(set(names))
+    defaults = {f.name: f.default for f in fields(Settings)}
+    assert {s.setting: s.default for s in SWITCHES} == {n: defaults[n] for n in names}  # 표의 기본값 = Settings 기본값
+    assert {s.feature for s in SWITCHES if s.feature} == {f.name for f in fields(Features)}  # 엔진 스위치는 모두 표에 있다
+    layers = {spec.setting for spec in LAYERS}
+    assert all(s.layer in layers for s in SWITCHES if s.layer)
+    for spec in LAYERS:
+        assert spec.required_by == tuple(s.setting for s in SWITCHES if s.layer == spec.setting)
+    assert set(switch_values(Settings())) == set(names)
+    # 켠 값이 같은 이름의 Features 칸으로 간다
+    on = Settings(nav_follow="off", compose_levels="1", left_penalty_s=30.0, speed_limits=False, multi_lane_practice=True)
+    assert features_of(on) == Features(nav_follow=False, compose_levels=frozenset({1}), left_penalty_s=30.0, speed_limits=False,
+                                       multi_lane_practice=True)  # fmt: skip
+
+
 def test_switches_that_need_a_layer_fail_without_it():
     needs = {switch: spec.setting for spec in LAYERS for switch in spec.required_by}
-    assert needs == {"facility_ranking": "facilities_dir"}
+    assert needs == {"facility_ranking": "facilities_dir", "roundabout_practice": "facilities_dir", "practice_zones": "practice_zones_file"}
     for switch, setting in needs.items():
         with pytest.raises(ValueError, match=f"TARAANG_{setting.upper()}"):
             Settings(**{switch: True})
@@ -69,7 +92,7 @@ def test_internal_status_shows_every_layer_file_and_every_switch(caplog):
             body = local.get("/internal/status").json()
     assert set(body) == {"layers", "files", "settings", "warm"}
     assert set(body["files"]) == {spec.setting for spec in LAYERS}
-    for name in ("speed_roads_file", "zone_boundaries_file", "facilities_dir", "turns_file"):
+    for name in ("speed_roads_file", "zone_boundaries_file", "facilities_dir", "turns_file", "practice_places_file"):
         assert body["files"][name] == ""  # 기본은 끔
     assert set(body["layers"]) == {spec.size_key for spec in LAYERS if spec.size_key}
     assert {"facility_ranking", "speed_limits", "nav_follow", "compose_levels", "left_penalty_s", "narrow_road_rules"} <= set(body["settings"])
@@ -122,8 +145,10 @@ def test_compose_maps_each_host_variable_to_the_container_variable_of_the_same_n
 def test_every_optional_layer_and_switch_is_passed_through_compose_and_documented():
     env = compose_environment()
     example = (DEPLOY / ".env.example").read_text()
-    switches = {switch for spec in LAYERS for switch in spec.required_by}
-    for name in [spec.setting for spec in LAYERS if spec.optional] + sorted(switches):
+    switches = [s.setting for s in SWITCHES if s.deploy]
+    assert {s.setting for s in SWITCHES if s.layer} <= set(switches)  # 레이어가 있어야 하는 스위치는 모두 배포로 넘긴다
+    assert "multi_lane_practice" in switches
+    for name in [spec.setting for spec in LAYERS if spec.optional] + switches:
         key = name.upper()
         assert f"TARAANG_{key}" in env, key
         default = re.fullmatch(r"\$\{TARANG_[A-Z0-9_]+:-(.*)\}", env[f"TARAANG_{key}"]).group(1)
@@ -211,3 +236,21 @@ def test_every_engine_switch_is_a_setting_of_the_same_name():
     names = {f.name for f in fields(Settings)}
     assert all(f.name in names for f in fields(Features))
     assert features_of(Settings()) == Features()  # 서버 기본값 = 엔진 기본값
+
+
+def test_a_switch_that_needs_a_layer_file_fails_without_rows(monkeypatch, tmp_path):
+    """소형 회전교차로 스위치는 시설 폴더의 roundabouts.json을 쓴다. 폴더만 있고 그 파일이 없거나 0행이면 조용히 아무 일도 하지 않으므로
+    기동에 실패한다(Switch.files)."""
+    monkeypatch.setattr(server, "DATA_DIR", tmp_path)
+    (tmp_path / "fac").mkdir()
+    assert dict((s.setting, s.files) for s in SWITCHES)["roundabout_practice"] == ("roundabouts.json",)
+    with pytest.raises(ValueError, match="roundabouts.json"):
+        with TestClient(local_app(facilities_dir=str(tmp_path / "fac"), roundabout_practice=True)):
+            pass
+    (tmp_path / "fac" / "roundabouts.json").write_text(json.dumps({"fields": ["lat", "lon", "kind", "radiusM"], "rows": []}))
+    with pytest.raises(ValueError, match="roundabouts.json"):
+        with TestClient(local_app(facilities_dir=str(tmp_path / "fac"), roundabout_practice=True)):
+            pass
+    (tmp_path / "fac" / "roundabouts.json").write_text(json.dumps({"fields": ["lat", "lon", "kind", "radiusM"], "rows": [[35.0, 129.0, "roundabout", 15]]}))
+    with TestClient(local_app(facilities_dir=str(tmp_path / "fac"), roundabout_practice=True)):
+        pass

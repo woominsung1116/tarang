@@ -127,7 +127,10 @@ def test_healthz_tells_only_status_and_internal_status_is_loopback_only():
     with TestClient(app, client=("127.0.0.1", 50000)) as local:
         body = local.get("/internal/status").json()
         assert set(body) == {"layers", "files", "warm", "settings"} and body["warm"] is True
-        assert set(body["layers"]) == {"signals", "zones", "road_ways", "turn_rules", "facilities", "speed_road_ways", "zone_boundaries"}
+        assert set(body["layers"]) == {
+            "signals", "zones", "road_ways", "turn_rules", "facilities", "speed_road_ways", "zone_boundaries", "practice_places",
+            "practice_zone_cells",
+        }  # fmt: skip
         assert body["layers"]["zone_boundaries"] == 0  # 기본은 꺼짐
         assert all(isinstance(v, int) for v in body["layers"].values())
         # 프록시를 거쳐 온 요청(접속자 IP 헤더가 있다)은 루프백에서 왔어도 내부 요청이 아니다
@@ -167,7 +170,9 @@ def test_engine_settings_come_from_settings_not_module_environment():
 
 
 @pytest.mark.parametrize(
-    "name", ["turns_file", "extra_signals_file", "crossroad_signals_file", "facilities_dir", "speed_roads_file", "zone_boundaries_file"]
+    "name",
+    ["turns_file", "extra_signals_file", "crossroad_signals_file", "facilities_dir", "speed_roads_file", "zone_boundaries_file",
+     "practice_places_file"],  # fmt: skip
 )
 def test_a_layer_that_was_asked_for_but_is_missing_stops_the_server(name):
     """지정한 레이어 파일이 없으면 조용히 끄지 않고 기동에 실패한다(운영에서 꺼진 채 도는 것을 놓치지 않게)."""

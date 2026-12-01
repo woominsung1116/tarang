@@ -47,7 +47,7 @@ def cand(spec, seed: int, signs: list[int], distance: float = 1500) -> engine.Ca
 
 def ranked(spec, cands, store):
     rank = engine.facility_ranker(spec, store, *ORIGIN)
-    out = [c if rank is None else dataclasses.replace(c, facility_rank=rank(c.analysis)) for c in cands]
+    out = [c if rank is None else dataclasses.replace(c, features={"facility": rank(c.analysis)}) for c in cands]
     return [c.seed for c in engine.select(spec, out, len(out))]
 
 

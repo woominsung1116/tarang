@@ -39,12 +39,34 @@ from .composer import Constraints, compose_loops, compose_nav_loops, distinct_lo
 from .facilities import calming_hits, calming_near, course_hits
 from .geo import SignalIndex, haversine, path_length, route_match
 from .graphhopper import GraphHopperClient, RouteNotFound, UpstreamUnavailable
-from .levels import CALMING_COVERAGE_MIN, FACILITY_PREFS, LEVELS, QUIET_LEFT, LevelSpec, Violation, user_message, violations
+from .levels import (
+    CALMING_COVERAGE_MIN,
+    FACILITY_PREFS,
+    LEVELS,
+    MORE_THAN_LEVEL,
+    MULTI_LANE_FILL_MIN,
+    MULTI_LANE_FIRSTS,
+    MULTI_LANE_MIN_M,
+    MULTI_LANE_RANK,
+    MULTI_LANE_ROUNDABOUT_RANK,
+    PRACTICE_LEVEL,
+    PRACTICE_RADIUS_M,
+    PRACTICE_ZONE_LEVEL,
+    PRACTICE_ZONE_MAX_M,
+    PRACTICE_ZONE_MIN_LOOPS,
+    QUIET_LEFT,
+    SMALL_ROUNDABOUT_RANK,
+    LevelSpec,
+    Violation,
+    user_message,
+    violations,
+)
 from .navnet import NavNet
+from .practice import lane_change_runs, lane_fill, ring_reach, roundabout_passes, roundabouts_near
 from .practice_graph import SEARCH_RADIUS_M, build_chains, ways_near
 from .roads import FAST_ROAD, MAJOR_ROAD, WIDE_ROAD, RoadLayer
 from .zone_boundaries import BOUNDARY_ATTRIBUTION
-from .zones import ESTIMATED, SCHOOL_ZONES, VERIFIED, ZoneLayer
+from .zones import ESTIMATED, VERIFIED, ZoneLayer
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +113,7 @@ EASY_TURNS = 4  # 1단계에서 먼저 권하는 회전 수 상한(블록 한 �
 SAME_COURSE_MATCH = 0.8  # 두 코스의 경로 겹침(geo.route_match)이 이 이상이면 같은 코스로 보고 하나만 낸다
 COMPOSED_SEED_BASE = 1000  # 구성한 순환의 seed(코스 id). round_trip seed(0–71)와 겹치지 않는다
 COMPOSED_WIDE_SEED_BASE = 1500  # 다시 찾기(wide)로 구성한 순환의 seed
+COMPOSED_ZONE_SEED_BASE = 2000  # 2단계 연습 구역(Features.practice_zones)에서 구성한 순환의 seed
 # 구성한 순환을 GraphHopper로 확정할 때 경유지 간격. 100m는 촘촘해 지름길을 막고, 200m는 일방통행·도로 레이어와 GraphHopper 그래프의
 # 작은 어긋남을 덜 탄다. 실측(21곳) 엄격 충족 출발지 100m 12곳·200m 11곳, 둘 다 쓰면 13곳이라 앞 간격으로 조건에 맞게 확정하지 못한 순환만 다음 간격으로 다시 보낸다
 COMPOSE_SPACINGS_M = (100, 200)
@@ -162,6 +185,7 @@ class Layers:
     turn_rules: Any = None  # 금지 회전(facilities.TurnRules): 확인된 금지 회전을 하는 코스를 내지 않는다(prohibited_turn)
     facilities: Any = None  # 시설(facilities.FacilityStore): 코스 선택 필드 facilities, 시설 순위 보탬
     speed_roads: Any = None  # 제한속도(speedLimits)에만 쓰는 도로 레이어. None이면 roads
+    practice_zones: Any = None  # 2단계 연습 구역 표(practice.PracticeZones, data/practice_zones_korea.json). Features.practice_zones가 쓴다
 
 
 @dataclass(frozen=True)
@@ -173,6 +197,10 @@ class Features:
     left_penalty_s: float = LEFT_PENALTY_S  # 1단계 round_trip 좌회전 벌점(초)
     speed_limits: bool = True  # 코스에 선택 필드 speedLimits를 싣는다
     facility_ranking: bool = False  # 시설 순위 보탬(facility_ranker, 1·2단계). 시설 레이어가 있어야 뜻이 있다
+    # 연습 길 유형(README 3장 "연습 길 유형", 모두 기본 끔. 끄면 응답이 켜기 전과 바이트까지 같다)
+    multi_lane_practice: bool = False  # F: 3단계 편도 2차로 차선 변경 구간(도로 레이어가 있어야 뜻이 있다)
+    roundabout_practice: bool = False  # K: 3단계 소형 회전교차로 통과 순환(시설 레이어 roundabouts + 도로 레이어)
+    practice_zones: bool = False  # D: 2단계 조건 충족 후보가 없을 때 가까운 연습 구역에서 구성(Layers.practice_zones)
 
 
 class NoCourse(Exception):
@@ -193,8 +221,9 @@ class Candidate:
     start_offset_m: float = 0.0
     chords: int = 0  # 구성한 순환의 지름길 수(composer.Loop.chords). 적을수록 경유지 2개 내비가 순환을 따라가기 쉽다
     via: tuple = ()  # 내비가 따라가게 설계한 순환의 경유지 후보 쌍들(composer.Loop.via). 내비 확인에서 먼저 시험한다
-    # 시설 순위 보탬(facility_ranker): (알려진 위험 시설 규칙에 걸린 수, 감속 시설 선호를 못 채웠으면 1). 끄면 늘 (0, 0)이라 순서가 같다
-    facility_rank: tuple[int, int] = (0, 0)
+    # 순위 키(RANK_KEYS)가 쓰는 미리 잰 값(선택 스위치를 켰을 때만 채운다. 없는 키는 순서를 바꾸지 않는 값으로 읽는다):
+    # "facility" 시설 순위 보탬(facility_ranker): (알려진 위험 시설 규칙에 걸린 수, 감속 시설 선호를 못 채웠으면 1)
+    features: dict[str, Any] = field(default_factory=dict)
 
     @property
     def penalty(self) -> int:
@@ -226,9 +255,55 @@ def missing_focus(c: Candidate, focus: frozenset[str]) -> int:
     return sum(1 for skill in focus if not c.analysis.skill_counts.get(skill))
 
 
+def _turns(c: Candidate) -> int:
+    return sum(1 for m in c.analysis.maneuvers if m.skill != SCHOOL_ZONE)
+
+
+def _lefts(c: Candidate) -> int:
+    return c.analysis.skill_counts.get(LEFT_TURN_UNKNOWN, 0) + c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED, 0)
+
+
+def _big_road(c: Candidate) -> bool:
+    road = c.analysis.road
+    return road is not None and any(road.stretches.get(k, 0) for k in (WIDE_ROAD, MAJOR_ROAD))
+
+
+# 순위 키 표: 이름 → (후보, 단계, focus) → 비교 값(작을수록 먼저). 단계마다 쓰는 키와 순서는 levels.LevelSpec.rank_keys 한 곳에 있다
+RANK_KEYS: dict[str, Any] = {
+    "fallback_cost": lambda c, spec, focus: fallback_cost(c),
+    "penalty": lambda c, spec, focus: c.penalty,
+    "missing_focus": lambda c, spec, focus: missing_focus(c, focus),
+    # 3단계(기술 조합다운 정도): 신호 좌회전이 든 코스 → 큰길 구간(편도 3차로 이상·제한속도 모르는 간선)이 든 코스 → 나머지.
+    # 신호 좌회전이 있으면 큰길 여부를 보지 않는다
+    "no_signal_left": lambda c, spec, focus: 0 if c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED) else 1,
+    "no_big_road": lambda c, spec, focus: 0 if c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED) or _big_road(c) else 1,
+    # 1단계: 어린이보호구역을 지나지 않는 코스가 먼저(21곳 실측: 강남역 1위만 바뀌고 나빠진 곳 없음) → 좌회전이 적은 코스
+    # → 회전 EASY_TURNS(4)곳 이하인 단순한 순환(우회전만으로 도는 블록 한 바퀴가 1단계에 가장 맞다) → EASY_RANGE_M(1.0–1.7km) → 회전이 적은 코스
+    "school_any": lambda c, spec, focus: school_entries(c) > 0,
+    "lefts": lambda c, spec, focus: _lefts(c),
+    "many_turns": lambda c, spec, focus: _turns(c) > EASY_TURNS,
+    "outside_easy_range": lambda c, spec, focus: not EASY_RANGE_M[0] <= c.analysis.distance_m <= EASY_RANGE_M[1],
+    "turns": lambda c, spec, focus: _turns(c),
+    # 시설 순위 보탬(1·2단계, 켰을 때만 값이 있다): 회전 난이도 다음, 길이 선호 앞(README 3장 "시설 순위 보탬")
+    "facility": lambda c, spec, focus: c.features.get("facility", (0, 0)),
+    # 연습 길 유형(3단계, 켰을 때만 단계 키에 들어간다: levels.MULTI_LANE_RANK 등). 값은 plan이 features에 미리 잰다
+    "lane_change": lambda c, spec, focus: 0 if c.features.get("laneChangeM", 0) >= MULTI_LANE_MIN_M else 1,
+    "small_roundabout": lambda c, spec, focus: 0 if c.features.get("smallRoundabouts", 0) else 1,
+    "multi_lane_roundabout": lambda c, spec, focus: 1 if c.features.get("multiLaneRoundabouts", 0) else 0,
+    "outside_target": lambda c, spec, focus: not spec.distance_ok(c.analysis.distance_m),
+    "school_entries": lambda c, spec, focus: school_entries(c),
+    # 같으면 지름길 없는 순환이 먼저(실측 구성 순환 46개: 지름길 0개 내비 일치 평균 0.80·0.80 이상 8/17, 2개 이상 0.72·6/28),
+    # 그다음 요청 좌표에서 가까운 코스
+    "chords": lambda c, spec, focus: c.chords,
+    "start_offset": lambda c, spec, focus: round(c.start_offset_m / 100),
+    "distance": lambda c, spec, focus: c.analysis.distance_m,
+    "seed": lambda c, spec, focus: c.seed,
+}
+
+
 def select(spec: LevelSpec, candidates: list[Candidate], count: int, focus: frozenset[str] = frozenset()) -> list[Candidate]:
-    """거리 이상치와 중복 경로를 빼고 (가중 위반(fallback_cost), 위반 합계, 빠진 focus 기술 수, 보호구역 진입 수(피하는 단계만),
-    거리, seed) 순으로 count개. 조건에 딱 맞는 코스(위반 0)가 늘 먼저다.
+    """거리 이상치와 중복 경로를 빼고 단계의 순위 키(spec.rank_keys, 이름 → RANK_KEYS) 순으로 count개. 키는 늘 가중 위반
+    (fallback_cost) → 위반 합계 → 빠진 focus 기술 수로 시작해 조건에 딱 맞는 코스(위반 0)가 늘 먼저다.
 
     focus(목표 경로에서 뽑은 기술)는 단계 조건 다음 기준이다. 단계 조건을 넘어서 고르지 않는다."""
     seen = set()
@@ -244,48 +319,8 @@ def select(spec: LevelSpec, candidates: list[Candidate], count: int, focus: froz
             continue
         seen.add(key)
         pool.append(c)
-    avoid_school = float(spec.zone_factors.get(SCHOOL_ZONES, "1")) < 1
-    easy_first = spec.level == 1
-
-    def turns(c: Candidate) -> int:
-        return sum(1 for m in c.analysis.maneuvers if m.skill != SCHOOL_ZONE)
-
-    def lefts(c: Candidate) -> int:
-        return c.analysis.skill_counts.get(LEFT_TURN_UNKNOWN, 0) + c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED, 0)
-
-    def plain_for_level3(c: Candidate) -> int:
-        """3단계(기술 조합)다운 정도: 0 신호 좌회전이 있다, 1 큰길 구간(편도 3차로 이상·제한속도 모르는 간선)이 있다,
-        2 우회전 + 한적한 좌회전뿐. 조건이 같으면 작은 쪽이 먼저다. 다른 단계는 늘 0."""
-        if spec.level != 3 or c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED):
-            return 0
-        road = c.analysis.road
-        return 1 if road is not None and any(road.stretches.get(k, 0) for k in (WIDE_ROAD, MAJOR_ROAD)) else 2
-
-    pool.sort(
-        key=lambda c: (
-            fallback_cost(c),
-            c.penalty,
-            missing_focus(c, focus),
-            plain_for_level3(c),
-            # 1단계는 어린이보호구역을 지나지 않는 코스가 먼저(21곳 실측: 강남역 1위만 바뀌고 나빠진 곳 없음) → 좌회전이 적은 코스
-            # → 회전 EASY_TURNS(4)곳 이하인 단순한 순환(우회전만으로 도는 블록 한 바퀴가 1단계에 가장 맞다)
-            # → EASY_RANGE_M(1.0–1.7km) → 회전이 적은 코스
-            (school_entries(c) > 0) if easy_first else 0,
-            lefts(c) if easy_first else 0,
-            turns(c) > EASY_TURNS if easy_first else 0,
-            # 시설 순위 보탬(1·2단계, 켰을 때만): 회전 난이도 다음, 길이 선호 앞(README 3장 "시설 순위 보탬")
-            c.facility_rank,
-            not EASY_RANGE_M[0] <= c.analysis.distance_m <= EASY_RANGE_M[1] if easy_first else not spec.distance_ok(c.analysis.distance_m),
-            turns(c) if easy_first else 0,
-            school_entries(c) if avoid_school else 0,
-            # 같으면 지름길 없는 순환이 먼저(실측 구성 순환 46개: 지름길 0개 내비 일치 평균 0.80·0.80 이상 8/17,
-            # 2개 이상 0.72·6/28), 그다음 요청 좌표에서 가까운 코스
-            c.chords,
-            round(c.start_offset_m / 100),
-            c.analysis.distance_m,
-            c.seed,
-        )
-    )
+    keys = [RANK_KEYS[k] for k in spec.rank_keys]
+    pool.sort(key=lambda c: tuple(k(c, spec, focus) for k in keys))
     return pool[:count]
 
 
@@ -357,13 +392,18 @@ def path_hash(path: list[list[float]]) -> str:
 
 
 def course_json(
-    c: Candidate, level: int, lat: float, lon: float, waypoints: list[list[float]], nav_match: float | None
+    c: Candidate, level: int, lat: float, lon: float, waypoints: list[list[float]], nav_match: float | None, start_warning: str | None = None
 ) -> dict[str, Any]:
     a = c.analysis
     warnings = course_warnings(c)
     if c.start_offset_m > START_NOTE_M:
-        # 시작점까지 누가 안내하는지는 말하지 않는다: 앱의 기본 시작 방식은 차량 내비에 코스를 보내지 않는다
-        warnings.append(f"코스는 지금 위치에서 약 {round(c.start_offset_m, -1):.0f}m 떨어진 곳에서 시작해요")
+        # 시작점까지 누가 안내하는지는 말하지 않는다: 앱의 기본 시작 방식은 차량 내비에 코스를 보내지 않는다. 직선거리라 늘 "약",
+        # 1km가 넘으면(2단계 연습 구역은 10km까지) km 한 자리
+        m = c.start_offset_m
+        away = f"{m / 1000:.1f}km" if m > 1000 else f"{round(m, -1):.0f}m"
+        warnings.append(f"코스는 지금 위치에서 약 {away} 떨어진 곳에서 시작해요")
+    if start_warning:
+        warnings.append(start_warning)  # 시작점까지 가는 길의 1단계 검사(연습 구역 코스, plan)
     if nav_match is not None and nav_match < NAV_MIN_MATCH:
         warnings.append(WARN_NAV_DIFFERS)
     return {
@@ -385,8 +425,21 @@ def course_json(
             "violations": [v.as_debug() for v in c.violations],
             "navMatch": nav_match,
             **({"road": a.road.as_debug()} if a.road is not None else {}),
+            **({"practice": practice} if (practice := practice_debug(c)) else {}),
         },
     }
+
+
+def practice_debug(c: Candidate) -> dict[str, Any] | None:
+    """연습 길 유형 값(켰을 때만 PracticeSetup.tag가 매긴다): 편도 2차로 구간 [{fromM, toM}], 지나는 소형·다차로 회전교차로 수.
+    maneuver를 새로 만들지 않고 debug에만 둔다(차선 변경은 응답 계약의 기술 목록에 없다). 값이 없으면 None."""
+    f = c.features
+    out = {
+        **({"laneChange": [{"fromM": a, "toM": b} for a, b in f["laneChange"]]} if "laneChange" in f else {}),
+        **({"smallRoundabouts": f["smallRoundabouts"]} if "smallRoundabouts" in f else {}),
+        **({"multiLaneRoundabouts": f["multiLaneRoundabouts"]} if "multiLaneRoundabouts" in f else {}),
+    }
+    return out or None
 
 
 SPEED_LIMITS_MAX = 60  # 코스 speedLimits 구간 수 상한. 넘으면 짧은 조각을 더 크게 묶는다
@@ -574,10 +627,122 @@ def facility_ranker(spec: LevelSpec, store, lat: float, lon: float):
     return rank
 
 
+@dataclass(frozen=True)
+class PracticeSetup:
+    """한 요청의 연습 길 유형 설정(practice_setup이 만든다). 꺼져 있으면 spec이 그대로이고 tag가 후보를 바꾸지 않는다."""
+
+    spec: LevelSpec  # 순위 키를 더한 단계(켰을 때만)
+    lane: bool = False  # F 편도 2차로: 켰고 출발지 주변 차로 채움이 MULTI_LANE_FILL_MIN 이상
+    lane_fill: float | None = None  # 출발지 PRACTICE_RADIUS_M 안 후보 등급 도로 차로 채움(F를 켰을 때만 잰다)
+    roundabout: bool = False  # K 소형 회전교차로: 켰고 회전교차로 레이어가 있다
+    roundabouts: tuple = ()  # 출발지 구역 반경 안 회전교차로(practice.Roundabout, 후보 값 매기기)
+    small_near: tuple = ()  # 그중 출발지 PRACTICE_RADIUS_M 안 소형(구성 순환을 먼저 만든다)
+
+    @property
+    def active(self) -> bool:
+        return self.lane or self.roundabout
+
+    def tag(self, c: Candidate, roads) -> Candidate:
+        """후보에 순위 값(features)을 매긴다: laneChange·laneChangeM(F), smallRoundabouts·multiLaneRoundabouts(K)."""
+        if not self.active:
+            return c
+        more: dict[str, Any] = {}
+        if self.lane:
+            runs = lane_change_runs(c.analysis.path, roads)
+            more |= {"laneChange": runs, "laneChangeM": max((b - a for a, b in runs), default=0)}
+        if self.roundabout:
+            small, multi = roundabout_passes(c.analysis.path, list(self.roundabouts))
+            more |= {"smallRoundabouts": small, "multiLaneRoundabouts": multi}
+        return replace(c, features={**c.features, **more})
+
+
+def practice_setup(spec: LevelSpec, layers: Layers, features: Features, lat: float, lon: float) -> PracticeSetup:
+    """연습 길 유형을 이 요청에 켤지 정한다(동기 계산). 3단계(PRACTICE_LEVEL)만, 도로 레이어가 있어야 한다.
+
+    F(features.multi_lane_practice): 출발지 PRACTICE_RADIUS_M 안 후보 등급 도로의 차로 채움(practice.lane_fill)이 MULTI_LANE_FILL_MIN
+    이상일 때만 켠다("모름"을 근거로 쓰지 않는다: 차로를 모르는 길이 많은 곳에서 아는 몇 구간이 코스를 고르지 않게). 순위 키
+    lane_change를 큰길 구간 키 앞에 넣는다.
+    K(features.roundabout_practice): 시설 레이어의 회전교차로(roundabouts)가 있어야 한다. 순위 키 multi_lane_roundabout(같은 위반 안 맨
+    앞, 다차로를 지나면 뒤로)과 small_roundabout(신호 좌회전 키 다음)을 넣고, 출발지 PRACTICE_RADIUS_M 안 소형을 구성기에 넘긴다."""
+    roads = layers.roads
+    if spec.level != PRACTICE_LEVEL or roads is None or not (features.multi_lane_practice or features.roundabout_practice):
+        return PracticeSetup(spec)
+    out = PracticeSetup(spec)
+    if features.multi_lane_practice:
+        fill = lane_fill(ways_near(roads, lat, lon, PRACTICE_RADIUS_M), lat, lon, PRACTICE_RADIUS_M)
+        lane = fill is not None and fill >= MULTI_LANE_FILL_MIN
+        out = replace(out, lane=lane, lane_fill=fill, spec=out.spec.with_rank_key(*MULTI_LANE_RANK) if lane else out.spec)
+    if features.roundabout_practice and layers.facilities is not None:
+        found = roundabouts_near(layers.facilities.layer("roundabouts"), lambda la, lo, r: ways_near(roads, la, lo, r), lat, lon, spec.zone_radius_m)
+        small = tuple(r for r in found if r.small and haversine(lat, lon, r.lat, r.lon) <= PRACTICE_RADIUS_M)
+        keyed = out.spec.with_rank_key(*MULTI_LANE_ROUNDABOUT_RANK).with_rank_key(*SMALL_ROUNDABOUT_RANK)
+        out = replace(out, roundabout=True, roundabouts=tuple(found), small_near=small, spec=keyed)
+    return out
+
+
 def prohibited_turn(path: list[list[float]], turn_rules) -> bool:
     """경로가 확인된 출처(OSM 회전 제한)의 금지 회전을 하는가. 표준노드링크 출처는 코드 뜻이 추정이라 쓰지 않는다. 순환 코스(plan)와
     목표 코스(goal_course)가 같은 규칙을 쓴다."""
     return turn_rules is not None and any(h.row["confidence"] == "VERIFIED" for h in turn_rules.violations(path))
+
+
+@dataclass(frozen=True)
+class RouteModel:
+    """단계 맞춤 경로 모델(level_route_model): GraphHopper custom_model과 받은 경로를 거를 금지 회전 레이어."""
+
+    custom_model: dict[str, Any]
+    turn_rules: Any = None
+
+    def illegal(self, path: list[list[float]]) -> bool:
+        """확인된 금지 회전을 하는 경로(prohibited_turn)는 내지 않는다."""
+        return prohibited_turn(path, self.turn_rules)
+
+
+# 1단계로 가는 길(연습 장소 접근, 연습 구역 시작점까지)에서 운전자가 알아야 할 위반: 큰길·빠른 길·비보호 좌회전·유턴·회전교차로
+APPROACH_WARN_SKILLS = frozenset(MORE_THAN_LEVEL) | {LEFT_TURN_UNKNOWN}
+START_APPROACH_WARNING = "시작점까지 가는 길에 큰길이나 어려운 회전이 있어요"
+START_APPROACH_UNKNOWN = "시작점까지 가는 길에 어려운 구간이 있을 수 있어요"
+
+
+@dataclass(frozen=True)
+class Approach:
+    """출발지 → 목적지 길의 1단계 검사(level1_approach). distance_m None: 1단계 모델로 갈 길이 없다(경로 없음·확인된 금지 회전)."""
+
+    distance_m: int | None
+    level_ok: bool
+    hard: bool  # 운전자가 알아야 할 위반(APPROACH_WARN_SKILLS)이 있다
+
+
+async def level1_approach(client, layers: Layers, features: Features, origin, target) -> Approach | None:
+    """연습 장소 접근(places.approach)과 연습 구역 시작점까지 길(plan)이 함께 쓰는 1단계 검사. 1단계 경로 모델(level_route_model)로
+    받아 1단계 조건을 센다. 경로가 없거나 확인된 금지 회전을 하면 위반(distance_m None). 분석 실패(우리 버그)는 None.
+    경로 엔진 무응답(UpstreamUnavailable)은 그대로 올린다. 보호구역 areas는 넣지 않는다(정해진 목적지까지 가는 길이라 크게 돈다)."""
+    spec = LEVELS[1]
+    model = level_route_model(spec, layers, features)
+    try:
+        path = await client.route([origin, target], custom_model=model.custom_model)
+    except RouteNotFound:
+        return Approach(None, False, True)
+    try:
+        a = await _cpu(analyze, path, layers.signals, layers.zones, layers.roads)
+        if model.illegal(a.path):
+            return Approach(None, False, True)
+    except Exception:  # noqa: BLE001 (분석 실패는 우리 버그: 기록하고 검사하지 못한 것으로)
+        log.exception("approach_analysis_failed")
+        return None
+    found = violations(spec, a.skill_counts, a.road.stretches if a.road is not None else None, a.quiet_lefts)
+    return Approach(a.distance_m, not found, any(v.kind == "max" and v.skill in APPROACH_WARN_SKILLS for v in found))
+
+
+def level_route_model(spec: LevelSpec, layers: Layers, features: Features) -> RouteModel:
+    """단계 맞춤 경로 모델의 단일 출처. 순환 코스(plan)와 1단계 연습 장소 접근(places.approach)이 함께 쓴다.
+
+    custom_model은 단계 모델에 1단계 좌회전 벌점(features.left_penalty_s > 0, 회전 비용을 아는 그래프에서만)을 더한 것이고, 벌점이
+    없으면 단계 모델 그대로(같은 객체)다. 받은 경로는 확인된 금지 회전(layers.turn_rules)으로 거른다(RouteModel.illegal)."""
+    model = spec.custom_model
+    if features.left_penalty_s > 0 and spec.level == 1:
+        model = {**model, "turn_penalty": [{"if": "change_angle < -25", "add": str(features.left_penalty_s)}]}
+    return RouteModel(model, layers.turn_rules)
 
 
 def fallback_note(levels: str, strict: int) -> str:
@@ -710,6 +875,76 @@ def _nav_bucket(match: float) -> int:
     return 0 if match >= NAV_MIN_MATCH else 1 if match >= NAV_FOLLOW_MIN else 2
 
 
+@dataclass
+class Design:
+    """설계한 순환(design_loops). more: 깊이 우선 탐색 순환을 더 찾는 함수(1단계만, 아니면 None)."""
+
+    model: dict[str, Any]  # 확정 모델(구역 차단 포함)
+    loops: list
+    more: Any
+    chains: dict
+
+
+def design_loops(
+    spec: LevelSpec, signals: SignalIndex, zones: ZoneLayer | None, roads, turn_rules, lat: float, lon: float, wide: bool = False,
+    lane: bool = False, rings: tuple = (), expired=None,
+) -> Design | None:  # fmt: skip
+    """도로 그래프 → 설계한 순환(동기 계산, GraphHopper 없이). 그 지역을 모르면 None. _composed가 확정 전에, 연습 구역 표
+    (scripts/build_practice_zones.py)가 칸마다 쓴다. 인자 뜻은 _composed와 같다."""
+    quiet_level = not spec.min_counts and not spec.min_distinct_skills  # 1단계: 한적한 길만. 2·3단계: 신호 좌회전을 넣는다
+    radius = SEARCH_RADIUS_M if quiet_level else COMPOSE_WIDE_RADIUS_M
+    ways = ways_near(roads, lat, lon, radius)
+    if not ways:
+        return None
+    model = spec.custom_model if not quiet_level else {**spec.custom_model, "priority": spec.custom_model["priority"] + QUIET_PRIORITY}
+    hard = {z: v for z, v in spec.zone_factors.items() if float(v) == 0}
+    if zones is not None and hard:
+        model = zones.custom_model(model, hard, lat, lon, spec.zone_radius_m)
+    chains = build_chains(ways, lat, lon, radius)
+    forbidden = None
+    if turn_rules is not None:
+        # 확인된(OSM) 금지 회전은 설계 단계에서 피한다(확정 뒤에도 plan이 한 번 더 걸러낸다)
+        def forbidden(p, into: float, out: float) -> bool:
+            rule = turn_rules.prohibited(p[0], p[1], into, out)
+            return rule is not None and not rule.estimated
+
+    if quiet_level:
+        k = Constraints(
+            min_m=COMPOSE_MIN_SHARE * spec.target_m, max_m=1.2 * spec.target_m, max_lefts=spec.max_counts.get(QUIET_LEFT, 0),
+            start_max_m=COMPOSE_START_MAX_M, limit=COMPOSE_SEARCH_LIMIT, max_start_chains=80,
+        )  # fmt: skip
+        allowed = _open_quiet_chains(model, hard, lambda c: c.calm)
+        # 내비가 따라가게 설계한 순환(세 구간 최단 경로)이 먼저. 깊이 우선 탐색 순환(more)은 그것으로 모자랄 때만 찾는다(계산이 크다:
+        # 깊이 우선 탐색 순환만 쓰면 확정에서 유턴·좌회전이 생겨 21곳 1단계 미충족이 2 → 5칸이었다)
+        loops = compose_nav_loops(
+            chains, allowed, roads.junction_quiet, lat, lon, replace(k, limit=2 * COMPOSE_WAVE),
+            *(COMPOSE_WIDE_NAV if wide else (COMPOSE_NAV_STARTS, COMPOSE_NAV_FIRSTS)), forbidden=forbidden, expired=expired,
+        )  # fmt: skip
+
+        def more() -> list:
+            return distinct_loops(compose_loops(chains, allowed, roads.junction_quiet, lat, lon, k), loops)
+    else:
+        # 2·3단계: 고속도로·연결로와 막힌 구역만 빼고, 좌회전은 신호 교차로(신호 좌회전)나 한적한 교차로에서만. 내비 추종 순환만 만든다
+        k = Constraints(
+            min_m=0.5 * spec.target_m, max_m=1.2 * spec.target_m, max_lefts=spec.max_counts.get(QUIET_LEFT, 0),
+            start_max_m=COMPOSE_WIDE_START_MAX_M, limit=2 * COMPOSE_WAVE,
+            min_lefts=1 if spec.min_distinct_skills >= 2 else 0,
+            min_signal_lefts=spec.min_counts.get(LEFT_TURN_SIGNALIZED, 0), max_signal_lefts=spec.max_counts.get(LEFT_TURN_SIGNALIZED, 99),
+        )  # fmt: skip
+        allowed = _open_quiet_chains(model, hard, lambda c: not c.expressway)
+        nodes = {p for cs in chains.values() for c in cs for p in (c.start, c.end)} if rings else set()
+        ring_nodes = [
+            ((r.lat, r.lon), around) for r in rings
+            if (around := frozenset(p for p in nodes if haversine(r.lat, r.lon, *p) <= ring_reach(r.radius_m)))
+        ]  # fmt: skip
+        loops = compose_nav_loops(
+            chains, allowed, roads.junction_quiet, lat, lon, k, COMPOSE_WIDE_STARTS, COMPOSE_WIDE_FIRSTS,
+            signal=lambda la, lo: signals.near(la, lo, SIGNAL_RADIUS_M), forbidden=forbidden, expired=expired,
+            rings=ring_nodes or None, prefer_lane=(MULTI_LANE_MIN_M, MULTI_LANE_FIRSTS) if lane else None,
+        )  # fmt: skip
+    return Design(model, loops, more if quiet_level else None, chains)
+
+
 async def _composed(
     client: GraphHopperClient,
     signals: SignalIndex,
@@ -723,6 +958,9 @@ async def _composed(
     enough: int = MAX_COUNT,
     turn_rules=None,
     wide: bool = False,
+    lane: bool = False,
+    rings: tuple = (),
+    seed_base: int | None = None,
 ) -> tuple[list[Candidate], dict[str, int]]:
     """조건 기반 구성: 연습 그래프(practice_graph) → 제약 있는 순환(composer) → GraphHopper로 확정 → 기존 분석으로 채점.
 
@@ -731,7 +969,9 @@ async def _composed(
     확정은 COMPOSE_WAVE개씩: net이 있으면 예측 내비 일치도가 높은 순환부터, 조건에 맞는 후보가 enough개 모이면 멈춘다.
     내비가 따라가지 못할 것으로 예측한 순환은 조건에 맞는 후보가 하나도 없을 때만 확정한다.
     wide(1단계 다시 찾기): 설계한 순환을 더 넓게(시작 교차로 COMPOSE_WIDE_NAV[0]곳 × W1 COMPOSE_WIDE_NAV[1]개) 찾고 깊이 우선 탐색은
-    하지 않는다. seed는 COMPOSED_WIDE_SEED_BASE부터라 앞서 구성한 후보와 겹치지 않는다."""
+    하지 않는다. seed는 COMPOSED_WIDE_SEED_BASE부터라 앞서 구성한 후보와 겹치지 않는다. seed_base를 주면 그 값부터(연습 구역).
+    연습 길 유형(2·3단계 구성만, PracticeSetup): lane이면 W1 후보 앞 MULTI_LANE_FIRSTS개를 편도 2차로 사슬 끝 교차로로 채우고,
+    rings(practice.Roundabout, 소형)가 있으면 그 회전교차로를 지나 나가는 순환을 먼저 만든다(composer.compose_nav_loops)."""
     stats = {"loops": 0, "routes": 0, "mismatch": 0, "route_errors": 0, "timed_out": 0, "skipped": 0}
     clock = asyncio.get_running_loop()
     if roads is None:
@@ -746,60 +986,10 @@ async def _composed(
     def expired() -> bool:
         return time.monotonic() >= stop_at
 
-    quiet_level = not spec.min_counts and not spec.min_distinct_skills  # 1단계: 한적한 길만. 2·3단계: 신호 좌회전을 넣는다
-
-    def design():
-        """도로 그래프 → 설계한 순환(동기 계산). 반환: (확정 모델, 순환, 깊이 우선 탐색을 더 하는 함수 또는 None). 그 지역을 모르면 None."""
-        radius = SEARCH_RADIUS_M if quiet_level else COMPOSE_WIDE_RADIUS_M
-        ways = ways_near(roads, lat, lon, radius)
-        if not ways:
-            return None
-        model = spec.custom_model if not quiet_level else {**spec.custom_model, "priority": spec.custom_model["priority"] + QUIET_PRIORITY}
-        hard = {z: v for z, v in spec.zone_factors.items() if float(v) == 0}
-        if zones is not None and hard:
-            model = zones.custom_model(model, hard, lat, lon, spec.zone_radius_m)
-        chains = build_chains(ways, lat, lon, radius)
-        forbidden = None
-        if turn_rules is not None:
-            # 확인된(OSM) 금지 회전은 설계 단계에서 피한다(확정 뒤에도 plan이 한 번 더 걸러낸다)
-            def forbidden(p, into: float, out: float) -> bool:
-                rule = turn_rules.prohibited(p[0], p[1], into, out)
-                return rule is not None and not rule.estimated
-
-        if quiet_level:
-            k = Constraints(
-                min_m=COMPOSE_MIN_SHARE * spec.target_m, max_m=1.2 * spec.target_m, max_lefts=spec.max_counts.get(QUIET_LEFT, 0),
-                start_max_m=COMPOSE_START_MAX_M, limit=COMPOSE_SEARCH_LIMIT, max_start_chains=80,
-            )  # fmt: skip
-            allowed = _open_quiet_chains(model, hard, lambda c: c.calm)
-            # 내비가 따라가게 설계한 순환(세 구간 최단 경로)이 먼저. 깊이 우선 탐색 순환(more)은 그것으로 모자랄 때만 찾는다(계산이 크다:
-            # 깊이 우선 탐색 순환만 쓰면 확정에서 유턴·좌회전이 생겨 21곳 1단계 미충족이 2 → 5칸이었다)
-            loops = compose_nav_loops(
-                chains, allowed, roads.junction_quiet, lat, lon, replace(k, limit=2 * COMPOSE_WAVE),
-                *(COMPOSE_WIDE_NAV if wide else (COMPOSE_NAV_STARTS, COMPOSE_NAV_FIRSTS)), forbidden=forbidden, expired=expired,
-            )  # fmt: skip
-
-            def more() -> list:
-                return distinct_loops(compose_loops(chains, allowed, roads.junction_quiet, lat, lon, k), loops)
-        else:
-            # 2·3단계: 고속도로·연결로와 막힌 구역만 빼고, 좌회전은 신호 교차로(신호 좌회전)나 한적한 교차로에서만. 내비 추종 순환만 만든다
-            k = Constraints(
-                min_m=0.5 * spec.target_m, max_m=1.2 * spec.target_m, max_lefts=spec.max_counts.get(QUIET_LEFT, 0),
-                start_max_m=COMPOSE_WIDE_START_MAX_M, limit=2 * COMPOSE_WAVE,
-                min_lefts=1 if spec.min_distinct_skills >= 2 else 0,
-                min_signal_lefts=spec.min_counts.get(LEFT_TURN_SIGNALIZED, 0), max_signal_lefts=spec.max_counts.get(LEFT_TURN_SIGNALIZED, 99),
-            )  # fmt: skip
-            allowed = _open_quiet_chains(model, hard, lambda c: not c.expressway)
-            loops = compose_nav_loops(
-                chains, allowed, roads.junction_quiet, lat, lon, k, COMPOSE_WIDE_STARTS, COMPOSE_WIDE_FIRSTS,
-                signal=lambda la, lo: signals.near(la, lo, SIGNAL_RADIUS_M), forbidden=forbidden, expired=expired,
-            )  # fmt: skip
-        return model, loops, (more if quiet_level else None)
-
-    made = await _cpu(design)
+    made = await _cpu(design_loops, spec, signals, zones, roads, turn_rules, lat, lon, wide, lane, rings, expired)
     if made is None:
         return [], stats
-    model, loops, more = made
+    model, loops, more = made.model, made.loops, made.more
     designed = len(loops)  # 설계한 순환은 구성상 내비가 따라간다(예측을 건너뛴다)
     out: list[Candidate] = []
 
@@ -836,7 +1026,7 @@ async def _composed(
                 failed.append(i)
                 continue
             # seed(코스 id): 순환 번호 × 간격 수 + 간격 번호. 확정 순서가 바뀌어도 같은 순환·간격이면 같은 seed다
-            base = COMPOSED_WIDE_SEED_BASE if wide else COMPOSED_SEED_BASE
+            base = seed_base if seed_base is not None else COMPOSED_WIDE_SEED_BASE if wide else COMPOSED_SEED_BASE
             c = score(spec, base + len(COMPOSE_SPACINGS_M) * i + COMPOSE_SPACINGS_M.index(spacing), analysis)
             out.append(Candidate(c.seed, c.analysis, c.violations, loop.start, loop.start_offset_m, loop.chords, loop.via))
             if c.violations:
@@ -1096,13 +1286,16 @@ def choose_plain(
 
 
 def _distinct_courses(courses: list[Candidate]) -> list[Candidate]:
-    """순서대로 보며, 앞서 남긴 코스와 경로가 SAME_COURSE_MATCH 이상 겹치는 코스(사용자 눈에는 같은 코스)를 뺀다.
-    경로가 완전히 같은 후보는 select가 이미 걸렀다(같은 경로인데 회전 판정이 다른 후보는 서로 다른 후보로 남긴다)."""
+    """순서대로 보며, 앞서 남긴 코스와 같은 경로(경로 해시가 같다)이거나 경로가 SAME_COURSE_MATCH 이상 겹치는 코스(사용자 눈에는
+    같은 코스)를 뺀다. 같은 경로인데 회전 판정만 다른 후보(select는 서로 다른 후보로 남긴다)도 한 응답에 한 번만 낸다(세종 3단계 s7·s23)."""
     out: list[Candidate] = []
+    hashes: set[str] = set()
     for c in courses:
         a = c.analysis
-        if not any(a.path != o.analysis.path and route_match(a.path, o.analysis.path) >= SAME_COURSE_MATCH for o in out):
+        h = path_hash(a.path)
+        if h not in hashes and not any(route_match(a.path, o.analysis.path) >= SAME_COURSE_MATCH for o in out):
             out.append(c)
+            hashes.add(h)
     return out
 
 
@@ -1136,6 +1329,7 @@ class Plan:
     nav_follow: bool = True  # 내비 일치를 재서 골랐는지(plan의 nav_follow)
     facilities: dict | None = None  # seed → course_facilities(시설 레이어를 줬을 때만)
     speed_limits: dict | None = None  # seed → speed_limits(구간별 제한속도. 끄면 None)
+    start_warnings: dict | None = None  # seed → 시작점까지 가는 길 경고 한 줄(연습 구역 코스만)
 
 
 async def plan(
@@ -1169,11 +1363,16 @@ async def plan(
     보호구역 진입 지점은 어느 쪽이든 표시한다.
     """
     signals, zones, roads, turn_rules, facilities = layers.signals, layers.zones, layers.roads, layers.turn_rules, layers.facilities
-    nav_follow, compose_levels, left_penalty_s = features.nav_follow, features.compose_levels, features.left_penalty_s
+    nav_follow, compose_levels = features.nav_follow, features.compose_levels
     spec = LEVELS[level]
-    if left_penalty_s > 0 and level == 1:
-        penalty = [{"if": "change_angle < -25", "add": str(left_penalty_s)}]
-        spec = replace(spec, custom_model={**spec.custom_model, "turn_penalty": penalty})
+    route_model = level_route_model(spec, layers, features)  # 1단계 좌회전 벌점과 금지 회전 거르기(연습 장소 접근과 같다)
+    if route_model.custom_model is not spec.custom_model:
+        spec = replace(spec, custom_model=route_model.custom_model)
+    # 연습 길 유형(F 편도 2차로·K 소형 회전교차로, 3단계): 켜면 순위 키를 더한 단계와 구성기 설정. 끄면 spec 그대로
+    practice = PracticeSetup(spec)
+    if features.multi_lane_practice or features.roundabout_practice:
+        practice = await _cpu(practice_setup, spec, layers, features, lat, lon)
+        spec = practice.spec
     models = [spec.custom_model] * seeds
     if zones is not None and spec.zone_factors:
         hard = {k: v for k, v in spec.zone_factors.items() if float(v) == 0}
@@ -1199,10 +1398,14 @@ async def plan(
     # 경로 엔진이 답하지 않으면(seed 모두 오류) 하지 않는다. 확정 요청은 COMPOSE_TIMEOUT_S와 내비 확인 마감 안에서 끊는다
     composed: list[Candidate] = []
     compose_stats: dict[str, int] = {}
-    # compose_always(번들 만들기): round_trip에 딱 맞는 코스가 있어도 구성하고, 고를 개수만큼 모일 때까지 확정한다
-    if level in compose_levels and upstream_errors < seeds and (compose_always or not _has_strict(spec, candidates)):
+    # compose_always(번들 만들기): round_trip에 딱 맞는 코스가 있어도 구성하고, 고를 개수만큼 모일 때까지 확정한다.
+    # 소형 회전교차로가 가까우면(practice.small_near) 그 회전교차로를 지나는 순환을 만들러 round_trip 결과와 상관없이 구성한다
+    if level in compose_levels and upstream_errors < seeds and (compose_always or not _has_strict(spec, candidates) or practice.small_near):
         enough = count if compose_always else min(count, COMPOSE_ENOUGH)
-        composed, compose_stats = await _composed(client, signals, zones, roads, spec, lat, lon, nav_deadline, net, enough, turn_rules)
+        composed, compose_stats = await _composed(
+            client, signals, zones, roads, spec, lat, lon, nav_deadline, net, enough, turn_rules,
+            lane=practice.lane, rings=practice.small_near,
+        )  # fmt: skip
     marks.append(("compose", clock()))
     # 2단계 탐색: round_trip에 조건에 딱 맞는 후보가 없을 때만 짧은 순환을 더 본다(기본 요청 부하는 그대로, 최악 1+len배).
     # 구성한 순환이 조건에 맞아도 한다: 구성한 순환은 차량 내비가 경유지 2개로 따라가지 않을 수 있어(내비 확인에서 빠질 수 있다)
@@ -1221,11 +1424,32 @@ async def plan(
             upstream_errors += up
             route_errors += no_route
         extra_searched = len(spec.extra_targets_m) * seeds
+    # 2단계 연습 구역(Features.practice_zones): 조건 충족 후보가 하나도 없을 때만, 미리 잰 표(Layers.practice_zones)에서 요청 좌표
+    # PRACTICE_ZONE_MAX_M 안 순환 PRACTICE_ZONE_MIN_LOOPS개 이상인 가장 가까운 칸 중심으로 구성기를 한 번 더 돌린다(늦은 구성과 같은
+    # 자리). 코스는 그 순환이고(거리 범위는 순환 길이로 잰다: 시작점까지 가는 길은 코스가 아니다), 시작점까지 거리는 지금의
+    # destination + "약 Nm 떨어진 곳에서 시작해요" 경고로 알린다(start_offset_m을 요청 좌표 기준으로 다시 잰다)
+    zone_hit = None
+    if (
+        features.practice_zones and level == PRACTICE_ZONE_LEVEL and layers.practice_zones is not None and level in compose_levels
+        and upstream_errors < seeds and not _has_strict(spec, composed + candidates)
+    ):  # fmt: skip
+        zone_hit = layers.practice_zones.nearest(lat, lon, PRACTICE_ZONE_MAX_M, PRACTICE_ZONE_MIN_LOOPS)
+    if zone_hit is not None:
+        found, zone_stats = await _composed(
+            client, signals, zones, roads, spec, zone_hit[0], zone_hit[1], nav_deadline, None, min(count, COMPOSE_ENOUGH), turn_rules,
+            seed_base=COMPOSED_ZONE_SEED_BASE,
+        )  # fmt: skip
+        composed += [replace(c, start_offset_m=haversine(lat, lon, *c.start)) for c in found]
+        compose_stats = {**compose_stats, "zone_m": round(zone_hit[2]), "zone_routes": zone_stats.get("routes", 0), "zone_found": len(found)}
+        marks.append(("zone", clock()))
+    if practice.active:
+        composed, candidates = await _cpu(lambda: ([practice.tag(c, roads) for c in composed], [practice.tag(c, roads) for c in candidates]))
+        marks.append(("practice", clock()))
     # 시설 순위 보탬: 구성한 순환을 앞 2 × count개로 자르기 전에 매긴다(자르는 순서에도 들어가게). 위반·조건 충족 여부는 바꾸지 않는다
     rank = await _cpu(facility_ranker, spec, facilities, lat, lon) if features.facility_ranking else None
 
     def ranked(cands: list[Candidate]) -> list[Candidate]:
-        return [replace(c, facility_rank=rank(c.analysis)) for c in cands]
+        return [replace(c, features={**c.features, "facility": rank(c.analysis)}) for c in cands]
 
     if rank is not None:
         composed, candidates = await _cpu(lambda: (ranked(composed), ranked(candidates)))
@@ -1240,7 +1464,7 @@ async def plan(
     turn_dropped: list[int] = []
 
     def illegal(c: Candidate) -> bool:
-        bad = prohibited_turn(c.analysis.path, turn_rules)
+        bad = route_model.illegal(c.analysis.path)
         if bad:
             turn_dropped.append(c.seed)
         return bad
@@ -1261,10 +1485,12 @@ async def plan(
         if again and in_time and (level == 1 or not compose_stats):
             late, late_stats = await _composed(
                 client, signals, zones, roads, spec, lat, lon, nav_deadline, net, min(count, COMPOSE_ENOUGH), turn_rules,
-                wide=level == 1,
+                wide=level == 1, lane=practice.lane, rings=practice.small_near,
             )  # fmt: skip
             compose_stats = {**{k: compose_stats.get(k, 0) + v for k, v in late_stats.items()}, "late": 1}
             if late:
+                if practice.active:
+                    late = await _cpu(lambda: [practice.tag(c, roads) for c in late])
                 if rank is not None:
                     late = await _cpu(ranked, late)
                 candidates = select(spec, late, 2 * count) + candidates
@@ -1276,6 +1502,11 @@ async def plan(
                 )
     else:
         chosen, nav = choose_plain(spec, candidates, count, focus, reject)
+    start_warnings = None
+    if zone_hit is not None and any(c.seed >= COMPOSED_ZONE_SEED_BASE for c in chosen):
+        chosen, nav = with_nearby_course(spec, chosen, nav, candidates, count, focus, reject)
+        start_warnings = await zone_start_warnings(client, layers, features, (lat, lon), chosen, nav_deadline)
+        marks.append(("zone_approach", clock()))
     plan_ = _finish_plan(
         spec, lat, lon, chosen, nav, signals, zones, roads, now, level, len(candidates), compose_stats,
         {
@@ -1287,6 +1518,7 @@ async def plan(
             "turn_dropped": len(turn_dropped),
             "nav_cut": nav_deadline is not None and asyncio.get_running_loop().time() >= nav_deadline,
             "nav_follow": nav_follow,
+            **({"practice": {"laneFill": practice.lane_fill and round(practice.lane_fill, 3), "lane": practice.lane, "smallNear": len(practice.small_near)}} if practice.active or practice.lane_fill is not None else {}),
             "ms": {name: round((t - prev) * 1000) for (_, prev), (name, t) in zip(marks, [*marks[1:], ("choose", clock())])},
         },
     )
@@ -1296,7 +1528,37 @@ async def plan(
     speed_layer = layers.speed_roads if layers.speed_roads is not None else roads
     if features.speed_limits and (speed_layer is not None or zones is not None):
         limits = await _cpu(lambda: {c.seed: speed_limits(c.analysis.path, speed_layer, zones) for c in plan_.chosen})
-    return replace(plan_, nav_follow=nav_follow, facilities=seen, speed_limits=limits)
+    return replace(plan_, nav_follow=nav_follow, facilities=seen, speed_limits=limits, start_warnings=start_warnings)
+
+
+def with_nearby_course(spec, chosen, nav, candidates, count, focus, reject):
+    """연습 구역 코스(seed ≥ COMPOSED_ZONE_SEED_BASE)만 고른 응답에 요청 좌표 근처 후보 중 순위 1위(위반이 있어도) 1개를 더한다:
+    시작점까지 가기 어려우면 사용자가 가까운 코스를 고를 수 있게. 내비 일치는 앞서 잰 값, 없으면 회전 기준 경유지와 None."""
+    if len(chosen) >= count or any(c.seed < COMPOSED_ZONE_SEED_BASE for c in chosen):
+        return chosen, nav
+    for c in select(spec, [c for c in candidates if c.seed < COMPOSED_ZONE_SEED_BASE], len(candidates), focus):
+        if (reject is None or not reject(c)) and len(_distinct_courses([*chosen, c])) > len(chosen):
+            known = nav.get(c.seed) or (pick_waypoints(c.analysis.path, c.analysis.maneuvers), None)
+            return [*chosen, c], {**nav, c.seed: known}
+    return chosen, nav
+
+
+async def zone_start_warnings(client, layers: Layers, features: Features, origin, chosen, deadline: float | None) -> dict[int, str]:
+    """연습 구역 코스마다 요청 좌표 → 시작점 길을 1단계로 검사해(level1_approach) 위반이면 경고 한 줄. 경로 엔진 무응답·마감이면 말하지 않는다."""
+    zone = [c for c in chosen if c.seed >= COMPOSED_ZONE_SEED_BASE and c.start is not None]
+    timeout = None if deadline is None else max(0.0, deadline - asyncio.get_running_loop().time())
+    tasks = [asyncio.create_task(level1_approach(client, layers, features, origin, c.start)) for c in zone]
+    if not tasks:
+        return {}
+    done, pending = await asyncio.wait(tasks, timeout=timeout)
+    for t in pending:
+        t.cancel()
+    out = {}
+    for c, t in zip(zone, tasks):
+        a = t.result() if t in done and t.exception() is None else None
+        if a is not None and not a.level_ok and (a.hard or a.distance_m is None):
+            out[c.seed] = START_APPROACH_UNKNOWN if a.distance_m is None else START_APPROACH_WARNING
+    return out
 
 
 def _finish_plan(
@@ -1360,7 +1622,8 @@ def region_notes(
 def render(p: Plan, count: int) -> dict[str, Any]:
     """Plan의 앞 count개를 4.1 형식으로. 대체 안내·출처는 잘라낸 코스 기준으로 다시 만든다."""
     chosen = p.chosen[:count]
-    courses = [course_json(c, p.spec.level, p.lat, p.lon, *p.nav[c.seed]) for c in chosen]
+    starts = p.start_warnings or {}
+    courses = [course_json(c, p.spec.level, p.lat, p.lon, *p.nav[c.seed], starts.get(c.seed)) for c in chosen]
     # 엔진 사정 설명(비보호 간주, 대체 선택, 보호구역 어림, 지역 자료 부족)은 사용자에게 보이는 dataNotes가 아니라 코스 debug.notes에
     # 둔다(ARCHITECTURE.md 4.1: dataNotes는 운전자에게 필요한 안내만, 보통 []). 조건 미충족 내용은 코스 warnings가 알린다
     notes = data_notes(p.spec, chosen, school_note(courses, p.zones) + list(p.region_notes))

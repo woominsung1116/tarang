@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 from conftest import make_gh_path, turn_point
 
-from tarang_course import engine
+from tarang_course import engine, levels
 from tarang_course.geo import SignalIndex
 from tarang_course.graphhopper import RouteNotFound, UpstreamUnavailable
 
@@ -92,12 +92,18 @@ def test_strict_courses_sorted_by_easy_range_then_fewer_turns_then_shorter():
     assert body["dataNotes"] == [] and body["attributions"] == [engine.NOTE_OSM]
 
 
+def east(path: dict, k: int) -> dict:
+    """make_gh_path 경로를 동쪽으로 k × 약 180m 옮긴다(서로 다른 코스. 좌표가 같으면 한 응답에 한 번만 나간다)."""
+    coords = [[x + 0.002 * k, y] for x, y in path["points"]["coordinates"]]
+    return {**path, "points": {"type": "LineString", "coordinates": coords}}
+
+
 def test_fallback_when_nothing_is_strict_ranks_by_fewest_violations():
     body = run(
         {
             0: make_gh_path([-2, -2, -2], distance=1500),  # 위반 3
-            1: make_gh_path([2, -2], distance=2500),  # 위반 1
-            2: make_gh_path([-2, -98], distance=1800),  # 위반 2
+            1: east(make_gh_path([2, -2], distance=2500), 1),  # 위반 1
+            2: east(make_gh_path([-2, -98], distance=1800), 2),  # 위반 2(1과 좌표가 같으면 같은 코스라 한 번만 나간다)
         }
     )
     assert [f"s{c['debug']['seed']}" for c in body["courses"]] == ["s1", "s2", "s0"]
@@ -213,8 +219,8 @@ def test_course_id_changes_when_path_changes():
 def test_focus_prefers_courses_with_the_goal_skills_after_level_rules():
     by_seed = {
         0: make_gh_path([-2, 2], distance=1500),  # 비보호 좌회전(1단계 위반), 짧다
-        1: make_gh_path([2, -2], distance=2400, streets=["a", "b"]),  # 비보호 좌회전(1단계 위반)
-        2: make_gh_path([2, -98], distance=1800),  # 유턴(1단계 위반)
+        1: east(make_gh_path([2, -2], distance=2400, streets=["a", "b"]), 1),  # 비보호 좌회전(1단계 위반)
+        2: east(make_gh_path([2, -98], distance=1800), 2),  # 유턴(1단계 위반)
     }
     client = FakeClient(by_seed)
     body = asyncio.run(
@@ -593,6 +599,15 @@ def test_nav_follow_off_picks_by_level_rules_without_navi_checks():
     assert engine.course_json(far, 1, 35.0, 129.0, [], None)["warnings"] == ["코스는 지금 위치에서 약 420m 떨어진 곳에서 시작해요"]
 
 
+
+@pytest.mark.parametrize("offset, text", [(420.0, "약 420m"), (1000.0, "약 1000m"), (1004.0, "약 1.0km"), (5560.0, "약 5.6km"), (9960.0, "약 10.0km")])
+def test_start_offset_over_1km_is_said_in_km_and_stays_approximate(offset, text):
+    """직선거리라 늘 "약"을 붙인다. 1km가 넘으면(2단계 연습 구역, 10km까지) km 한 자리로."""
+    a = engine.analyze(make_gh_path([2, 2], distance=1500), SignalIndex([]))
+    far = engine.Candidate(1000, a, [], (35.0, 129.0), offset)
+    assert engine.course_json(far, 1, 35.0, 129.0, [], None)["warnings"] == [f"코스는 지금 위치에서 {text} 떨어진 곳에서 시작해요"]
+
+
 def test_level3_prefers_courses_with_a_signalized_left_or_big_road_among_strict_ones():
     """3단계(기술 조합): 조건 충족 코스끼리는 신호 좌회전(이나 큰길 구간)이 든 코스가 우회전 + 한적한 좌회전뿐인 코스보다 먼저다."""
     signal = SignalIndex([list(turn_point(1))])
@@ -643,3 +658,14 @@ def test_course_carries_facilities_only_when_a_store_is_given():
 
     assert "facilities" not in asyncio.run(engine.generate(client, engine.Layers(facilities=Empty()), 35.2310, 129.0840, 1, 1, seeds=1, now=NOW))["courses"][0]
     assert "facilities" not in run({0: gh}, count=1)["courses"][0]
+
+
+def test_the_same_path_is_never_given_twice_in_one_response():
+    """같은 경로(경로 해시가 같다)인데 회전 판정만 다른 후보(세종 3단계 s7·s23)는 한 응답에 한 번만 낸다."""
+    a = engine.analyze(make_gh_path([2, 2], distance=2000), SignalIndex([]))
+    twin = dataclasses.replace(a, maneuvers=a.maneuvers[:1], skill_counts={"RIGHT_TURN": 1})
+    first, second = engine.Candidate(7, a, []), engine.Candidate(23, twin, [])
+    assert engine.path_hash(first.analysis.path) == engine.path_hash(second.analysis.path)
+    assert [c.seed for c in engine._distinct_courses([first, second])] == [7]  # 앞에 둔 것만 남는다
+    chosen, _ = engine.choose_plain(levels.LEVELS[1], [first, second], 5)
+    assert len(chosen) == 1

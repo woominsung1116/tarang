@@ -11,7 +11,7 @@
 3단계는 셋 다 약하게 감점, 4단계는 그대로 둔다. 보호구역을 막지 않고 감점하는 이유는 zones 모듈 설명 참고.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .analysis import (
@@ -36,6 +36,17 @@ BLOCK_MOTORWAY_TRUNK = {"if": "road_class == MOTORWAY || road_class == TRUNK || 
 AVOID_ZONES = {SCHOOL_ZONES: "0.05", ELDERLY_ZONES: "0.05", ACCIDENT_HOTSPOTS: "0"}
 MILD_ZONES = {SCHOOL_ZONES: "0.5", ELDERLY_ZONES: "0.5", ACCIDENT_HOTSPOTS: "0.5"}
 
+# 같은 조건 안의 순위 키(engine.select가 이 순서로 정렬한다. 이름 → 함수는 engine.RANK_KEYS). 앞 셋은 모든 단계가 같다:
+# 가중 위반 → 위반 합계 → 빠진 focus 기술 수(단계 조건이 늘 먼저다). 끝은 지름길 → 시작 거리 → 길이 → seed(결정적)
+_RULES_FIRST = ("fallback_cost", "penalty", "missing_focus")
+_TIE_BREAK = ("chords", "start_offset", "distance", "seed")
+# 1단계: 어린이보호구역을 지나지 않는 코스 → 좌회전 적은 순 → 회전 4곳 이하 → 시설 순위 보탬 → 1.0–1.7km → 회전 적은 순 → 보호구역 진입 수
+RANK_L1 = (*_RULES_FIRST, "school_any", "lefts", "many_turns", "facility", "outside_easy_range", "turns", "school_entries", *_TIE_BREAK)
+RANK_L2 = (*_RULES_FIRST, "facility", "outside_target", "school_entries", *_TIE_BREAK)
+# 3단계(기술 조합다운 순서): 신호 좌회전이 든 코스 → 큰길 구간(편도 3차로 이상·제한속도 모르는 간선)이 든 코스 → 우회전 + 한적한 좌회전뿐
+RANK_L3 = (*_RULES_FIRST, "no_signal_left", "no_big_road", "facility", "outside_target", "school_entries", *_TIE_BREAK)
+RANK_L4 = (*_RULES_FIRST, "facility", "outside_target", *_TIE_BREAK)  # 구역을 반영하지 않는다(보호구역 진입 수를 보지 않는다)
+
 
 @dataclass(frozen=True)
 class LevelSpec:
@@ -50,6 +61,17 @@ class LevelSpec:
     max_road_stretches: dict[str, int] = field(default_factory=dict)
     # 조건에 딱 맞는 후보가 하나도 없을 때만 더 만들어 보는 순환 목표 거리(2단계 탐색, engine.plan). 기본 탐색 부하는 그대로다
     extra_targets_m: tuple[int, ...] = ()
+    rank_keys: tuple[str, ...] = RANK_L4  # 같은 조건 안의 순위 키(위 RANK_L*)
+
+    def with_rank_key(self, key: str, where: str, anchor: str) -> "LevelSpec":
+        """순위 키 anchor의 앞(where "before")이나 뒤("after")에 key를 넣은 단계(선택 스위치용). key가 이미 있으면 그대로.
+        anchor가 이 단계에 없으면 ValueError: 스위치가 조용히 아무 일도 하지 않는 채로 돌지 않게."""
+        if key in self.rank_keys:
+            return self
+        if anchor not in self.rank_keys:
+            raise ValueError(f"{self.level}단계 순위 키에 {anchor}가 없어 {key}를 넣을 자리가 없습니다")
+        i = self.rank_keys.index(anchor) + (where == "after")
+        return replace(self, rank_keys=(*self.rank_keys[:i], key, *self.rank_keys[i:]))
 
     @property
     def zone_radius_m(self) -> float:
@@ -78,6 +100,7 @@ LEVELS: dict[int, LevelSpec] = {
         extra_targets_m=(1000, 1500),
         # MAJOR_ROAD: 제한속도를 모르는 간선. 금정구 레이어에는 없는 값이라 부산 결과는 그대로다
         max_road_stretches={FAST_ROAD: 0, WIDE_ROAD: 0, MAJOR_ROAD: 0},
+        rank_keys=RANK_L1,
     ),
     2: LevelSpec(
         level=2,
@@ -91,6 +114,7 @@ LEVELS: dict[int, LevelSpec] = {
         min_counts={LEFT_TURN_SIGNALIZED: 2},
         max_counts={LEFT_TURN_UNKNOWN: 0, QUIET_LEFT: QUIET_LEFT_MAX_L1 + 1, U_TURN: 0, ROUNDABOUT: 0},
         zone_factors=AVOID_ZONES,
+        rank_keys=RANK_L2,
     ),
     3: LevelSpec(
         level=3,
@@ -105,6 +129,7 @@ LEVELS: dict[int, LevelSpec] = {
         max_counts={LEFT_TURN_UNKNOWN: 0, QUIET_LEFT: QUIET_LEFT_MAX_L1 + 2, U_TURN: 1},
         min_distinct_skills=2,
         zone_factors=MILD_ZONES,
+        rank_keys=RANK_L3,
     ),
     4: LevelSpec(
         level=4,
@@ -117,6 +142,7 @@ LEVELS: dict[int, LevelSpec] = {
         },
         max_counts={U_TURN: 2},
         min_distinct_skills=2,
+        rank_keys=RANK_L4,
     ),
 }
 
@@ -145,6 +171,37 @@ FACILITY_PREFS: dict[int, FacilityPrefs] = {
 # 출발지에서 단계의 구역 반경(LevelSpec.zone_radius_m) 안 감속 시설 점이 이보다 적으면 그 지역 레이어가 비었다고 보고 감속 시설
 # 선호를 끈다(알려진 몇 점이 코스를 고르지 않게). 21곳 실측 분포는 README 3장
 CALMING_COVERAGE_MIN = 20
+
+# --- 연습 장소·길 유형(docs/research/PRACTICE_PLACES_20261201.md 5장, README 3장 "연습 길 유형"). 숫자는 모두 코칭 가설값(시험 주행 전) ---
+PRACTICE_LEVEL = 3  # 편도 2차로(F)·소형 회전교차로(K)를 쓰는 단계(기술 조합)
+# F 편도 2차로 차선 변경 구간(engine.Features.multi_lane_practice, practice.lane_change_way): 편도 2차로, 제한속도 관측값
+# MULTI_LANE_MAX_KMH 이하 또는 5030 어림값 MULTI_LANE_ESTIMATED_KMH 이하, secondary·tertiary(primary는 관측 제한속도가 있을 때만)
+MULTI_LANE_ONE_WAY = 2
+MULTI_LANE_MAX_KMH = 60
+MULTI_LANE_ESTIMATED_KMH = 50
+MULTI_LANE_CLASSES = frozenset({"secondary", "tertiary"})
+MULTI_LANE_OBSERVED_CLASSES = frozenset({"primary"})
+MULTI_LANE_MIN_M = 300  # 이어진 길이 하한: 차로를 한 번 바꾸고 돌아올 거리
+MULTI_LANE_FILL_MIN = 0.3  # 출발지 반경 안 후보 등급 도로 길이 중 차로 수를 아는 비율이 이보다 낮으면 끈다("모름"을 근거로 쓰지 않는다)
+PRACTICE_RADIUS_M = 1500  # 차로 채움·소형 회전교차로를 보는 출발지 반경(2·3단계 구성 그래프 반경과 같다)
+MULTI_LANE_FIRSTS = 8  # 구성기 W1 후보 24개 중 편도 2차로 사슬 끝 교차로로 채우는 수
+# 순위 키 자리: 3단계 "큰길 구간" 키 앞(levels.RANK_L3의 no_big_road)
+MULTI_LANE_RANK = ("lane_change", "before", "no_big_road")
+# K 소형 회전교차로(engine.Features.roundabout_practice, practice.Roundabout): 회전교차로 way 차로 1개, 또는 차로를 모르면
+# 반지름 SMALL_ROUNDABOUT_RADIUS_M 이하. mini_roundabout은 소형. 차로를 알고 MULTI_LANE_ONE_WAY 이상이면 다차로
+SMALL_ROUNDABOUT_RADIUS_M = 20
+ROUNDABOUT_EXIT_M = 30  # 구성 순환의 내비 경유지 W1을 회전교차로 진출 후 이만큼 지난 점에 둔다
+# 같은 회전교차로로 들어온 팔과 나간 팔의 방위(중심에서 본) 차가 이보다 작으면 한 바퀴 돌아 나온 것(사실상 유턴)으로 보고 세지 않는다
+ROUNDABOUT_SAME_ARM_DEG = 45
+# 순위 키 자리: 소형 회전교차로를 지나는 코스는 신호 좌회전 키 다음(연구 5.2), 다차로 회전교차로를 지나는 코스는 같은 위반 안 맨 앞 키로 뒤로
+SMALL_ROUNDABOUT_RANK = ("small_roundabout", "after", "no_signal_left")
+MULTI_LANE_ROUNDABOUT_RANK = ("multi_lane_roundabout", "before", "no_signal_left")
+# D 2단계 연습 구역(engine.Features.practice_zones, data/practice_zones_korea.json): 2단계 조건 충족 후보가 0개일 때만 요청 좌표
+# PRACTICE_ZONE_MAX_M 안에서 구성 순환이 PRACTICE_ZONE_MIN_LOOPS개 이상인 가장 가까운 격자 칸 중심으로 구성기를 한 번 더 돌린다.
+# 3km: 시작점까지는 사용자가 1단계 수준으로 운전해 가야 한다(연습 장소 접근 반경 places.RADIUS_M과 같다, README 3장 D)
+PRACTICE_ZONE_LEVEL = 2
+PRACTICE_ZONE_MAX_M = 3_000
+PRACTICE_ZONE_MIN_LOOPS = 3
 
 
 @dataclass(frozen=True)

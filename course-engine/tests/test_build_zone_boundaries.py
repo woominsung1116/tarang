@@ -3,6 +3,7 @@
 import gzip
 import importlib.util
 import json
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -214,3 +215,15 @@ def test_oversized_boundary_shapes_are_dropped_and_counted(bz, tmp_path):
     path = standard(tmp_path, [("구서초등학교", "부산광역시 금정구 구서중앙로 35", 35.0006, 129.0005)])
     assert bz.crs_check([huge], to_wgs84, path)["pairs"] == 0  # 대조에서도 버린다
     assert bz.crs_check([row()], to_wgs84, path)["pairs"] == 1
+
+
+def test_polygon_pieces_far_from_the_facility_point_are_dropped_and_counted(bz):
+    """경찰청 원문에는 시설에서 수 km 떨어진 폴리곤 조각이 섞여 있다. 시설 점에서 FRAGMENT_MAX_M(2km) 넘게 떨어진 조각은 버리고 센다."""
+    far = "POLYGON((3000 3000,3100 3000,3100 3100,3000 3100,3000 3000))"  # 시설 점(50, 50)에서 약 4.2km
+    counter = Counter()
+    feature, why = bz.to_feature(row(fturGeomVl=f"GEOMETRYCOLLECTION(POINT(50 50),{SQUARE},{far})"), to_wgs84, counter)
+    assert why == "" and feature["geometry"]["type"] == "Polygon"  # 가까운 조각만 남는다
+    assert counter == {"farFragments": 1} and bz.FRAGMENT_MAX_M == 2000
+    only_far, why = bz.to_feature(row(fturGeomVl=f"GEOMETRYCOLLECTION(POINT(50 50),{far})"), to_wgs84, counter)
+    assert only_far is None and why == "noPolygon"  # 조각이 다 멀면 경계 없는 구역(점 Feature 후보)
+    assert bz.to_feature(row(fturGeomVl=f"GEOMETRYCOLLECTION({SQUARE},{far})"), to_wgs84)[1] == ""  # 시설 점이 없으면 거르지 않는다

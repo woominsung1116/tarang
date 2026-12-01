@@ -75,9 +75,10 @@ curl -fsS "<기존 서비스 확인 주소>"   # 기존 서비스 정상(그쪽 
 | 도로 `roads_korea/` | 322MB | `course-engine/data/roads_korea` |
 | 지도 타일 `tiles/korea.pmtiles` | 692MB | 아래 "지도 타일 만들기"로 `course-engine/data/tiles/`에 둔다 |
 | (선택) 제한속도 전용 도로 `roads_korea_v3/` | 344MB | `course-engine/data/roads_korea_v3`. `TARANG_SPEED_ROADS_FILE`을 켤 때만(그때 `COURSE_MEM_LIMIT=1g`) |
-| (선택) 시설 `facilities_korea/`의 필요한 파일만 | 약 26MB | `course-engine/data/facilities_korea/`: `TARANG_FACILITIES_DIR`이면 `speed_bumps.json`·`cameras.json`·`crossings.json`(시설 순위 보탬 `TARANG_FACILITY_RANKING=1`도 이 세 파일만 쓴다), `TARANG_EXTRA_SIGNALS_FILE`이면 `public_signals.json`. 폴더 전체(36MB)는 필요 없다 |
+| (선택) 시설 `facilities_korea/`의 필요한 파일만 | 약 26MB | `course-engine/data/facilities_korea/`: `TARANG_FACILITIES_DIR`이면 `speed_bumps.json`·`cameras.json`·`crossings.json`(시설 순위 보탬 `TARANG_FACILITY_RANKING=1`도 이 세 파일만 쓴다), `TARANG_EXTRA_SIGNALS_FILE`이면 `public_signals.json`, `TARANG_ROUNDABOUT_PRACTICE=1`이면 `roundabouts.json`(없거나 0행이면 코스 서버가 뜨지 않는다). 폴더 전체(36MB)는 필요 없다 |
 | (선택) 신호 교차로 `signals_crossroads.json` | 0.4MB | `course-engine/data/`. `TARANG_CROSSROAD_SIGNALS_FILE`을 켤 때만 |
 | (선택) 보호구역 경계 `public/zones/korea_zone_boundaries_v2.geojson` | 17MB | `course-engine/data/public/zones/`. `TARANG_ZONE_BOUNDARIES_FILE`을 켤 때만. 형식 버전이 이름에 든다: 올리는 순서는 아래 A-9 |
+| (선택) 연습 장소 `practice_places_korea.json` | 0.3MB | `course-engine/data/`(git에 있다). `TARANG_PRACTICE_PLACES_FILE`을 켤 때만. 끄면 `GET /v1/practice-places`가 404 `NO_PLACE` |
 
 ```bash
 KEY=~/.ssh/<키 파일>; HOST=<사용자>@<공인IP>
@@ -225,7 +226,7 @@ curl -fsS "<기존 서비스 확인 주소>"
 ```
 
 - 공개 `/healthz`는 `{"status","graphhopper"}`만 알려 준다. 레이어가 실제로 실렸는지(`layers`: 크기), 어떤 파일을 읽었는지(`files`: 레이어 설정마다 `data/` 기준 경로, 빈 값은 끔), 데우기가 끝났는지(`warm`), 켜진 설정(`settings`)은 컨테이너 안에서만 답하는 `/internal/status`(루프백 전용: 프록시를 거친 요청과 다른 호스트에는 404)와 기동 로그 `startup`으로 확인한다.
-- 선택 레이어(`TARANG_TURNS_FILE`·`TARANG_EXTRA_SIGNALS_FILE`·`TARANG_CROSSROAD_SIGNALS_FILE`·`TARANG_ZONE_BOUNDARIES_FILE`·`TARANG_FACILITIES_DIR`)는 경로가 틀리거나 파일이 깨졌으면 코스 서버가 **뜨지 않는다**(로그에 예외). 데이터 폴더(`data/`) 밖 경로도 기동 실패다. 도로 타일(`roads_missing`)·신호(`signals_missing`)·구역 레이어는 전처럼 경고만 남기고 그 기능 없이 뜨므로 `layers`의 숫자를 꼭 본다(보호구역 경계를 켰으면 `zone_boundaries`가 0보다 크다).
+- 선택 레이어(`TARANG_TURNS_FILE`·`TARANG_EXTRA_SIGNALS_FILE`·`TARANG_CROSSROAD_SIGNALS_FILE`·`TARANG_ZONE_BOUNDARIES_FILE`·`TARANG_FACILITIES_DIR`·`TARANG_PRACTICE_PLACES_FILE`)는 경로가 틀리거나 파일이 깨졌으면 코스 서버가 **뜨지 않는다**(로그에 예외). 데이터 폴더(`data/`) 밖 경로도 기동 실패다. 도로 타일(`roads_missing`)·신호(`signals_missing`)·구역 레이어는 전처럼 경고만 남기고 그 기능 없이 뜨므로 `layers`의 숫자를 꼭 본다(보호구역 경계를 켰으면 `zone_boundaries`, 연습 장소를 켰으면 `practice_places`가 0보다 크다).
 
 되돌리기(그래프·레이어 파일은 남겨 둔다):
 

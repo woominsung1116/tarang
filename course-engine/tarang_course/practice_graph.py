@@ -11,7 +11,8 @@ from dataclasses import dataclass
 
 from .geo import bearing, haversine
 from .navnet import cost_per_m
-from .roads import _calm_way, _quiet_way
+from .practice import lane_change_way
+from .roads import _calm_way, _one_way_lanes, _quiet_way
 
 SEARCH_RADIUS_M = 1000  # 요청 좌표 반경. 진단(README 3장): 21곳 중 15곳은 이 안에 길이 5km 넘는 한적한 길 덩어리가 있다
 
@@ -33,6 +34,8 @@ class Chain:
     expressway: bool = False
     calm: bool = False  # 1단계 순환이 달려도 되는 길(roads._calm_way). 한적한 길이면 늘 True
     cost: float = 0.0  # 차량 내비가 보는 비용(navnet.cost_per_m × 길이의 합). 내비가 따라가는 순환 구성(composer.compose_nav_loops)에 쓴다
+    lanes: float | None = None  # 편도 차로 수(사슬의 모든 구간이 아는 같은 값일 때만. 모르거나 섞이면 None)
+    lane_change: bool = False  # 모든 구간이 차선 변경 연습 길(practice.lane_change_way: 편도 2차로·느린 secondary·tertiary)
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,8 @@ def build_chains(ways: list[dict], lat: float, lon: float, radius_m: float = SEA
     cost_seg: dict[tuple[Point, Point], float] = {}
     express_seg: set[tuple[Point, Point]] = set()
     rough_seg: set[tuple[Point, Point]] = set()  # calm이 아닌 구간
+    lanes_seg: dict[tuple[Point, Point], float | None] = {}  # 구간의 편도 차로 수(겹친 way끼리 다르면 None)
+    lane_seg: set[tuple[Point, Point]] = set()  # 차선 변경 연습 길이 아닌 구간
     for w in ways:
         pts = [tuple(p) for p in w["coords"]]
         if not any(haversine(lat, lon, *p) <= radius_m for p in pts):
@@ -62,6 +67,8 @@ def build_chains(ways: list[dict], lat: float, lon: float, radius_m: float = SEA
         highway = w.get("highway") or ""
         express = highway in ("motorway", "trunk") or highway.endswith("_link")
         oneway = w.get("oneway") or 0
+        lanes = _one_way_lanes(w)
+        lane_ok = lane_change_way(w)
         for a, b in zip(pts, pts[1:]):
             if a == b:
                 continue
@@ -72,6 +79,10 @@ def build_chains(ways: list[dict], lat: float, lon: float, radius_m: float = SEA
                 express_seg.update(((a, b), (b, a)))
             if not calm:
                 rough_seg.update(((a, b), (b, a)))
+            if not lane_ok:
+                lane_seg.update(((a, b), (b, a)))
+            for key in ((a, b), (b, a)):
+                lanes_seg[key] = lanes if lanes_seg.get(key, lanes) == lanes else None
             if oneway != -1:
                 out[a].append(b)
                 quiet_seg[(a, b)] = quiet_seg.get((a, b), True) and q
@@ -88,6 +99,7 @@ def build_chains(ways: list[dict], lat: float, lon: float, radius_m: float = SEA
             prev, cur, length, pts, quiet, cost = j, n, haversine(*j, *n), [j, n], quiet_seg[(j, n)], cost_seg[(j, n)]
             express = (j, n) in express_seg
             rough = (j, n) in rough_seg
+            lanes, lane_off = lanes_seg[(j, n)], (j, n) in lane_seg
             ok = True
             while cur not in is_junction:
                 nxt = [x for x in out[cur] if x != prev]
@@ -100,9 +112,14 @@ def build_chains(ways: list[dict], lat: float, lon: float, radius_m: float = SEA
                 cost += cost_seg[(prev, cur)]
                 express = express or (prev, cur) in express_seg
                 rough = rough or (prev, cur) in rough_seg
+                lanes = lanes if lanes_seg[(prev, cur)] == lanes else None
+                lane_off = lane_off or (prev, cur) in lane_seg
                 pts.append(cur)
             if ok and cur != j:
-                chains[j].append(Chain(j, cur, length, bearing(*pts[0], *pts[1]), bearing(*pts[-2], *pts[-1]), tuple(pts), quiet, express, not rough, cost))
+                chains[j].append(
+                    Chain(j, cur, length, bearing(*pts[0], *pts[1]), bearing(*pts[-2], *pts[-1]), tuple(pts), quiet, express, not rough, cost,
+                          lanes, not lane_off)
+                )  # fmt: skip
     return chains
 
 

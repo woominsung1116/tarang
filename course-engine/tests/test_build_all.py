@@ -64,3 +64,22 @@ def test_raw_hash_of_the_zone_list_matches_the_boundary_layers_built_from(ba, tm
         (day / name).write_bytes(name.encode())
     (day / "manifest.json").write_text("{}")
     assert ba.raw_sources(tmp_path)["data/public/zones/raw/police_zone_list/20261201"]["sha256"] == bz.built_from(day)["rawSha256"]
+
+
+def test_practice_places_are_rebuilt_after_the_osm_facilities_and_listed_as_derived(ba):
+    """연습 장소는 OSM 주차장 추출(collect_osm_facilities) 다음, 테스트 앞. pbf 학교·상점 영역을 읽어 osmium이 필요하다."""
+    osm, places = step(ba, "collect_osm_facilities.py"), step(ba, "build_practice_places.py")
+    tests = next(k for k, cmd in enumerate(ba.BUILD) if "pytest" in cmd)
+    assert osm < places < tests and "osmium" in ba.BUILD[places]
+    assert "data/practice_places_korea.json" in ba.DERIVED
+
+
+def test_practice_zones_are_rebuilt_from_scratch_after_the_layers_they_read(ba):
+    """연습 구역 표는 한국 전체 도로 타일·신호·구역 다음, 테스트 앞. 데이터가 바뀌었으니 진행 파일을 버리고 전국을 다시 잰다."""
+    roads = next(k for k, cmd in enumerate(ba.BUILD) if "build_road_layer.py" in " ".join(cmd) and "korea" in cmd)
+    signals = next(k for k, cmd in enumerate(ba.BUILD) if "build_signal_layer.py" in " ".join(cmd) and "korea" in cmd)
+    zones = step(ba, "build_practice_zones.py")
+    tests = next(k for k, cmd in enumerate(ba.BUILD) if "pytest" in cmd)
+    assert max(roads, signals) < zones < tests
+    assert {"--all", "--fresh"} <= set(ba.BUILD[zones])
+    assert "data/practice_zones_korea.json" in ba.DERIVED

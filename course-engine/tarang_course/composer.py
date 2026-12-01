@@ -13,9 +13,11 @@
 """
 
 import heapq
+import math
 from dataclasses import dataclass
 
-from .geo import haversine
+from .geo import bearing, haversine
+from .levels import ROUNDABOUT_EXIT_M, ROUNDABOUT_SAME_ARM_DEG
 from .practice_graph import Chain, Point
 
 STRAIGHT_DEG = 30
@@ -54,6 +56,10 @@ class Loop:
     # 내비 경유지 후보 쌍들(compose_nav_loops만, 먼저 시험할 순서): 세 최단 구간의 이음매 W1·W2를 VIA_AFTER_M 지난 점,
     # VIA_AFTER_M 앞 점, 이음매 그 자리. 이음매 자리는 구성상 최단 경로이고, 앞뒤 점은 교차로 한가운데를 피한 것이다
     via: tuple[tuple[Point, Point], ...] = ()
+    # 연습 길 유형(compose_nav_loops에 rings·prefer_lane을 줄 때만 뜻이 있다): 회전교차로(rings)를 지나 나가는 순환인지(그러면 via 첫
+    # 경유지는 진출 후 ROUNDABOUT_EXIT_M 지점), 차선 변경 연습 사슬(Chain.lane_change)이 가장 길게 이어진 길이
+    roundabout: bool = False
+    lane_m: float = 0.0
 
     def waypoints(self, spacing_m: float, max_points: int = 24) -> list[Point]:
         """시작점 → spacing_m마다 순환 위 점 → 시작점. GraphHopper가 순환을 벗어나 지름길로 가지 않게 촘촘히 찍는다."""
@@ -163,7 +169,7 @@ def _leg(tree: Tree, node: Point, toward: bool = False) -> tuple[Chain, ...]:
 
 def compose_nav_loops(
     chains: dict[Point, list[Chain]], allowed, junction_quiet, lat: float, lon: float, k: Constraints, max_starts: int = 6,
-    max_first: int = 24, signal=None, forbidden=None, expired=None,
+    max_first: int = 24, signal=None, forbidden=None, expired=None, rings=None, prefer_lane: tuple[float, int] | None = None,
 ) -> list[Loop]:  # fmt: skip
     """내비가 따라가는 순환을 직접 만든다: 시작 교차로 S와 두 교차로 W1·W2를 골라 S → W1 → W2 → S를 각각 내비 비용 최단 경로
     (모든 길을 쓰는 그래프에서, Chain.cost)로 잇는다. 차량 내비는 경유지 2개 사이를 최단 경로로 잇기 때문에, 세 구간이 모두
@@ -179,7 +185,14 @@ def compose_nav_loops(
 
     forbidden(교차로, 들어오는 방위, 나가는 방위) → bool(금지 회전 레이어)을 주면 금지된 회전이 든 순환은 만들지 않는다.
     expired() → bool(시간 상한)을 주면 시작 교차로·W1을 바꿀 때마다 확인해, 넘겼으면 그때까지 찾은 순환으로 끝낸다(보통 걸리지 않는
-    안전 장치다. 걸리면 결과가 그만큼 줄어든다)."""
+    안전 장치다. 걸리면 결과가 그만큼 줄어든다).
+
+    연습 길 유형(선택, 주지 않으면 결과가 예전과 같다):
+    - rings: [(중심, 회전교차로 위 교차로 묶음)](소형 회전교차로). W1 후보 맨 앞을 회전교차로에서 나가는 사슬의 끝 교차로로 채우고,
+      회전교차로를 지나 나가는 순환(_ring_exit: 들어온 팔로 되돌아 나가는 한 바퀴는 아니다)을 Loop.roundabout으로 표시해 순위 맨 앞에
+      둔다. 그 순환의 via 첫 경유지는 진출 후 ROUNDABOUT_EXIT_M 지점이다(진출이 W2 앞일 때만 표시한다).
+    - prefer_lane: (이어진 길이 하한 m, 자리 수). 시작점에서 최단 경로로 오는 마지막 차선 변경 연습 사슬(Chain.lane_change)이 하한
+      이상 이어지는 교차로로 W1 후보 앞 자리 수만큼을 채우고, 그만큼 이어지는 순환(Loop.lane_m)을 회전교차로 다음 순위로 둔다."""
     quiet_cache: dict[Point, bool] = {}
 
     def quiet(p: Point) -> bool:
@@ -246,8 +259,12 @@ def compose_nav_loops(
             incoming.setdefault(c.end, []).append(c)
     found: dict[frozenset, Loop] = {}
 
+    lane_min = prefer_lane[0] if prefer_lane else math.inf
+
     def ranked() -> list[Loop]:
-        return distinct_loops(sorted(found.values(), key=lambda x: (x.lefts, round(x.start_offset_m / 100), x.length_m, x.points)))
+        return distinct_loops(
+            sorted(found.values(), key=lambda x: (not x.roundabout, x.lane_m < lane_min, x.lefts, round(x.start_offset_m / 100), x.length_m, x.points))
+        )
 
     for offset, s in starts:
         if expired is not None and expired():
@@ -267,6 +284,16 @@ def compose_nav_loops(
             third = (k.min_m + k.max_m) / 6
             near_third = [w for _, w in sorted((abs(length - third), w) for length, w in reach)]
             firsts = list(dict.fromkeys(w for pair in zip(near_third, far) for w in pair))
+        reachable = {w for _, w in reach}
+        preferred: list[Point] = []
+        if rings:
+            # 회전교차로에서 나가는 사슬의 끝 교차로(거기까지 최단 경로가 회전교차로를 지나 나갈 수 있는 곳)
+            preferred += [c.end for _, nodes in rings for n in sorted(nodes) for c in chains.get(n, ()) if c.end not in nodes and c.end in reachable]
+        if prefer_lane:
+            runs = _lane_runs(out_tree)
+            preferred += [w for w in sorted(runs, key=lambda w: (-runs[w], w)) if runs[w] >= prefer_lane[0] and w in reachable][: prefer_lane[1]]
+        if preferred:
+            firsts = list(dict.fromkeys([*preferred, *firsts]))
         back_legs: dict[Point, tuple[tuple[Chain, ...], frozenset]] = {}  # W2 → (돌아오는 구간, 그 구간이 지나는 교차로)
         found_here = 0
         for w1 in firsts[:max_first]:
@@ -303,9 +330,55 @@ def compose_nav_loops(
                 pts = tuple(p for x in path for p in x.points[:-1])
                 at1, at2 = out_tree[w1][1], out_tree[w1][1] + mid_m
                 via = tuple((_point_after(pts, at1 + d), _point_after(pts, at2 + d)) for d in (VIA_AFTER_M, -VIA_AFTER_M, 0))
-                found[key] = Loop(s, offset, length, t[0], t[1], pts, _chords(chains, path), via)
+                exit_m = _ring_exit(path, rings) if rings else None
+                roundabout = exit_m is not None and exit_m + ROUNDABOUT_EXIT_M < at2 - VIA_AFTER_M
+                if roundabout:
+                    exit_point = _point_after(pts, exit_m + ROUNDABOUT_EXIT_M)
+                    via = tuple((exit_point, w2_point) for _, w2_point in via)
+                lane_m = _lane_length(path) if prefer_lane else 0.0
+                found[key] = Loop(s, offset, length, t[0], t[1], pts, _chords(chains, path), via, roundabout, lane_m)
                 found_here += 1
     return ranked()[: k.limit]
+
+
+def _lane_runs(tree: Tree) -> dict[Point, float]:
+    """최단 경로 나무에서 교차로마다, 거기로 들어오는 차선 변경 연습 사슬(Chain.lane_change)이 끊이지 않고 이어진 길이."""
+    runs: dict[Point, float] = {}
+    for node, (_, _, c) in sorted(tree.items(), key=lambda kv: kv[1][0]):
+        runs[node] = runs.get(c.start, 0.0) + c.length_m if c is not None and c.lane_change else 0.0
+    return runs
+
+
+def _lane_length(path: tuple[Chain, ...]) -> float:
+    """순환에서 차선 변경 연습 사슬이 가장 길게 이어진 길이(닫힌 순환이라 끝과 처음도 잇는다)."""
+    best = run = 0.0
+    for c in path + path:
+        run = run + c.length_m if c.lane_change else 0.0
+        best = max(best, run)
+    return min(best, sum(c.length_m for c in path))
+
+
+def _ring_exit(path: tuple[Chain, ...], rings) -> float | None:
+    """순환이 회전교차로(rings)를 지나 나가는 첫 진출 사슬의 시작 지점까지 거리(m). 들어온 팔과 나간 팔의 방위(중심에서 본)가
+    ROUNDABOUT_SAME_ARM_DEG보다 가까우면(한 바퀴 돌아 들어온 팔로 나감, 사실상 유턴) 세지 않는다. 없으면 None."""
+    n = len(path)
+    at = 0.0
+    for i, out in enumerate(path):
+        for center, nodes in rings:
+            if out.start not in nodes or out.end in nodes:
+                continue
+            j = (i - 1) % n
+            while path[j].start in nodes and path[j].end in nodes and j != i:
+                j = (j - 1) % n  # 회전교차로 안 사슬을 거슬러 들어온 사슬까지
+            into = path[j]
+            if into.end not in nodes or into.start in nodes:
+                continue
+            arm_in = bearing(*center, *into.points[-2])
+            arm_out = bearing(*center, *out.points[1])
+            if abs((arm_in - arm_out + 180) % 360 - 180) >= ROUNDABOUT_SAME_ARM_DEG:
+                return at
+        at += out.length_m
+    return None
 
 
 SAME_LOOP_SHARE = 0.8  # 두 순환이 점의 이 비율 이상을 함께 지나면 같은 코스로 본다(사용자 눈에는 같은 블록을 도는 코스다)

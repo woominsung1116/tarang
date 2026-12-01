@@ -1,4 +1,4 @@
-"""코스 서버. 계약: tarang-android/ARCHITECTURE.md 4.2.
+"""코스 서버. 계약: tarang-android/ARCHITECTURE.md 4.2(연습 장소는 4.4).
 
 실행: uv run python -m tarang_course.server   (설정은 TARAANG_* 환경변수, Settings 참고)
 """
@@ -25,7 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import engine
+from . import engine, places, practice
 from .engine import Features, Layers
 from .geo import SignalIndex, haversine
 from .graphhopper import GraphHopperClient, UpstreamUnavailable
@@ -39,6 +39,10 @@ log = logging.getLogger("tarang_course")
 
 COURSE_PARAMS = {"lat", "lon", "level", "count", "focus"}
 ROUTE_PARAMS = {"fromLat", "fromLon", "toLat", "toLon"}
+PLACE_PARAMS = {"lat", "lon", "limit"}
+NO_COURSE = ("NO_COURSE", "이 위치에서 만들 수 있는 코스가 없습니다")
+NO_ROUTE = ("NO_COURSE", "두 지점 사이 경로를 찾을 수 없습니다")
+NO_PLACE = ("NO_PLACE", "근처에 추천할 연습 장소가 없습니다")
 # focus에 쓸 수 있는 기술(ARCHITECTURE.md 4.1 skill 값)
 FOCUS_SKILLS = {
     "RIGHT_TURN", "LEFT_TURN_SIGNALIZED", "LEFT_TURN_UNKNOWN", "U_TURN", "ROUNDABOUT", "MERGE", "SCHOOL_ZONE",
@@ -66,6 +70,37 @@ RANGE_RE = re.compile(r"bytes=(\d+)-(\d*)")
 HEALTH_CACHE_S = 5.0  # /healthz의 GraphHopper 확인 결과를 이만큼 재사용한다(헬스체크·외부 호출이 GraphHopper를 두드리지 않게)
 LOG_DECIMALS = 2  # 로그의 좌표는 약 1km(소수 2자리)로만. 출발·도착 쌍은 집·회사가 될 수 있다
 ORIGIN_DECIMALS = 3  # 약 100m. 앱도 이 자리수로 보낸다(ARCHITECTURE.md 7장 19)
+
+
+@dataclass(frozen=True)
+class Switch:
+    """동작 스위치 하나(레이어가 아닌 설정). SWITCHES 표 하나에서 features_of, LayerSpec.required_by, 기동 로그·/internal/status의
+    settings, 골든 끔 목록(tests/test_golden_responses.py), compose 시험(tests/test_layers.py)을 만든다."""
+
+    setting: str  # Settings 필드. 환경변수는 TARAANG_ + 대문자
+    feature: str | None  # 같은 값을 받는 engine.Features 칸. None이면 프로세스 전체 설정(엔진 묶음에 들지 않는다)
+    default: Any  # 기본값(Settings 필드 기본값과 같다, tests/test_layers.py가 본다)
+    layer: str = ""  # 켜려면 있어야 하는 레이어(LAYERS의 Settings 필드). 없이 켜면 기동 실패
+    optional: bool = False  # 기본 끔 선택 스위치(켜면 응답이 바뀔 수 있다). 골든은 이것을 모두 끈 응답과 바이트까지 같다
+    deploy: bool = False  # compose·.env.example로 넘긴다(기본 끔 "0")
+    convert: Callable[[Any], Any] | None = None  # 설정 값 → Features 값(None이면 그대로)
+    # 켜면 layer 폴더 안에 있어야 하는 파일(1행 이상). 없거나 0행이면 기동 실패(check_switch_files): 폴더만 있으면 조용히 꺼진 채 돈다
+    files: tuple[str, ...] = ()
+
+
+# 서버 스위치의 단일 출처. 새 스위치는 여기 한 줄과 Settings 필드(엔진이 쓰면 engine.Features 칸, 배포하면 compose·.env.example)에 더한다
+SWITCHES: tuple[Switch, ...] = (
+    Switch("nav_follow", "nav_follow", "required", convert=lambda v: v != "off"),
+    Switch("compose_levels", "compose_levels", "1,2,3", convert=lambda v: compose_levels(v)),
+    Switch("left_penalty_s", "left_penalty_s", 0.0, optional=True),
+    Switch("speed_limits", "speed_limits", True),
+    Switch("facility_ranking", "facility_ranking", False, "facilities_dir", optional=True, deploy=True),
+    Switch("multi_lane_practice", "multi_lane_practice", False, optional=True, deploy=True),
+    Switch("roundabout_practice", "roundabout_practice", False, "facilities_dir", optional=True, deploy=True, files=("roundabouts.json",)),
+    Switch("practice_zones", "practice_zones", False, "practice_zones_file", optional=True, deploy=True),
+    Switch("narrow_road_rules", None, False, optional=True),
+    Switch("school_zone_buffer_m", None, float(DEFAULT_BUFFER_M)),
+)
 
 
 @dataclass(frozen=True)
@@ -109,6 +144,15 @@ class Settings:
     # 시설 순위 보탬(engine.facility_ranker): 1·2단계에서 같은 위반 안의 순서를 시설로 바꾼다(감속 시설 선호, 신호 없는 횡단보도가
     # 많은 길·속도 단속 카메라는 뒤로). 기본 끔. 켜려면 facilities_dir가 있어야 한다. 근거·실측은 README 3장
     facility_ranking: bool = False
+    # 3단계 연습 길 유형(README 3장, docs/research/PRACTICE_PLACES_20261201.md 5.1·5.2). 모두 기본 끔.
+    # multi_lane_practice: 편도 2차로 차선 변경 구간(300m 이상)이 든 코스를 먼저, 구성기 W1 일부를 그 사슬 끝으로
+    multi_lane_practice: bool = False
+    # roundabout_practice: 소형 회전교차로(1차로·mini) 통과 순환을 먼저 만들고 다차로 회전교차로 코스는 뒤로. facilities_dir 필요
+    roundabout_practice: bool = False
+    # practice_zones: 2단계 조건 충족 후보가 0개일 때만 10km 안 연습 구역(신호 잘 갖춘 격자 칸)에서 한 번 더 구성. practice_zones_file 필요
+    practice_zones: bool = False
+    # 2단계 연습 구역 표(data/practice_zones_korea.json, scripts/build_practice_zones.py). 빈 값(기본)이면 끔
+    practice_zones_file: str = ""
     # 차량 내비에 코스를 넘기는 흐름인지. required(기본): 내비 일치도를 재서 고르고 경고한다. off: 타랑이 길 안내를 직접 하므로
     # 내비 일치를 보지 않는다(확인 요청 없음, "내비 안내가 코스와 다를 수 있어요" 경고 없음)
     nav_follow: str = "required"
@@ -127,6 +171,9 @@ class Settings:
     # 제한속도(speedLimits)에만 쓰는 도로 타일 폴더. 빈 값(기본)이면 코스 선택에 쓰는 도로 레이어(roads_file)로 만든다.
     # 관측 제한속도가 더 많이 채워진 타일을 코스 선택에는 영향 없이 쓸 때 준다
     speed_roads_file: str = ""
+    # 1단계 연습 장소 레이어(data/practice_places_korea.json, scripts/build_practice_places.py). 빈 값(기본)이면 GET /v1/practice-places가
+    # 404 NO_PLACE다. 주면 기동 때 읽고 형식 버전을 모르거나 깨졌으면 기동 실패(places.from_document)
+    practice_places_file: str = ""
     school_zone_buffer_m: float = float(DEFAULT_BUFFER_M)  # 시설 중심 원 반경. 300이면 부산대 앞 순환 코스가 막힌다
     # 동시에 만드는 서로 다른 (출발지, 단계) 수. 넘치면 바로 503으로 돌려보낸다. 생성 1건이 GraphHopper 요청
     # 24–48개 + 내비 확인 최대 240개이고 모든 생성이 GraphHopper 동시 요청 8개를 나눠 쓴다. 근거는 README 2장 부하 상한
@@ -136,7 +183,7 @@ class Settings:
     # GraphHopper 탓 503은 키별로 잠깐 기억한다. 앱 재시도·여러 사용자가 죽은 경로 엔진에 요청을 쌓지 않게
     negative_ttl_s: float = 10.0
     # 접속자별 한도. 프록시(Caddy)가 덮어쓴 이 헤더의 값(접속자 IP)으로 센다. 헤더가 없는 직접 호출(로컬 개발·테스트)은 세지 않는다.
-    # 접속자당 동시 생성 1개, client_window_s 동안 /v1 요청 client_max_requests개. 넘으면 429 RATE_LIMITED + Retry-After
+    # 접속자당 동시 생성 종류별 1개(코스 생성·연습 장소, slot_kind), client_window_s 동안 /v1 요청 client_max_requests개. 넘으면 429 RATE_LIMITED + Retry-After
     client_ip_header: str = "X-Real-IP"
     client_max_requests: int = 30
     client_window_s: float = 60.0
@@ -235,8 +282,10 @@ class TTLCache:
         self._data.move_to_end(key)
         return value
 
-    def put(self, key: tuple, value: Any) -> None:
-        self._data[key] = (self.clock() + self.ttl_s, value)
+    def put(self, key: tuple, value: Any, ttl_s: float | None = None) -> None:
+        """ttl_s: 이 항목만 더 짧게(None이면 ttl_s 그대로). 설정 TTL보다 길게는 두지 않는다."""
+        ttl = self.ttl_s if ttl_s is None else min(ttl_s, self.ttl_s)
+        self._data[key] = (self.clock() + ttl, value)
         self._data.move_to_end(key)
         while len(self._data) > self.max_entries:
             self._data.popitem(last=False)
@@ -249,7 +298,9 @@ class ClientLimiter:
         self.max_requests, self.window_s, self.table_max, self.clock = max_requests, window_s, table_max, clock
         self._salt = os.urandom(16)
         self.windows: OrderedDict[str, list[float]] = OrderedDict()  # 접속자 → [창 시작, 요청 수]
-        self.active: dict[str, int] = {}  # 접속자 → 진행 중인 생성 수(전역 max_inflight가 크기를 묶는다)
+        # (접속자, 종류) → 진행 중인 생성 수(전역 max_inflight가 크기를 묶는다). 종류는 slot_kind: 코스 생성(코스·목표 경로)과 연습 장소를
+        # 따로 센다(장소 요청이 코스 슬롯을 막아 429가 나면 앱은 10초 동안 코스까지 서버를 부르지 않는다)
+        self.active: dict[tuple[str, str], int] = {}
 
     def client_id(self, raw: str | None) -> str | None:
         """프록시가 넣은 값. 쉼표로 여러 개면(직접 붙인 위조 앞부분) 마지막 값만 쓴다."""
@@ -338,6 +389,11 @@ def parse_focus(raw: str) -> frozenset[str] | None:
     if any(n not in FOCUS_SKILLS for n in names):
         return None
     return frozenset(names)
+
+
+def slot_kind(key: tuple) -> str:
+    """접속자당 동시 생성 1개를 세는 종류: 연습 장소("places")와 코스 생성(나머지: 코스·목표 경로 분해·목표 코스)."""
+    return "places" if key[0] == "places" else "courses"
 
 
 def url_host(url: str) -> str:
@@ -514,18 +570,29 @@ def _count(value) -> int:
 
 
 @dataclass(frozen=True)
+class ServerLayers:
+    """엔진(코스 생성)이 쓰지 않고 서버 엔드포인트만 쓰는 레이어. 칸은 LAYERS 표가 engine.Layers와 같은 방식으로 채운다."""
+
+    practice_places: Any = None  # 연습 장소(places.PracticePlaces): GET /v1/practice-places
+
+
+@dataclass(frozen=True)
 class LayerSpec:
     """레이어 설정 하나. LAYERS 표 하나에서 설정 검증(Settings), 읽기(load_layers), 크기·파일(기동 로그와 /internal/status)을 만든다."""
 
     setting: str  # Settings 필드(경로). 환경변수는 TARAANG_ + 대문자(호스트 .env는 TARANG_ + 대문자, deploy/compose.base.yaml)
-    into: str  # 채우는 engine.Layers 칸. 같은 칸에 여럿이면 표 순서대로 앞 값에 더한다(신호 + 공공 신호등 + 신호 교차로)
+    into: str  # 채우는 engine.Layers(또는 ServerLayers) 칸. 같은 칸에 여럿이면 표 순서대로 앞 값에 더한다(신호 + 공공 신호등 + 신호 교차로)
     load: Callable[[Any, Path, "Settings"], Any]  # (그 칸의 지금 값, 경로, 설정) → 새 값
     size_key: str = ""  # 기동 로그·/internal/status layers의 크기 이름. 빈 값이면 따로 내지 않는다(앞 레이어에 더해진 것)
     size: Callable[[Any], int] = _count  # (그 칸의 값) → 크기. 0이면 그 레이어가 실리지 않은 것이다
     # True: 선택 레이어. 빈 값이면 끔, 데이터 폴더(data/) 아래 경로만, 지정했는데 없거나 깨졌으면 기동 실패(조용히 꺼진 채 돌지 않게).
     # False: 기본 레이어. 경로가 늘 있고, 파일이 없으면 경고만 남기고 그 기능 없이 뜬다
     optional: bool = True
-    required_by: tuple[str, ...] = ()  # 이 레이어가 있어야 켤 수 있는 스위치(Settings 필드). 없이 켜면 기동 실패
+
+    @property
+    def required_by(self) -> tuple[str, ...]:
+        """이 레이어가 있어야 켤 수 있는 스위치(SWITCHES의 layer). 없이 켜면 기동 실패."""
+        return tuple(s.setting for s in SWITCHES if s.layer == self.setting)
 
 
 def _facility_points(store) -> int:
@@ -536,8 +603,8 @@ def _boundary_count(zones) -> int:
     return len(zones.boundaries) if isinstance(zones, BoundedZoneLayer) else 0
 
 
-# 서버가 읽는 레이어의 단일 출처. 새 레이어는 여기 한 줄과 engine.Layers 칸, Settings 필드, (선택이면) compose·.env.example에
-# 더한다(tests/test_layers.py가 서로 맞는지 본다)
+# 서버가 읽는 레이어의 단일 출처. 새 레이어는 여기 한 줄과 engine.Layers(엔진이 쓰지 않으면 ServerLayers) 칸, Settings 필드,
+# (선택이면) compose·.env.example에 더한다(tests/test_layers.py가 서로 맞는지 본다)
 LAYERS: tuple[LayerSpec, ...] = (
     LayerSpec("signals_file", "signals", lambda _, path, s: base_signals(path), "signals", optional=False),
     LayerSpec("extra_signals_file", "signals", lambda index, path, s: with_vehicle_signals(index, path)),
@@ -549,10 +616,15 @@ LAYERS: tuple[LayerSpec, ...] = (
     ),
     LayerSpec("roads_file", "roads", lambda _, path, s: load_roads(path), "road_ways", optional=False),
     LayerSpec("turns_file", "turn_rules", lambda _, path, s: load_turn_rules(path), "turn_rules"),
-    LayerSpec("facilities_dir", "facilities", lambda _, path, s: load_facilities(path), "facilities", _facility_points,
-              required_by=("facility_ranking",)),
+    LayerSpec("facilities_dir", "facilities", lambda _, path, s: load_facilities(path), "facilities", _facility_points),
     LayerSpec("speed_roads_file", "speed_roads", lambda _, path, s: load_road_layer(path), "speed_road_ways"),
+    LayerSpec("practice_places_file", "practice_places", lambda _, path, s: places.read_places(path), "practice_places"),
+    LayerSpec("practice_zones_file", "practice_zones", lambda _, path, s: load_practice_zones(path, s), "practice_zone_cells"),
 )  # fmt: skip
+
+# 2단계 연습 구역 표(practice_zones_file)가 읽은 입력 레이어. 표 머리 builtFrom.inputs에 설정마다 sha256을 적고(scripts/
+# build_practice_zones.py), practice_zones를 켜면 기동 때 지금 설정의 파일과 비교한다(zone_inputs)
+ZONE_INPUTS = ("signals_file", "extra_signals_file", "crossroad_signals_file", "turns_file", "roads_file")
 
 
 def layer_path(spec: LayerSpec, settings: "Settings") -> Path | None:
@@ -560,19 +632,56 @@ def layer_path(spec: LayerSpec, settings: "Settings") -> Path | None:
     return data_path(value, spec.setting) if spec.optional else Path(value)
 
 
-def load_layers(settings: "Settings") -> Layers:
-    """LAYERS 표 순서대로 읽어 한 묶음으로. 선택 레이어가 비었으면 그 칸은 기본값(없음) 그대로."""
-    values = {f.name: getattr(Layers(), f.name) for f in fields(Layers)}
+def file_digest(path: Path | None) -> str | None:
+    """파일 sha256. 폴더(도로 타일 roads_korea/)는 그 index.json(타일 목록·만든 날짜). 꺼져 있거나 없으면 None."""
+    if path is None:
+        return None
+    path = path / "index.json" if path.is_dir() else path
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def zone_inputs(settings: "Settings") -> dict[str, str | None]:
+    """연습 구역 표 입력 레이어(ZONE_INPUTS)마다 지금 설정이 가리키는 파일의 sha256(꺼져 있거나 없으면 None)."""
+    specs = {spec.setting: spec for spec in LAYERS}
+    return {name: file_digest(layer_path(specs[name], settings)) for name in ZONE_INPUTS}
+
+
+def load_practice_zones(path: Path, settings: "Settings"):
+    """연습 구역 표. 스위치(practice_zones)가 켜져 있으면 표를 만든 입력 레이어(builtFrom.inputs)가 지금 설정의 파일과 같아야 한다.
+    다르면 ValueError(기동 실패): 다른 신호·도로로 잰 순환 수로 구역을 고르지 않게."""
+    zones = practice.PracticeZones.load(path)
+    if settings.practice_zones:
+        built = (zones.meta.get("builtFrom") or {}).get("inputs")
+        if not isinstance(built, dict):
+            raise ValueError("연습 구역 표에 입력 레이어 해시(builtFrom.inputs)가 없습니다. scripts/build_practice_zones.py로 다시 만드세요")
+        now = zone_inputs(settings)
+        stale = [name for name in ZONE_INPUTS if built.get(name) != now[name]]
+        if stale:
+            raise ValueError(f"연습 구역 표를 만든 레이어가 지금 설정과 다릅니다({', '.join(stale)}). scripts/build_practice_zones.py로 다시 만드세요")
+    return zones
+
+
+def load_layers(settings: "Settings", bundle: type = Layers):
+    """LAYERS 표 순서대로 읽어 한 묶음(bundle: engine.Layers 또는 ServerLayers)으로. 그 묶음의 칸을 채우는 줄만 읽는다.
+    선택 레이어가 비었으면 그 칸은 기본값(없음) 그대로."""
+    values = {f.name: getattr(bundle(), f.name) for f in fields(bundle)}
     for spec in LAYERS:
-        path = layer_path(spec, settings)
+        path = layer_path(spec, settings) if spec.into in values else None
         if path is not None:
             values[spec.into] = spec.load(values[spec.into], path, settings)
-    return Layers(**values)
+    return bundle(**values)
 
 
-def layer_sizes(layers: Layers) -> dict[str, int]:
+def layer_sizes(*bundles) -> dict[str, int]:
     """읽어 둔 레이어 크기(기동 로그와 /internal/status). 0이면 그 레이어가 실리지 않은 것이다."""
-    return {spec.size_key: spec.size(getattr(layers, spec.into)) for spec in LAYERS if spec.size_key}
+    owner = {f.name: b for b in bundles for f in fields(b)}
+    return {spec.size_key: spec.size(getattr(owner[spec.into], spec.into)) for spec in LAYERS if spec.size_key}
 
 
 def layer_files(settings: "Settings") -> dict[str, str]:
@@ -588,20 +697,34 @@ def layer_files(settings: "Settings") -> dict[str, str]:
     return out
 
 
+def check_switch_files(settings: "Settings") -> None:
+    """켠 스위치가 쓰는 레이어 폴더 안 파일(Switch.files)이 있고 1행 이상인지. 아니면 ValueError(기동 실패)."""
+    from .facilities import PointLayer
+
+    specs = {spec.setting: spec for spec in LAYERS}
+    for s in SWITCHES:
+        if not (s.files and getattr(settings, s.setting)):
+            continue
+        folder = layer_path(specs[s.layer], settings)
+        for name in s.files:
+            path = folder / name if folder is not None else None
+            if path is None or not path.is_file() or len(PointLayer.load(path)) == 0:
+                raise ValueError(f"TARAANG_{s.setting.upper()}은 TARAANG_{s.layer.upper()} 안에 {name}(1행 이상)이 있어야 합니다")
+
+
 def features_of(settings: "Settings") -> Features:
-    """설정 → 엔진 스위치 묶음. 모든 요청 경로(코스·목표 코스·데우기)가 이것 하나를 쓴다."""
-    return Features(
-        nav_follow=settings.nav_follow != "off", compose_levels=compose_levels(settings.compose_levels),
-        left_penalty_s=settings.left_penalty_s, speed_limits=settings.speed_limits, facility_ranking=settings.facility_ranking,
-    )  # fmt: skip
-
-
-# 기동 로그·/internal/status에 남기는 스위치: 엔진 스위치(engine.Features와 같은 이름의 설정)와 프로세스 전체 설정
-PROCESS_SWITCHES = ("narrow_road_rules", "school_zone_buffer_m")
+    """설정 → 엔진 스위치 묶음(SWITCHES 표의 feature 칸). 모든 요청 경로(코스·목표 코스·연습 장소·데우기)가 이것 하나를 쓴다."""
+    values = {}
+    for s in SWITCHES:
+        if s.feature:
+            value = getattr(settings, s.setting)
+            values[s.feature] = s.convert(value) if s.convert else value
+    return Features(**values)
 
 
 def switch_values(settings: "Settings") -> dict[str, Any]:
-    return {name: getattr(settings, name) for name in [f.name for f in fields(Features)] + list(PROCESS_SWITCHES)}
+    """기동 로그·/internal/status에 남기는 스위치 값(SWITCHES 표 전부)."""
+    return {s.setting: getattr(settings, s.setting) for s in SWITCHES}
 
 
 def create_app(settings: Settings | None = None, client: GraphHopperClient | None = None) -> FastAPI:
@@ -613,7 +736,9 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         # 좁은 길 규칙은 도로 레이어를 읽기 전에 정한다(프로세스 전체에 적용되는 값이다)
         roads_module.NARROW_ROAD_RULES = settings.narrow_road_rules
         # 지정한 선택 레이어가 없거나 깨졌으면 여기서 예외가 나 서버가 뜨지 않는다(조용히 꺼진 채 돌지 않는다)
+        check_switch_files(settings)
         app.state.layers = load_layers(settings)
+        app.state.server_layers = load_layers(settings, ServerLayers)
         app.state.features = features_of(settings)
         app.state.cache = TTLCache(settings.cache_ttl_s, settings.cache_max_entries)
         app.state.failures = TTLCache(settings.negative_ttl_s, settings.cache_max_entries)
@@ -628,7 +753,7 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
             "startup",
             extra={
                 "fields": {
-                    **layer_sizes(app.state.layers),
+                    **layer_sizes(app.state.layers, app.state.server_layers),
                     **layer_files(settings),
                     **switch_values(settings),
                     "warmup_points": len(warmup_points(settings.warmup)),
@@ -733,7 +858,7 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         if host not in ("127.0.0.1", "::1") or request.headers.get(settings.client_ip_header) is not None:
             return error(404, "NOT_FOUND", "없는 경로입니다")
         state = request.app.state
-        return {"layers": layer_sizes(state.layers), "files": layer_files(settings), "settings": switch_values(settings), "warm": state.warm}
+        return {"layers": layer_sizes(state.layers, state.server_layers), "files": layer_files(settings), "settings": switch_values(settings), "warm": state.warm}
 
     @app.get("/v1/courses")
     async def courses(
@@ -792,7 +917,7 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
             state = request.app.state
             return await engine.route_skills(state.client, state.layers, origin, destination)
 
-        return await _serve(request.app.state, key, make, fields_, request.state.client)
+        return await _serve(request.app.state, key, make, fields_, request.state.client, NO_ROUTE)
 
     @app.get("/v1/goal-course")
     async def goal_course(
@@ -820,14 +945,49 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
             nav_deadline = asyncio.get_running_loop().time() + settings.nav_deadline_s
             return await engine.goal_course(state.client, state.layers, origin, destination, nav_deadline, features=state.features)
 
-        return await _serve(request.app.state, key, make, fields_, request.state.client)
+        return await _serve(request.app.state, key, make, fields_, request.state.client, NO_ROUTE)
+
+    @app.get("/v1/practice-places")
+    async def practice_places(
+        request: Request,
+        lat: Annotated[float, Query(ge=33, le=39)],
+        lon: Annotated[float, Query(ge=124, le=132)],
+        limit: Annotated[int, Query(ge=1, le=5)] = 3,
+    ):
+        """1단계 연습 장소(ARCHITECTURE.md 4.4). 입력 검증은 /v1/courses와 같다. 레이어가 꺼져 있거나 근처에 없으면 404 NO_PLACE.
+        캐시·같은 키 합류·동시 생성 상한은 코스와 같다(_serve). limit은 키에 넣지 않는다: 상위 places.MAX_PLACES곳을 만들어 두고
+        limit만큼 잘라 준다. openNow가 시각에 따라 바뀌어 places.CACHE_TTL_S(60초)까지만 캐시하고, 접근 경로를 다 검사하지 못한
+        결과는 캐시하지 않는다."""
+        if not _params_ok(request, PLACE_PARAMS):
+            return error(400, "INVALID_ARGUMENT", "모르는 인자나 중복 인자가 있습니다")
+        store = request.app.state.server_layers.practice_places
+        if store is None:
+            return error(404, *NO_PLACE)
+        lat, lon = round(lat, ORIGIN_DECIMALS), round(lon, ORIGIN_DECIMALS)
+        key = ("places", lat, lon)
+        fields_ = {"lat": round(lat, LOG_DECIMALS), "lon": round(lon, LOG_DECIMALS), "limit": limit}
+
+        async def make() -> places.Recommendation:
+            state = request.app.state
+            return await places.recommend(
+                state.client, state.layers, store, lat, lon, approach_timeout_s=settings.nav_deadline_s, features=state.features
+            )
+
+        result = await _serve(
+            request.app.state, key, make, fields_, request.state.client, NO_PLACE, cache_if=lambda r: r.complete, ttl_s=places.CACHE_TTL_S
+        )
+        if isinstance(result, JSONResponse):
+            return result
+        return result.body(limit)
 
     def _params_ok(request: Request, allowed: set[str]) -> bool:
         keys = [k for k, _ in request.query_params.multi_items()]
         return not (set(keys) - allowed) and len(keys) == len(set(keys))
 
-    async def _serve(state, key: tuple, make, fields_: dict, client: str | None = None):
-        """캐시 → 같은 키 합류 → 접속자당 동시 생성 1개 → 동시 생성 상한 → 생성. 오류는 4.2 오류 형식 응답으로 바꾼다."""
+    async def _serve(state, key: tuple, make, fields_: dict, client: str | None = None, not_found: tuple[str, str] = NO_COURSE,
+                     cache_if: Callable[[Any], bool] = lambda _: True, ttl_s: float | None = None):  # fmt: skip
+        """캐시 → 같은 키 합류 → 접속자당 동시 생성 종류별 1개 → 동시 생성 상한 → 생성. 오류는 4.2 오류 형식 응답으로 바꾼다.
+        not_found: 결과가 없을 때(engine.NoCourse) 404의 (코드, 문구). cache_if: 결과를 캐시할지(기본 늘). ttl_s: 캐시 TTL 상한(None이면 설정값)."""
         cached = state.cache.get(key)
         if cached is not None:
             log.info("cache_hit", extra={"fields": {"kind": key[0], **fields_}})
@@ -835,7 +995,8 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
         if state.failures.get(key) is not None:
             log.info("negative_cache_hit", extra={"fields": {"kind": key[0], **fields_}})
             return error(503, "UPSTREAM_UNAVAILABLE", "경로 엔진에 연결할 수 없습니다")
-        if key not in state.inflight and client is not None and state.limiter.active.get(client):
+        slot = (client, slot_kind(key)) if client is not None else None
+        if key not in state.inflight and slot is not None and state.limiter.active.get(slot):
             # 한 접속자가 서로 다른 좌표로 전역 생성 슬롯을 독점하지 못하게. 같은 키 합류는 새 생성이 아니라 허용
             log.warning("client_limited", extra={"fields": {"kind": key[0], "reason": "concurrent"}})
             return rate_limited(2)
@@ -843,7 +1004,7 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
             log.warning("busy", extra={"fields": {"kind": key[0], **fields_, "inflight": len(state.inflight)}})
             return error(503, "UPSTREAM_UNAVAILABLE", "잠시 후 다시 시도해 주세요")
         try:
-            return await asyncio.shield(_once(state, key, make, client))
+            return await asyncio.shield(_once(state, key, make, slot, cache_if, ttl_s))
         except UpstreamUnavailable as e:
             log.warning("upstream_unavailable", extra={"fields": {"kind": key[0], **fields_, "reason": type(e).__name__}})
             state.failures.put(key, True)
@@ -858,15 +1019,14 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
             return error(500, "INTERNAL", "서버 오류")
         except engine.NoCourse:
             log.info("no_course", extra={"fields": {"kind": key[0], **fields_}})
-            if key[0] in ("route", "goal"):
-                return error(404, "NO_COURSE", "두 지점 사이 경로를 찾을 수 없습니다")
-            return error(404, "NO_COURSE", "이 위치에서 만들 수 있는 코스가 없습니다")
+            return error(404, *not_found)
 
-    def _once(state, key: tuple, make, client: str | None = None) -> asyncio.Task:
-        """같은 키의 동시 요청은 생성 작업 하나를 함께 기다린다. 앱 재시도가 GraphHopper 요청을 불리지 않게."""
+    def _once(state, key: tuple, make, client: tuple[str, str] | None = None, cache_if: Callable[[Any], bool] = lambda _: True,
+              ttl_s: float | None = None) -> asyncio.Task:  # fmt: skip
+        """같은 키의 동시 요청은 생성 작업 하나를 함께 기다린다. 앱 재시도가 GraphHopper 요청을 불리지 않게. client: (접속자, 종류) 슬롯."""
         task = state.inflight.get(key)
         if task is None:
-            task = asyncio.create_task(_make_and_cache(state, key, make))
+            task = asyncio.create_task(_make_and_cache(state, key, make, cache_if, ttl_s))
             state.inflight[key] = task
             task.add_done_callback(lambda _: state.inflight.pop(key, None))
             if client is not None:
@@ -883,9 +1043,10 @@ def create_app(settings: Settings | None = None, client: GraphHopperClient | Non
                 task.add_done_callback(release)
         return task
 
-    async def _make_and_cache(state, key: tuple, make):
+    async def _make_and_cache(state, key: tuple, make, cache_if: Callable[[Any], bool], ttl_s: float | None):
         result = await asyncio.wait_for(make(), timeout=settings.deadline_s)
-        state.cache.put(key, result)
+        if cache_if(result):
+            state.cache.put(key, result, ttl_s)
         return result
 
     return app

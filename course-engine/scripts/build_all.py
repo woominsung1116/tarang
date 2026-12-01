@@ -47,6 +47,10 @@ BUILD = [
     ["uv", "run", "--with", "osmium", "python", "scripts/collect_osm_facilities.py"],
     ["uv", "run", "--with", "pyproj", "python", "scripts/build_facility_layers.py"],
     ["uv", "run", "--with", "pyproj", "python", "scripts/build_zone_boundaries.py"],
+    # 2단계 연습 구역 표(도로 타일·신호·구역·회전 규칙을 읽는다. 전국 처음부터, README 3장 "연습 길 유형" D에 걸린 시간)
+    ["uv", "run", "python", "scripts/build_practice_zones.py", "--all", "--fresh"],
+    # 1단계 연습 장소(표준데이터 주차장 원문 + OSM 주차장 추출 + pbf 학교·상점·군사 영역, 약 40초)
+    ["uv", "run", "--with", "osmium", "python", "scripts/build_practice_places.py"],
     ["uv", "run", "python", "scripts/build_demo_courses.py"],
     ["uv", "run", "python", "scripts/build_replays.py"],
     ["uv", "run", "python", "scripts/check_waypoints.py"],
@@ -72,6 +76,8 @@ DERIVED = [
     "data/roads_korea_v2/index.json",
     "data/roads_korea_v3/index.json",
     "data/turn_restrictions_korea.json",
+    "data/practice_zones_korea.json",  # 2단계 연습 구역 표(선택 레이어, git에 있다. 진행 파일 .progress.jsonl은 넣지 않는다)
+    "data/practice_places_korea.json",  # 연습 장소(선택 레이어 TARAANG_PRACTICE_PLACES_FILE, git에 있다)
     "data/signals_crossroads.json",  # git에 있다. 원문 수집에 서비스키가 필요해 BUILD에 넣지 않는다(README 6장)
     *(f"data/facilities_korea/{name}.json" for name in (
         "speed_bumps", "crossings", "cameras", "parking", "signs", "public_signals", "oneway_roads",

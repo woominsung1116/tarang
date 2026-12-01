@@ -96,9 +96,10 @@ assets/map 내장 지도·스타일·글리프(8.1), tools/map 스타일 생성 
 - `path`, `waypoints`는 `[lat, lon]` 배열.
 - `dataNotes`는 운전자에게 필요한 코스 안내만이고 보통 `[]`다(엔진 사정 설명은 넣지 않는다: 8장 보이는 문장 규칙). 앱은 코스 상세 회전 지점 아래, 안전 고지 바로 위에 작은 글씨로 서버 문구 그대로 그린다. `attributions`(선택)는 그 지역에 해당하는 레이어 출처 표기이고 맨 끝은 늘 OSM 표기다. 둘 다 서버 문구 그대로이고 앱은 200자 이하·앞 10개만 받아 그 응답의 모든 코스(`Course.dataNotes`, `Course.attributions`)와 세션·목표 스냅샷에 붙인다. `attributions`가 없는 옛 응답(옛 캐시, `demo_pnu.json`)은 출처가 `dataNotes`에 섞여 있고, 앱은 문구로 추측해 가르지 않는다(번들은 재생성으로 새 형식이 된다). 화면은 `attributions`를 그리지 않는다.
 - 코스의 선택 필드 `facilities`(서버가 시설 레이어를 켰고 코스가 지나는 시설이 있을 때만): `{"speedBumps":[{"lat","lon","alongM"}], "speedCameras":[{"lat","lon","alongM","speedLimitKmh"}], "unsignalizedCrossings":[{"lat","lon","alongM"}]}`. `alongM`은 코스 출발점부터의 진행 거리(m, 정수)이고 목록은 `alongM` 오름차순, 종류마다 최대 40개다(같은 시설을 두 번 지나면 두 항목). 없는 종류는 키가 없고 셋 다 없으면 필드 자체가 없다. `speedCameras`는 제한속도(km/h)를 아는 단속 카메라만. 레이어에 있는 것만 안다: 목록에 없다고 그 시설이 없는 것은 아니므로 앱은 "없음"을 단정하는 문장을 만들지 않는다.
-- 코스의 선택 필드 `speedLimits`(구간별 제한속도, 순환 코스와 `/v1/goal-course` 모두. 서버가 아는 구간이 있을 때만): `[{"fromM": 0, "toM": 412, "kmh": 30, "source": "observed"}]`. `fromM`·`toM`은 코스 출발점부터의 진행 거리(m, 정수, `maneuvers[].distanceFromStartM`과 같은 기준)이고 오름차순·겹침 없음, 최대 60구간이다. 모르는 구간은 빠져 있어 코스 전체를 덮지 않는다. `source`: `observed`(도로 데이터의 관측값: OSM maxspeed·표준노드링크) / `estimated`(이면도로 30·간선 50 같은 어림값) / `zone_estimated`(어린이보호구역을 시설 주변 원으로 어림한 구간의 구역 제한속도. 실제 구역 경계 자료가 생기면 `zone`이 추가된다). 앱은 모르는 `source` 값을 `estimated`처럼 다룬다.
+- 코스의 선택 필드 `speedLimits`(구간별 제한속도, 순환 코스와 `/v1/goal-course` 모두. 서버가 아는 구간이 있을 때만): `[{"fromM": 0, "toM": 412, "kmh": 30, "source": "observed"}]`. `fromM`·`toM`은 코스 출발점부터의 진행 거리(m, 정수, `maneuvers[].distanceFromStartM`과 같은 기준)이고 오름차순·겹침 없음, 최대 60구간이다. 모르는 구간은 빠져 있어 코스 전체를 덮지 않는다. `source`: `observed`(도로 데이터의 관측값: OSM maxspeed·표준노드링크) / `estimated`(이면도로 30·간선 50 같은 어림값) / `zone_estimated`(어린이보호구역 구간의 구역 제한속도: 시설 주변 원으로 어림한 구간과, 서버가 실제 경계 레이어를 켰을 때 경계 안 구간을 **모두** 이 값으로 준다. 실제 경계 구간을 따로 가리는 값은 아직 없다). 앱은 모르는 `source` 값을 `estimated`처럼 다룬다.
 - `skill` 값: `RIGHT_TURN, LEFT_TURN_SIGNALIZED, LEFT_TURN_UNKNOWN, U_TURN, ROUNDABOUT, MERGE, SCHOOL_ZONE, UNDERGROUND_PARKING`.
-- `confidence`: 그 지점의 **신호등 데이터** 근거. `VERIFIED`(30m 안에 신호 노드 있음) / `ESTIMATED`(추정) / `UNKNOWN`(정보 없음). 난이도에서 UNKNOWN을 어려운 쪽으로 간주하는 것은 **좌회전·유턴에만** 적용한다(우회전은 신호 유무와 무관하게 기술 자체로 본다).
+- `confidence`: 회전 지점은 그 지점의 **신호등 데이터** 근거. `VERIFIED`(30m 안에 신호 노드 있음) / `ESTIMATED`(추정) / `UNKNOWN`(정보 없음). 난이도에서 UNKNOWN을 어려운 쪽으로 간주하는 것은 **좌회전·유턴에만** 적용한다(우회전은 신호 유무와 무관하게 기술 자체로 본다).
+- `SCHOOL_ZONE` 지점의 `confidence`는 **구역 범위** 근거다: `VERIFIED`는 경찰청 보호구역 실제 경계로 잡은 진입(서버가 경계 레이어를 켰을 때), `ESTIMATED`는 학교·유치원 등 시설 주변 원(기본 150m)으로 어림한 진입이다. 신호와는 무관하다.
 - `waypoints`는 NaviHelper `requestRouteWithWaypoints`에 넘길 **최대 2개** 지점(NaviHelper 3.0.5의 `WaypointIndex`가 FIRST/SECOND뿐). 서버가 코스를 내비가 그대로 따르도록 고른다(연습 회전 지점 사이를 강제하는 위치). 마지막 목적지는 `destination`.
 - `destination`(선택, `{"lat","lon"}`): 내비 목적지. 없으면 `origin`으로 본다(순환 코스, 옛 응답·번들·세션 스냅샷). 4단계 목표 코스(편도)는 도착지를 준다. 앱 `Course.destination`의 기본값이 `origin`이라 순환 코스의 내비 요청은 바뀌지 않는다.
 - `id`는 같은 출발지·단계·seed라도 경로가 다르면 달라야 한다(경로 해시 포함). 앱은 주행 시작 시 코스 전체를 세션에 함께 저장하므로 나중에 같은 id가 다른 경로로 바뀌어도 기록은 원래 코스를 보여준다.
@@ -118,8 +119,8 @@ assets/map 내장 지도·스타일·글리프(8.1), tools/map 스타일 생성 
   - 앱 검증: 코스가 1개가 아니거나 level이 4가 아니거나 id가 `L4-G-`로 시작하지 않으면 `BAD_RESPONSE`. 4단계 코스는 회전 지점 한도를 목표 경로 한도(500개)로 본다. 저장할 때 `title`은 목표 이름, `destination`은 반올림 전 도착 좌표(기기 안에만 있음)로 덮어쓴다.
   - 서버가 없을 때(`CourseRepository.goalCourse`): 출발·도착이 번들 시연 목표(`assets/courses/demo_goal.json`)와 200m 안이면 번들을 먼저 쓴다(시연 중 서버가 켜져 있어도 id가 바뀌지 않아 재생 로그와 짝이 맞는다) → 그 밖은 서버 → 실패하면 Err(화면은 직접 적기로, 4단계 탭은 "코스 필요").
 - `GET /healthz` → `{"status":"ok","graphhopper":"ok|down"}`
-- 오류 응답: `{"error":{"code":"INVALID_ARGUMENT|NO_COURSE|UPSTREAM_UNAVAILABLE|INTERNAL|RATE_LIMITED","message":"..."}}`, HTTP 400/404/503/500/429.
-- 요청 한도: 접속자당 동시 코스 생성 1개, `/v1/` 요청 분당 30개. 넘으면 429 `RATE_LIMITED`. 앱은 붐빔으로 보고 10초만 기억한 뒤(3장 서버 실패 기억) 그동안 캐시·번들로 대체한다.
+- 오류 응답: `{"error":{"code":"INVALID_ARGUMENT|NO_COURSE|NO_PLACE|UPSTREAM_UNAVAILABLE|INTERNAL|RATE_LIMITED","message":"..."}}`, HTTP 400/404/503/500/429. `NO_PLACE`(404)는 연습 장소(4.4)에만 나온다.
+- 요청 한도: 접속자당 동시 생성은 종류별로 1개씩이다(코스 생성: `/v1/courses`·`/v1/route-skills`·`/v1/goal-course`, 연습 장소: `/v1/practice-places`. 장소 요청은 코스 생성 슬롯을 쓰지 않는다). `/v1/` 요청은 분당 30개. 넘으면 429 `RATE_LIMITED`. 앱은 붐빔으로 보고 10초만 기억한 뒤(3장 서버 실패 기억) 그동안 캐시·번들로 대체한다.
 - 지도 범위 요청: `/tiles/korea.pmtiles`는 단일 Range만 받고, 한 구간이 1MiB를 넘으면 416.
 
 ### 4.3 리플레이 주행 로그 (`assets/replay/*.json`)
@@ -146,6 +147,53 @@ assets/map 내장 지도·스타일·글리프(8.1), tools/map 스타일 생성 
 - 앱은 로그를 한 번만 읽어 코스 id → 로그 목록을 캐시한다. 홈의 코스 목록은 각 단계 안에서 시연 로그가 있는 코스를 앞에 두고(나머지는 추천 순서 유지, `demoReplayFirst`) "시연 주행 가능" 표시를 붙인다. 서버 없는 배포판에서 첫 코스를 눌렀는데 시연 기록이 없는 일을 막는다.
 - 번들 로그(`course-engine/scripts/build_replays.py`가 만들고, 로그마다 `<이름>.expected.json` 기대 결과): `demo_l1_signal_miss`(1단계), `demo_l2_warning_brake`(2단계), `demo_l4_goal_run1`·`run2`(4단계 내 길), `demo_pt_highlight`(발표 5분용, 1단계 시연과 같은 코스: 기술 예고 → 보호구역 속도 → 깜빡이 누락 → 엔진 경고 약 20초 → 급제동 반복, 약 2분 55초, 중간 정지 없음). 하이라이트는 재생 기록 고르기 창 맨 위에 오고(`UiConfig.PT_HIGHLIGHT_REPLAY`), 홈 "발표용 5분 시연" 행이 그 코스를 시연 코스(`demoCourses`, 출처 DEMO_FAR)로 기억시킨 뒤 상세를 연다. 진행표는 `docs/PT_DEMO_5MIN.md`.
 - 어린이보호구역 **안**은 `caution`에 `{"type":"SCHOOL_ZONE","remainM":0}`이 있는 프레임이다(`remainM > 0`은 접근 중). 실차 NaviHelper도 같은 규칙으로 해석한다.
+
+### 4.4 연습 장소 (1단계, `GET /v1/practice-places`)
+
+초보가 처음 연습할 곳으로 근처의 공영·대형 평면 주차장과 입구가 확인된 공영 지하주차장을 추천한다. 코스(경로)가 아니라 **장소**이고, 코스 응답(4.1)을 건드리지 않는 별도 엔드포인트다. 가는 길은 차량 내비가 안내하고 연습은 도착해서 한다. 서버는 앞 두 곳까지 가는 길이 1단계 조건에 맞는지 검사해 `approach`로 알려 준다(안내용이다: 장소를 빼지 않고 앞 두 곳 안의 순서만 바꾼다).
+
+`GET /v1/practice-places?lat=<위도>&lon=<경도>&limit=<1-5, 기본 3>`
+- 입력 검증은 `/v1/courses`와 같다: 한국 범위(위도 33–39, 경도 124–132), `limit` 1–5, 모르는 인자·중복 인자는 400 `INVALID_ARGUMENT`.
+- 앱 요청: 좌표는 소수 3자리로 반올림, `limit` 3(`CourseRepositoryImpl.PLACE_LIMIT`). 타임아웃·재시도·실패 기억·캐시는 3장.
+
+200 응답:
+
+```json
+{"origin": {"lat": 35.231, "lon": 129.084},
+ "places": [
+   {"id": "pp-<안정적 해시>", "name": "OO공영주차장", "kind": "surface_lot" | "underground_lot",
+    "lat": 35.0, "lon": 129.0,
+    "entrance": {"lat": 35.0, "lon": 129.0} | null,
+    "capacity": 120 | null, "free": true | false | null,
+    "openNow": true | false | null, "hours": "평일 09:00-18:00" | null,
+    "distanceM": 850,
+    "approach": {"distanceM": 1020 | null, "levelOk": false, "warnings": ["가는 길에 큰길이나 어려운 회전이 있어요"]} | null}
+ ],
+ "attributions": ["공공데이터포털(data.go.kr) 전국주차장정보표준데이터", "© OpenStreetMap contributors (ODbL)"]}
+```
+
+서버가 지키는 조건:
+- `places`는 추천 순서로 1–5곳(`limit`까지)이다. 요청 좌표 3km 안에서 평면 먼저 → 거리 구간(1km 안 → 3km 안) → 지금 운영 중(모름은 뒤, 닫힘은 그 뒤) → 무료 → 면수 큰 순(모름은 뒤) → 가까운 순으로 고르고, 접근을 검사한 앞 두 곳 안에서 통과 → 위반 → 검사 불가 순으로 놓는다. 거리 구간이 면수보다 앞인 까닭: 처음 운전하는 사람을 먼 큰 주차장으로 보내지 않는다. 보호구역(어린이·노인·장애인) 안, 학교 바로 옆, 공개가 확인되지 않은 주차장은 추천하지 않는다.
+- 장소가 없으면 404 `{"error": {"code": "NO_PLACE", "message": "..."}}`(3장의 오류 형식). 서버에서 이 기능이 꺼져 있어도 404 `NO_PLACE`다. 검사한 접근이 모두 경로 엔진 장애면 503 `UPSTREAM_UNAVAILABLE`(4.2와 같다).
+- `approach`: 앞 두 곳만 출발지에서 입구(`entrance`가 null이면 장소 점)까지를 코스와 같은 1단계 경로 모델로 검사한 결과다. 상태는 셋이다.
+  - 통과: `levelOk` true, `warnings` `[]`.
+  - 위반: `levelOk` false. 1단계 조건을 벗어나는 길이거나(`distanceM`은 그 길 길이), 1단계 모델로 갈 길이 없다(경로 없음, 확인된 금지 회전: `distanceM` null).
+  - 검사 불가: `approach` null. 셋째 곳부터(검사하지 않음), 그리고 경로 엔진 마감·장애로 검사하지 못한 곳.
+- `approach.warnings`: 0개 또는 1개. 큰길·빠른 길·비보호 좌회전·유턴·회전교차로가 있으면 `가는 길에 큰길이나 어려운 회전이 있어요`, 1단계 모델로 갈 길이 없으면 `가는 길에 어려운 구간이 있을 수 있어요` 한 줄이다(신호 좌회전이 많은 것 같은 엔진 사정은 `levelOk` false뿐이고 문장이 없다). 4.1 `warnings`와 같은 사용자 문장 규칙을 따른다(운전에 필요한 것만, 엔진 사정은 쓰지 않는다).
+- `distanceM`은 출발지에서 장소 점까지 직선거리(m), `approach.distanceM`은 검사한 경로 길이(m)다.
+- `openNow`는 서버 시각(KST) 기준이다. 자정을 넘는 운영 구간의 자정 뒤는 전날 일정으로 본다. 일요일(원문의 공휴일 운영)과 시각을 모르는 날은 null이다. 서버에는 공휴일 달력이 없어 평일 공휴일도 평일로 계산한다.
+- 값: `id`는 `pp-` + 영숫자·`-`·`_`(합 64자 이하), `name`은 1–60자, `hours`는 60자 이하이거나 null이다. 둘 다 서식 문자(Unicode Cf)·제어문자(Cc)가 없다. `capacity`는 정수 1–100,000이거나 null, `free`는 불리언이거나 null, `entrance`는 null이거나 두 좌표가 모두 한국 범위다.
+- 같은 출발지(소수 3자리) 응답은 최대 60초 같다. `limit`이 달라도 같은 추천의 앞부분이다. 접속자당 동시 장소 요청은 1개이고 코스 생성과 따로 센다(4.2 요청 한도).
+- `attributions`는 담긴 장소의 출처다(표준데이터 장소가 있으면 표준데이터, 맨 끝은 늘 OSM).
+
+앱이 지킬 검증 상한(`PracticePlaceJson`. 서버·캐시 응답을 믿지 않는다, 7장 6번):
+- 응답 전체를 오류로: JSON이 아님, `origin`이 한국 범위 밖이거나 숫자가 아님, `places`가 배열이 아니거나 5개 초과.
+- 그 장소만 버림: `id`가 `pp-` + 영숫자·`-`·`_`(합 64자 이하)가 아님, 이름(앞뒤 공백을 뗀 뒤)이 1–60자가 아니거나 Cc·Cf가 있음, 모르는 `kind`, 좌표가 한국 범위 밖이거나 숫자가 아님, `distanceM`이 0–50,000 정수가 아님.
+- 그 필드만 모름(null, 장소는 남긴다): 입구가 한국 범위 밖, 면수가 1–100,000 정수가 아님, 불리언 자리에 다른 값, `hours`가 60자 초과이거나 Cc·Cf가 있음(빈 문자열도 null), `approach` 모양이 틀림(`distanceM` 0–50,000 정수 또는 null, `levelOk` 불리언).
+- `attributions`·`approach.warnings`: 문자열만, 200자 넘는 것은 빼고 앞 10개.
+- 숫자 자리의 문자열, 정수 자리의 소수(120.5)는 틀린 값이다(120.0은 정수). 선택 필드는 없거나 null이면 모름이다. 모르는 필드는 무시한다(4.2 하위 호환).
+
+앱 표시는 5·8장.
 
 ## 5. 피드백 규칙 (IDEA 3.4, 3.6)
 

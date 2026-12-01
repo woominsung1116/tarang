@@ -74,6 +74,14 @@ services:
       # 시설 순위 보탬(0/1, 기본 0). 1이면 TARANG_FACILITIES_DIR가 있어야 한다(없으면 기동 실패)
       TARAANG_FACILITY_RANKING: ${TARANG_FACILITY_RANKING:-0}
       TARAANG_SPEED_ROADS_FILE: ${TARANG_SPEED_ROADS_FILE:-}
+      # 1단계 연습 장소(GET /v1/practice-places). 빈 값이면 그 엔드포인트가 404 NO_PLACE
+      TARAANG_PRACTICE_PLACES_FILE: ${TARANG_PRACTICE_PLACES_FILE:-}
+      # 3단계 연습 길 유형(0/1, 기본 0): 편도 2차로 차선 변경, 소형 회전교차로(TARANG_FACILITIES_DIR 필요)
+      TARAANG_MULTI_LANE_PRACTICE: ${TARANG_MULTI_LANE_PRACTICE:-0}
+      TARAANG_ROUNDABOUT_PRACTICE: ${TARANG_ROUNDABOUT_PRACTICE:-0}
+      # 2단계 연습 구역(0/1, 기본 0). 1이면 TARANG_PRACTICE_ZONES_FILE가 있어야 한다
+      TARAANG_PRACTICE_ZONES: ${TARANG_PRACTICE_ZONES:-0}
+      TARAANG_PRACTICE_ZONES_FILE: ${TARANG_PRACTICE_ZONES_FILE:-}
     volumes:
       # 서버가 읽는 레이어(signals_korea.json, public/zones/korea_*, roads_korea/, tiles/korea.pmtiles). 읽기 전용
       - ${TARANG_DATA:-../data}:/app/data:ro

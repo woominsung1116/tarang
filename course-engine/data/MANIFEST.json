@@ -1,6 +1,6 @@
 {
- "generated": "2026-12-01T06:03:11Z",
- "gitCommit": "b6f0b00e154430300dbe5bf7065b1714a071fe58+dirty",
+ "generated": "2026-12-01T10:36:13Z",
+ "gitCommit": "4fb90f68ae26acdf567b2a73ccc272316f66636f+dirty",
  "osm": {
   "file": "data/south-korea-latest.osm.pbf",
   "source": "Geofabrik south-korea-latest.osm.pbf",
@@ -58,8 +58,8 @@
    "sha256": "52bf4a89942579988cffa5ecf07ec0d93fc62afbbe81777497710382f4a4eff1"
   },
   "data/public/zones/korea_zone_boundaries_v2.geojson": {
-   "bytes": 18117468,
-   "sha256": "d2e245d00970fb885e2ee7524e3d2c5c930f22375bc6ecabae25e4295bde0600"
+   "bytes": 18116486,
+   "sha256": "505cdb7ac7a4f8c071d5afb1cf8e2d8975300f4389d0189f45b0f46180d85dc4"
   },
   "data/roads_korea_v2/index.json": {
    "bytes": 51262,
@@ -72,6 +72,14 @@
   "data/turn_restrictions_korea.json": {
    "bytes": 9954656,
    "sha256": "035f96bf08ff80489e45e217ef742db1c8ca7498464644ae460c57cc483f55da"
+  },
+  "data/practice_zones_korea.json": {
+   "bytes": 41402,
+   "sha256": "fea47506be92a7a94dafaabc430f7b697be4f266f6458e425e937761618c5112"
+  },
+  "data/practice_places_korea.json": {
+   "bytes": 282560,
+   "sha256": "5c2b89f28caabfb952029a913b48bfe014adaf707d4a88035923b2dca6aa01f1"
   },
   "data/signals_crossroads.json": {
    "bytes": 440062,

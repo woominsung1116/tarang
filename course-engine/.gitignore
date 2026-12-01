@@ -5,6 +5,8 @@ data/*
 !data/signals_busan_merged.json
 !data/signals_korea.json
 !data/signals_crossroads.json
+!data/practice_places_korea.json
+!data/practice_zones_korea.json
 !data/roads_geumjeong.json
 !data/MANIFEST.json
 !data/public/
