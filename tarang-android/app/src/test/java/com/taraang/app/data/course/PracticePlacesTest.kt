@@ -119,6 +119,16 @@ class PracticePlacesTest {
         assertTrue(p.attributions.isEmpty())
     }
 
+    @Test
+    fun `warnings and attributions with control or format characters are dropped`() {
+        // 독립 리뷰 L2: 이름·운영 시간과 같이 서식 문자(Unicode Cf)·제어 문자가 든 문장은 받지 않는다.
+        val warnings = ""","approach":{"distanceM":1,"levelOk":true,"warnings":["좌회전\u202e 주의","줄\n바꿈","ok"]}"""
+        val text = """{"origin":{"lat":35.231,"lon":129.084},"places":[${place(extra = warnings)}],"attributions":["출처\u200b","공공데이터"]}"""
+        val p = parsed(text).places.single()
+        assertEquals(listOf("ok"), p.approach?.warnings)
+        assertEquals(listOf("공공데이터"), p.attributions)
+    }
+
     // --- 클라이언트 ---
 
     @Test
@@ -212,6 +222,22 @@ class PracticePlacesTest {
         r.forgetServerFailure()
         r.practicePlaces(origin)
         assertEquals(before + 1, remote.placeCalls)
+    }
+
+    @Test
+    fun `a busy places service is remembered for places only, not for course recommendations`() = runBlocking {
+        // 독립 리뷰 L6: 장소 503은 장소 기억에만 남는다. 코스 추천은 그 때문에 서버를 건너뛰지 않는다.
+        val remote = Remote().apply { answer = { AppResult.Err(AppError.Server(503, "BUSY", "busy")) } }
+        val r = repo(remote)
+        assertTrue(r.practicePlaces(origin) is AppResult.Err)
+        r.recommend(origin, 1)
+        assertEquals("코스 추천은 서버로 간다", 1, remote.calls)
+        // 장소는 바쁨 기억 동안 서버를 다시 부르지 않는다.
+        assertTrue(r.practicePlaces(origin) is AppResult.Err)
+        assertEquals(1, remote.placeCalls)
+        r.forgetServerFailure()
+        r.practicePlaces(origin)
+        assertEquals(2, remote.placeCalls)
     }
 
     @Test

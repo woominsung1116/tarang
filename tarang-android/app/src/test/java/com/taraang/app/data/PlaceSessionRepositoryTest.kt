@@ -114,6 +114,9 @@ class PlaceSessionRepositoryTest {
             row.value = area
         }
         override suspend fun deleteAll(): Int = (if (row.value == null) 0 else 1).also { row.value = null }
+        val calls = mutableListOf<String>()
+        override suspend fun forgetHomeSessionSnapshots(): Int = 0.also { calls += "snapshots" }
+        override suspend fun forgetHomeSessionEventPositions(): Int = 0.also { calls += "events" }
     }
 
     @Test
@@ -137,6 +140,8 @@ class PlaceSessionRepositoryTest {
         assertEquals(300, repo.area.first()?.radiusM)
         assertTrue(repo.delete() is AppResult.Ok)
         assertNull(repo.area.first())
+        // 지우면 지난 내 단지 세션에 남은 좌표(스냅샷 중심·기록 위치)도 비운다.
+        assertEquals(listOf("snapshots", "events"), dao.calls)
     }
 }
 

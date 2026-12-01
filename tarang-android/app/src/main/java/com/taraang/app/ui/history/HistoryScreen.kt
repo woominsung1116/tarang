@@ -291,7 +291,9 @@ private fun HistoryRow(item: HistoryItem, onClick: () -> Unit) {
                     color = if (quiet) Graphite2 else Graphite,
                 )
                 Text(
-                    course?.title?.let(Format::courseDisplayName) ?: stringResource(R.string.review_unknown_course),
+                    course?.title?.let(Format::courseDisplayName)
+                        // 내 단지를 지우면 지난 내 단지 세션의 스냅샷(좌표)을 비운다: 이름만 남긴다.
+                        ?: stringResource(if (session.courseId.startsWith(com.taraang.app.domain.model.HOME_AREA_COURSE_ID)) R.string.home_area_title else R.string.review_unknown_course),
                     style = TaraangDisplay.RowSub.koreanPhrase,
                     color = Graphite,
                     maxLines = 2,

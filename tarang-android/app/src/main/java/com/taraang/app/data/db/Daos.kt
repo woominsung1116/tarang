@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
+import com.taraang.app.domain.model.HOME_AREA_COURSE_ID
 import com.taraang.app.domain.model.LevelProgress
 import kotlinx.coroutines.flow.Flow
 
@@ -161,6 +162,23 @@ interface HomeAreaDao {
 
     @Query("DELETE FROM home_area")
     suspend fun deleteAll(): Int
+
+    @Query(HomeAreaQueries.CLEAR_SNAPSHOTS)
+    suspend fun forgetHomeSessionSnapshots(): Int
+
+    @Query(HomeAreaQueries.CLEAR_EVENT_POSITIONS)
+    suspend fun forgetHomeSessionEventPositions(): Int
+}
+
+/**
+ * 내 단지를 지울 때 지난 내 단지 세션(코스 id `P-home`, 그 위 주차 연습 `P-home~park-…`)에 남은 좌표를 비운다: 코스 스냅샷(중심이 단지 좌표)과
+ * 기록 위치. 기록 자체는 남긴다. 실제 SQLite 시험(HomeAreaForgetSqlTest)이 이 문자열을 그대로 돌린다.
+ */
+object HomeAreaQueries {
+    private const val HOME_SESSIONS =
+        "SELECT id FROM sessions WHERE courseId = '$HOME_AREA_COURSE_ID' OR courseId LIKE '$HOME_AREA_COURSE_ID~%'"
+    const val CLEAR_SNAPSHOTS = "UPDATE sessions SET courseJson = NULL WHERE id IN ($HOME_SESSIONS)"
+    const val CLEAR_EVENT_POSITIONS = "UPDATE events SET lat = NULL, lon = NULL WHERE sessionId IN ($HOME_SESSIONS)"
 }
 
 /** [EventDao.countsBySessionAndType]의 한 줄. */

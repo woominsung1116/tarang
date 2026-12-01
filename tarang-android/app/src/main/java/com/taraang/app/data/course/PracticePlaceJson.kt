@@ -117,10 +117,10 @@ object PracticePlaceJson {
         return p.content
     }
 
-    /** 문장 목록: 문자열만, [MAX_TEXT]자 넘는 것은 빼고 앞 [MAX_TEXTS]개. 모양이 틀리면 빈 목록(치명적이지 않다). */
+    /** 문장 목록: 문자열만, [MAX_TEXT]자 넘거나 제어·서식 문자가 든 것은 빼고 앞 [MAX_TEXTS]개. 모양이 틀리면 빈 목록(치명적이지 않다). */
     private fun texts(e: JsonElement?): List<String> = runCatching {
         (e.orNull() as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-            ?.filter { it.isNotBlank() && it.length <= MAX_TEXT }?.take(MAX_TEXTS)
+            ?.filter { it.isNotBlank() && it.length <= MAX_TEXT && isPlainText(it) }?.take(MAX_TEXTS)
     }.getOrNull().orEmpty()
 
     private fun isValidPoint(p: LatLng): Boolean = !p.lat.isNaN() && !p.lon.isNaN() && Geo.isInKorea(p)

@@ -34,8 +34,14 @@ class HomeAreaRepositoryImpl(
         return runCatchingApp({ AppError.Storage(it.javaClass.simpleName) }) { dao.upsert(area.toEntity()) }
     }
 
+    /** 지울 때 지난 내 단지 세션에 남은 단지 좌표(스냅샷·기록 위치)도 비운다. 기록 자체는 남긴다. */
     override suspend fun delete(): AppResult<Unit> =
-        runCatchingApp({ AppError.Storage(it.javaClass.simpleName) }) { dao.deleteAll(); Unit }
+        runCatchingApp({ AppError.Storage(it.javaClass.simpleName) }) {
+            dao.forgetHomeSessionSnapshots()
+            dao.forgetHomeSessionEventPositions()
+            dao.deleteAll()
+            Unit
+        }
 
     private companion object {
         const val TAG = "HomeAreaRepo"

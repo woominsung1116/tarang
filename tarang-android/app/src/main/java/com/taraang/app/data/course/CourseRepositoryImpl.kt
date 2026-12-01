@@ -112,6 +112,10 @@ class CourseRepositoryImpl(
     @Volatile
     private var serverFailure: ServerFailure? = null
 
+    /** 연습 장소 엔드포인트만의 실패(5xx·429). 장소 서비스가 바쁜 것으로 코스 추천이 서버를 건너뛰지 않게 따로 둔다. */
+    @Volatile
+    private var placeFailure: ServerFailure? = null
+
     /** 최근 추천 결과. 화면이 id로 다시 찾을 수 있게 하되 무한히 쌓이지 않게 오래된 것부터 버린다. */
     private val known = object : LinkedHashMap<String, Course>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Course>?) = size > MAX_REMEMBERED
@@ -168,6 +172,7 @@ class CourseRepositoryImpl(
 
     override fun forgetServerFailure() {
         serverFailure = null
+        placeFailure = null
     }
 
     private suspend fun endpointKey(): String = safely { AppResult.Ok(remote.endpointKey()) }.let { (it as? AppResult.Ok)?.value }.orEmpty()
@@ -178,12 +183,25 @@ class CourseRepositoryImpl(
      * 404 NO_COURSE·400은 서버가 정상으로 답한 것이라 기억하지 않는다. 앱은 서버 오류 code가 아니라 HTTP 상태로만 구분한다.
      */
     private fun noteServerFailure(key: String, error: AppError) {
+        failureMemory(key, error)?.let { serverFailure = it }
+    }
+
+    private fun failureMemory(key: String, error: AppError): ServerFailure? {
         val forMs = when {
             error is AppError.Network || error is AppError.Timeout -> SERVER_FAILURE_MEMORY_MS
             error is AppError.Server && (error.httpStatus >= 500 || error.httpStatus == HTTP_TOO_MANY_REQUESTS) -> SERVER_BUSY_MEMORY_MS
-            else -> return
+            else -> return null
         }
-        serverFailure = ServerFailure(key, clock.nowMs(), forMs, error)
+        return ServerFailure(key, clock.nowMs(), forMs, error)
+    }
+
+    /**
+     * 연습 장소 실패: 서버에 닿지 못함(연결·시간 초과)은 서버 전체의 일이라 공용 기억에, 서버가 답했지만 바쁨(5xx·429)은
+     * 장소 엔드포인트의 일이라 장소 기억([placeFailure])에만 남긴다.
+     */
+    private fun notePlaceFailure(key: String, error: AppError) {
+        val memory = failureMemory(key, error) ?: return
+        if (error is AppError.Network || error is AppError.Timeout) serverFailure = memory else placeFailure = memory
     }
 
     override suspend fun demoGoal(): DemoGoal? = withContext(workDispatcher) { demoGoalBundle()?.goal }
@@ -265,14 +283,16 @@ class CourseRepositoryImpl(
             return loadCachedPlaces(origin)?.let { AppResult.Ok(it) } ?: AppResult.Err(AppError.NoCourse("코스 서버 미사용, 저장된 장소 없음"))
         }
         val key = endpointKey()
-        val remembered = serverFailure?.takeIf { it.key == key && clock.nowMs() - it.atMs in 0 until it.forMs }
+        val remembered = listOfNotNull(placeFailure, serverFailure).firstOrNull { it.key == key && clock.nowMs() - it.atMs in 0 until it.forMs }
         if (remembered != null) {
             logger.d(TAG, "최근 서버 실패를 기억해 장소는 저장본으로")
             return loadCachedPlaces(origin)?.let { AppResult.Ok(it) } ?: AppResult.Err(remembered.error)
         }
         val error = when (val server = safely { remote.practicePlaces(origin, PLACE_LIMIT) }) {
             is AppResult.Ok -> {
-                serverFailure = null
+                // 서버에 닿았다: 장소 기억과 "닿지 못함" 기억만 지운다(코스 엔드포인트의 바쁨은 코스가 다시 확인한다).
+                placeFailure = null
+                serverFailure = serverFailure?.takeIf { it.error is AppError.Server }
                 val parsed = server.value.parsed
                 if (parsed.dropped > 0) logger.w(TAG, "연습 장소 응답에서 검증 실패 ${parsed.dropped}곳 버림")
                 if (parsed.places.isNotEmpty()) {
@@ -282,7 +302,7 @@ class CourseRepositoryImpl(
                 }
                 AppError.NoCourse("연습 장소 응답이 비었음")
             }
-            is AppResult.Err -> server.error.also { noteServerFailure(key, it) }
+            is AppResult.Err -> server.error.also { notePlaceFailure(key, it) }
         }
         // 장소 없음(404)은 서버가 정상으로 답한 것: 옛 저장본으로 덮지 않는다(장소가 없어졌거나 기능을 껐다).
         if (error is AppError.NoCourse) return AppResult.Err(error)
