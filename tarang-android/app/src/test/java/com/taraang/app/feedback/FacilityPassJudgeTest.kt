@@ -290,4 +290,57 @@ class FacilityPassJudgeTest {
         assertTrue("기록 위치 ${out.single().first}", out.single().first in 115.0..130.0)
         assertTrue(judge.finish().isEmpty())
     }
+
+    // --- 독립 리뷰 M2: 정차 중 위치 떨림(course-engine test_facility_judge.py와 같은 장면) ---
+
+    private val mPerDegLon = Geo.distanceM(start, LatLng(start.lat, start.lon + 1.0))
+
+    private class StopAndGo(val out: List<Triple<Long, Double, FacilityPassDraft>>, val resumedAt: Long)
+
+    /**
+     * 북쪽으로 시속 30으로 [stopAt]까지 → [stopS]초 정차(위치가 동서로 ±1m 떨림, 평활 속도 [stoppedKmh]) → 시속 20으로 [bumpAt]+60까지.
+     * 내비 과속방지턱(id "b")은 [bumpAt]에 있고 목록은 1초에 한 번 온다. 정차 중 남은 거리는 그대로다.
+     */
+    private fun stopAndGo(judge: FacilityPassJudge, stopAt: Double, stopS: Int, stoppedKmh: Double?, bumpAt: Double): StopAndGo {
+        val out = mutableListOf<Triple<Long, Double, FacilityPassDraft>>()
+        var m = 0.0
+        var now = 0L
+        var tick = 0
+        var cautions = emptyList<Caution>()
+        fun step(kmh: Double?, east: Double) {
+            if (tick % 4 == 0) cautions = if (m <= bumpAt + 30) listOf(Caution(CautionType.SPEED_BUMP, (bumpAt - m).toInt(), "b")) else emptyList()
+            val pos = LatLng(start.lat + m / mPerDegLat, start.lon + east / mPerDegLon)
+            judge.update(now, pos, m, true, kmh, cautions).forEach { out += Triple(now, m, it) }
+            now += 250
+            tick++
+        }
+        while (m < stopAt) {
+            step(30.0, 0.0)
+            m += 30.0 / 3.6 * 0.25
+        }
+        repeat(stopS * 4) { i -> step(stoppedKmh, if ((i / 4) % 2 == 1) 1.0 else -1.0) }
+        val resumedAt = now
+        while (m <= bumpAt + 60) {
+            step(20.0, 0.0)
+            m += 20.0 / 3.6 * 0.25
+        }
+        return StopAndGo(out, resumedAt)
+    }
+
+    @Test
+    fun `jitter while stopped does not pass a navi bump`() {
+        // 턱 30m 앞 정차, 위치 ±1m 떨림(평활 속도 0): 정차 중에는 판정이 없고, 다시 출발해 지날 때 한 번 판정한다.
+        val r = stopAndGo(FacilityPassJudge(emptyList(), config), 100.0, 60, 0.0, 130.0)
+        assertTrue(r.out.toString(), r.out.all { it.first >= r.resumedAt })
+        assertEquals(listOf(Triple(FacilitySource.NAVI, 20.0, true)), r.out.map { Triple(it.third.source, it.third.speedKmh, it.third.slowed) })
+        assertTrue(r.out.single().second in 125.0..140.0)
+    }
+
+    @Test
+    fun `a paired navi bump follows course progress even without speed`() {
+        // 코스 과속방지턱과 짝지은 내비 지점은 움직인 거리를 코스 진행 거리로 잰다: 속도를 모르는 정차 떨림에도 일찍 지나지 않고 내비로 판정한다.
+        val r = stopAndGo(FacilityPassJudge(listOf(bump(130.0)), config), 100.0, 60, null, 130.0)
+        assertTrue(r.out.toString(), r.out.all { it.first >= r.resumedAt })
+        assertEquals(listOf(FacilitySource.NAVI), r.out.map { it.third.source })
+    }
 }

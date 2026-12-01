@@ -31,8 +31,12 @@ data class FacilityPassDraft(
  * 위치가 드물게 와서(1초 주기 등) 한 걸음에 이 구간을 통째로 건너뛰면 건너뛴 앞뒤 두 틱의 속도 최고값을 쓴다. 한 걸음이
  * [FeedbackConfig.facilityMaxStepM]보다 길면 위치가 끊긴 것으로 보고 판정하지 않는다. 속도를 하나도 못 받아도 판정하지 않는다.
  *
+ * 움직인 거리: 평활 속도가 정지 기준([FeedbackConfig.stationaryBelowKmh]) 아래면 쌓지 않는다(정차 중 위치 떨림으로 시설을 "지나지" 않게).
+ * 속도를 모르면 위치로 쌓는다.
+ *
  * 출처 둘:
  * - 내비 주의 지점 SPEED_BUMP(1순위): 위치가 없고 남은 거리만 오므로, 마지막 알림의 남은 거리에서 그 뒤 움직인 거리를 빼 시설까지 거리를 어림한다.
+ *   코스 항목과 짝지은 지점은 코스 위에 있는 동안 움직인 거리를 위치 대신 코스 진행 거리로 잰다.
  *   주의 지점 목록은 콜백이 와야 바뀌므로(스냅샷이 남는다) 목록이 바뀐 틱만 새 알림으로 본다.
  * - 코스 `facilities`(공공데이터): 코스 위 진행 거리로 잰다. 코스에 올라 있을 때만(이탈 중에는 진행 거리가 멈춰 있다).
  *
@@ -98,11 +102,21 @@ class FacilityPassJudge(facilities: List<Facility>, private val config: Feedback
             remember(position, courseProgress, speedKmh)
             return emptyList()
         }
-        position?.let { p -> lastPosition?.let { odometerM += Geo.distanceM(it, p) } }
+        // 서 있는 동안 위치가 떨려도 움직인 거리로 치지 않는다(속도를 모르면 위치로 쌓는다).
+        val stepM = if (speedKmh != null && speedKmh < config.stationaryBelowKmh) 0.0
+        else position?.let { p -> lastPosition?.let { Geo.distanceM(it, p) } } ?: 0.0
+        odometerM += stepM
         unpaired.removeAll { nowMs - it.atMs > config.facilityDedupMs }
         val out = ArrayList<FacilityPassDraft>(1)
         updateNaviList(cautions, nowMs, out)
-        if (courseProgress != null) pair(courseProgress)
+        if (courseProgress != null) {
+            pair(courseProgress)
+            // 짝지은 내비 지점은 이번 틱에 움직인 거리를 위치 거리 대신 코스 진행 거리로 친다(이번 틱에 내비가 새로 알린 것은 그대로).
+            lastCourseProgressM?.let { last ->
+                val moved = courseProgress - last
+                navi.forEach { t -> if (t.course != null && t.odometerAtObsM != odometerM) t.remainAtObsM += stepM - moved }
+            }
+        }
         advanceNavi(nowMs, position, speedKmh, out)
         if (courseProgress != null) advanceCourse(nowMs, courseProgress, speedKmh, out)
         // 보조 상한: 보류한 뒤 [FeedbackConfig.facilityPairM]보다 더 갔는데 짝 내비가 판정하지 않으면 코스 결과를 기록한다.

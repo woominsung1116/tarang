@@ -132,3 +132,50 @@ def test_a1_simulator_run_flushes_held_results_at_the_end():
         t += 500
     r = feedback_sim.run(course, frames)
     assert [(p.source, p.kind) for _, p in r.facility_passes] == [("COURSE", "SPEED_BUMP")]
+
+
+# --- 독립 리뷰 M2: 정차 중 위치 떨림은 시설을 "지나게" 하지 않는다(앱 FacilityPassJudgeTest와 같은 장면) ---
+
+M_PER_DEG_LON = dist(START, (START[0], START[1] + 1.0))
+
+
+def stop_and_go(judge, stop_at, stop_s, kmh_stopped, bump_at, on_course=True):
+    """북쪽으로 시속 30으로 stop_at까지 → stop_s초 정차(위치가 동서로 ±1m 떨림, 평활 속도 kmh_stopped) → 시속 20으로 bump_at+60까지.
+    내비 과속방지턱(id "b")은 bump_at에 있고 목록은 1초에 한 번 온다. 정차 중 남은 거리는 그대로다. 돌려주는 값: [(시각, 진행 m, 판정)]."""
+    out, m, now, tick, cautions = [], 0.0, 0, 0, []
+
+    def step(kmh, east):
+        nonlocal now, tick, cautions
+        if tick % 4 == 0:
+            cautions = [{"type": "SPEED_BUMP", "remainM": int(bump_at - m), "id": "b"}] if m <= bump_at + 30 else []
+        pos = (START[0] + m / M_PER_DEG_LAT, START[1] + east / M_PER_DEG_LON)
+        out.extend((now, m, p) for p in judge.update(now, pos, m, on_course, kmh, cautions))
+        now += 250
+        tick += 1
+
+    while m < stop_at:
+        step(30.0, 0.0)
+        m += 30.0 / 3.6 * 0.25
+    stopped_at = now
+    for i in range(stop_s * 4):
+        step(kmh_stopped, 1.0 if (i // 4) % 2 else -1.0)  # 1초마다 반대편으로 1m
+    resumed_at = now
+    while m <= bump_at + 60:
+        step(20.0, 0.0)
+        m += 20.0 / 3.6 * 0.25
+    return out, stopped_at, resumed_at
+
+
+def test_m2_jitter_while_stopped_does_not_pass_a_navi_bump():
+    """턱 30m 앞 정차, 위치 ±1m 떨림(평활 속도 0): 정차 중에는 판정이 없고, 다시 출발해 지날 때 한 번 판정한다."""
+    out, stopped_at, resumed_at = stop_and_go(FacilityPassJudge([]), 100.0, 60, 0.0, 130.0)
+    assert all(t >= resumed_at for t, _, _ in out), [(t, p) for t, _, p in out]
+    assert [(p.source, p.speed_kmh, p.slowed) for _, _, p in out] == [("NAVI", 20.0, True)]
+    assert 125.0 <= out[0][1] <= 140.0
+
+
+def test_m2_paired_navi_bump_follows_course_progress_even_without_speed():
+    """코스 과속방지턱과 짝지은 내비 지점은 코스 진행 거리로 다시 맞춘다: 속도를 모르는 정차 떨림에도 일찍 지나지 않고 내비로 판정한다."""
+    out, _, resumed_at = stop_and_go(FacilityPassJudge([bump(130.0)]), 100.0, 60, None, 130.0)
+    assert all(t >= resumed_at for t, _, _ in out)
+    assert [p.source for _, _, p in out] == ["NAVI"]

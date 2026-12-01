@@ -768,7 +768,9 @@ class FacilityPassJudge:
     - 내비 SPEED_BUMP는 남은 거리 - 움직인 거리로 어림. 목록이 바뀐 틱만 새 알림.
     - 같은 시설 판단은 출처가 다를 때만, 일대일: 코스 위에서 내비 어림 거리와 코스 과속방지턱·고원식의 남은 거리가 FACILITY_PAIR_M 안이면
       가장 가까운 하나와 짝. 짝지은 코스 결과는 보류했다가 짝 내비 판정이 오면 그것으로(종류·기준은 코스 항목의 것), 내비가 판정 없이
-      끝나거나 사라지면 코스 결과로 기록. 짝 없는 판정끼리는 출처가 다르고 FACILITY_PAIR_M·FACILITY_DEDUP_MS 안이면 먼저 것 하나만."""
+      끝나거나 사라지면 코스 결과로 기록. 짝 없는 판정끼리는 출처가 다르고 FACILITY_PAIR_M·FACILITY_DEDUP_MS 안이면 먼저 것 하나만.
+    - 움직인 거리: 평활 속도가 정지 기준(STATIONARY_KMH) 아래면 쌓지 않는다(정차 중 위치 떨림). 짝지은 내비 지점은 코스 위에 있는 동안
+      움직인 거리를 코스 진행 거리로 잰다(내비 남은 거리 어림을 위치 떨림이 아니라 코스 진행으로 맞춘다)."""
 
     def __init__(self, facility_list):
         self.pending = [{"f": f, "max": None, "navi": None, "ever": False, "consumed": False} for f in sorted(facility_list, key=lambda f: f[2])]
@@ -792,13 +794,22 @@ class FacilityPassJudge:
         if not self.pending and not self.held and not self.navi and not any(c["type"] == "SPEED_BUMP" for c in cautions):
             self._remember(pos, course_progress, speed)
             return []
-        if pos is not None and self.last_pos is not None:
-            self.odo += dist(self.last_pos, pos)
+        # 서 있는 동안 위치가 떨려도 움직인 거리로 치지 않는다(속도를 모르면 예전처럼 쌓는다)
+        step = 0.0
+        if pos is not None and self.last_pos is not None and (speed is None or speed >= STATIONARY_KMH):
+            step = dist(self.last_pos, pos)
+            self.odo += step
         self.unpaired = [u for u in self.unpaired if now - u["t"] <= FACILITY_DEDUP_MS]
         out = []
         self._navi_list(cautions, now, out)
         if course_progress is not None:
             self._pair(course_progress)
+            # 짝지은 내비 지점은 이번 틱에 움직인 거리를 위치 거리 대신 코스 진행 거리로 친다(이번 틱에 내비가 새로 알린 것은 그대로)
+            if self.last_course_progress is not None:
+                moved = course_progress - self.last_course_progress
+                for t in self.navi:
+                    if t["course"] is not None and t["odo"] != self.odo:
+                        t["remain"] += step - moved
         self._advance_navi(now, pos, speed, out)
         if course_progress is not None:
             self._advance_course(now, course_progress, speed, out)
