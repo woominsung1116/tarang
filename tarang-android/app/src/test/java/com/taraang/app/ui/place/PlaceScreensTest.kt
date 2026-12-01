@@ -285,6 +285,14 @@ class PlaceScreensTest {
     }
 
     @Test
+    fun `the place card shows the server's one approach warning line, or nothing`() {
+        assertEquals("입구 앞 비보호 좌회전", place.cardWarning())
+        assertNull(place.copy(approach = null).cardWarning())
+        assertNull(place.copy(approach = place.approach!!.copy(warnings = emptyList())).cardWarning())
+        assertEquals("가는 길에 큰길이 있어요", place.copy(approach = place.approach!!.copy(warnings = listOf("가는 길에 큰길이 있어요", "둘째"))).cardWarning())
+    }
+
+    @Test
     fun `area ring is a closed circle of the area radius`() {
         val area = place.toPracticeCourse().area!!
         val ring = area.ring()

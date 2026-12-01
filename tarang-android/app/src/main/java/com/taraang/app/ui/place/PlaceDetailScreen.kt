@@ -341,7 +341,7 @@ fun placeTagText(tag: PlaceTag): String = stringResource(
     },
 )
 
-/** 홈 1단계 "연습 장소" 행: 이름(굵게) → 거리 → 아는 태그만 → chevron. */
+/** 홈 1단계 "연습 장소" 행: 이름(굵게) → 거리 → 아는 태그만 → 가는 길 경고 한 줄(있으면) → chevron. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlaceRow(place: PracticePlace, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -352,6 +352,10 @@ fun PlaceRow(place: PracticePlace, onClick: () -> Unit, modifier: Modifier = Mod
             val tags = place.tags()
             if (tags.isNotEmpty()) {
                 MetaFlowRow(Modifier.padding(top = 4.dp)) { tags.forEach { Badge(placeTagText(it), emphasized = it == PlaceTag.OPEN_NOW) } }
+            }
+            // 가는 길 경고(서버가 한 줄로 묶어 보낸다). 가는 길은 내비로, 도착 뒤 연습.
+            place.cardWarning()?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium.koreanPhrase, color = com.taraang.app.ui.theme.OrangeText, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.width(24.dp))

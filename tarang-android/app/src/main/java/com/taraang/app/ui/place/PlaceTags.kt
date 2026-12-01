@@ -25,6 +25,9 @@ fun PracticePlace.tags(): List<PlaceTag> = listOfNotNull(
     PlaceTag.UNDERGROUND.takeIf { kind == PlaceKind.UNDERGROUND_LOT },
 )
 
+/** 장소 카드의 가는 길 한 줄: 서버가 묶어 보낸 접근 경고의 첫 줄(서버 문구 그대로). 없으면 null(줄을 두지 않는다). */
+fun PracticePlace.cardWarning(): String? = approach?.warnings?.firstOrNull()
+
 /** 장소 범위를 지도에 그릴 원(닫힌 선, [points]개 + 처음 점). 지도는 경로 그리기를 그대로 쓴다. */
 fun PracticeArea.ring(points: Int = 48): List<LatLng> {
     val mPerDegLat = 111_320.0
