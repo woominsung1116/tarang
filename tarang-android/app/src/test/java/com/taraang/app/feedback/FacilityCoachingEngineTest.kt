@@ -70,4 +70,24 @@ class FacilityCoachingEngineTest {
         val (passes, _) = run(emptyList(), { 40.0 }, 900.0)
         assertTrue(passes.isEmpty())
     }
+
+    @Test
+    fun `finishing the drive records a course result held for its paired navi bump`() {
+        val course = testCourse(lengthM = 2_000.0).copy(facilities = listOf(Facility(FacilityKind.SPEED_BUMP, START.north(100.0), 100.0)))
+        val engine = FeedbackEngine("s", course, FeedbackSettings(), guidance = false)
+        val passes = mutableListOf<FacilityPass>()
+        var m = 0.0
+        var now = 0L
+        while (m <= 110.0) {
+            val cautions = listOf(Caution(CautionType.SPEED_BUMP, (112.0 - m).toInt(), "a"))
+            passes += engine.tick(VehicleSnapshot(timestampMs = now), NaviSnapshot(timestampMs = now, position = START.north(m), cautions = cautions), availability, now).facilityPasses
+            m += 20.0 / 3.6 * 0.25
+            now += 250
+        }
+        assertTrue(passes.isEmpty())
+        val flushed = engine.finishFacilities(now)
+        assertEquals(listOf(FacilitySource.COURSE), flushed.map { it.source })
+        assertEquals("s", flushed.single().sessionId)
+        assertTrue(engine.finishFacilities(now).isEmpty())
+    }
 }

@@ -49,6 +49,7 @@ class FacilityPassJudge(facilities: List<Facility>, private val config: Feedback
 
     private class CourseTarget(val facility: Facility) {
         var maxKmh: Double? = null
+        var heldAtOdometerM = 0.0
         var navi: NaviTarget? = null
         var everPaired = false
         var consumed = false
@@ -60,6 +61,9 @@ class FacilityPassJudge(facilities: List<Facility>, private val config: Feedback
         var seen = true
         var prevEstM: Double? = null
         var course: CourseTarget? = null
+
+        /** 짝 코스 결과를 이미 기록했다(보류 상한·주행 끝). 이 지점의 판정은 같은 시설이라 버린다. */
+        var suppressed = false
     }
 
     /** 짝 없이 판정한 것(출처가 다른 짝 없는 판정과 같은 시설인지 볼 때). */
@@ -78,6 +82,7 @@ class FacilityPassJudge(facilities: List<Facility>, private val config: Feedback
     private var lastCourseProgressM: Double? = null
     private var lastSpeedKmh: Double? = null
     private var nextSeq = 0
+    private var lastNowMs = 0L
 
     /** [onCourse]: 코스 선 위에 있어 [progressM]이 지금 위치를 말하는가(이탈 확정·선 밖이면 false). */
     fun update(
@@ -100,8 +105,33 @@ class FacilityPassJudge(facilities: List<Facility>, private val config: Feedback
         if (courseProgress != null) pair(courseProgress)
         advanceNavi(nowMs, position, speedKmh, out)
         if (courseProgress != null) advanceCourse(nowMs, courseProgress, speedKmh, out)
+        // 보조 상한: 보류한 뒤 [FeedbackConfig.facilityPairM]보다 더 갔는데 짝 내비가 판정하지 않으면 코스 결과를 기록한다.
+        held.filter { odometerM - it.heldAtOdometerM > config.facilityPairM }.forEach { releaseHeld(it, nowMs, out) }
         remember(position, courseProgress, speedKmh)
+        lastNowMs = nowMs
         return out
+    }
+
+    /**
+     * 주행이 끝났다: 짝 내비를 기다리며 보류한 코스 결과를 기록한다(목적지에 서서 내비가 판정하지 못한 경우 등). 엔진이 주행 종료 때 한 번 부르고,
+     * 다시 불러도 이미 낸 것은 내지 않는다.
+     */
+    fun finish(): List<FacilityPassDraft> {
+        if (held.isEmpty()) return emptyList()
+        val out = ArrayList<FacilityPassDraft>(held.size)
+        held.toList().forEach { releaseHeld(it, lastNowMs, out) }
+        return out
+    }
+
+    /** 보류한 코스 결과를 기록하고 짝 내비의 이후 판정은 버린다(같은 시설을 두 번 세지 않게). */
+    private fun releaseHeld(c: CourseTarget, nowMs: Long, out: MutableList<FacilityPassDraft>) {
+        held.remove(c)
+        c.navi?.let {
+            it.suppressed = true
+            it.course = null
+        }
+        c.navi = null
+        recordCourse(c, nowMs, out)
     }
 
     private fun remember(position: LatLng?, courseProgress: Double?, speedKmh: Double?) {
@@ -198,6 +228,7 @@ class FacilityPassJudge(facilities: List<Facility>, private val config: Feedback
             return
         }
         if (partner != null && partner in navi) {
+            t.heldAtOdometerM = odometerM
             held += t
             return
         }
@@ -213,6 +244,7 @@ class FacilityPassJudge(facilities: List<Facility>, private val config: Feedback
     }
 
     private fun finishNavi(t: NaviTarget, position: LatLng?, nowMs: Long, out: MutableList<FacilityPassDraft>) {
+        if (t.suppressed) return
         val max = t.maxKmh
         if (max == null) {
             releaseCourse(t, nowMs, out)

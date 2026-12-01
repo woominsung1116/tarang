@@ -281,6 +281,8 @@ class DriveControllerImpl(
         // 주행이 끝나면 음성 엔진을 놓는다. 다음 주행의 prepare/speak가 다시 붙인다.
         if (drainSpeech) releaseSpeakerWhenQuiet() else speaker.release()
         // 루프가 끝난(join) 뒤라 엔진을 읽어도 안전하다.
+        // 짝 내비를 기다리며 보류한 시설 결과는 세션을 닫기 전에 저장한다. 모든 종료 경로(코스 끝·사용자 종료·내비 도착/취소·재생 끝·루프 오류)가 여기를 지난다.
+        writeHeldFacilityPasses(drive.engine)
         // 실패로 끝난 주행은 중단으로 저장한다(단계 진행·"지난 주행" 비교에서 빠진다).
         val finished = driveRepository.finishSession(drive.session.id, drive.engine.drivenAlongCourseM, interrupted = failed)
         _state.update { it.copy(finished = true, session = (finished as? AppResult.Ok)?.value ?: it.session) }
@@ -379,6 +381,21 @@ class DriveControllerImpl(
         }
         logger.d(TAG, "주행 루프 종료: ${session.id.take(8)}")
         scope.launch { mutex.withLock { if (active?.session?.id == session.id) finishActive(failed, drainSpeech = true) } }
+    }
+
+    /** 판정 오류가 세션 닫기를 막지 않게 예외는 로그만 남긴다. */
+    private suspend fun writeHeldFacilityPasses(engine: FeedbackEngine) {
+        val passes = try {
+            engine.finishFacilities(tickClock.nowMs())
+        } catch (e: Exception) {
+            logger.e(TAG, "보류한 시설 판정 정리 실패", e)
+            return
+        }
+        val wallNow = clock.nowMs()
+        for (pass in passes) {
+            val saved = driveRepository.appendFacilityPass(pass.copy(timestampMs = wallNow))
+            if (saved is AppResult.Err) logger.e(TAG, "시설 판정 저장 실패: ${saved.error.debugMessage}")
+        }
     }
 
     /** 말하던 문장이 끝나거나 상한이 지나면 음성을 놓는다. 그 사이 새 주행이 시작됐으면 놓지 않는다. */

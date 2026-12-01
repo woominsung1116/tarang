@@ -74,6 +74,15 @@
    false,
    48.0,
    20
+  ],
+  [
+   145000,
+   8,
+   "SPEED_BUMP",
+   "COURSE",
+   true,
+   27.7,
+   30
   ]
  ],
  "events": {

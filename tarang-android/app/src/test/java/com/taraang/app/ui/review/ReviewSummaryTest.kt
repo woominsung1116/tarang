@@ -151,7 +151,7 @@ class ReviewSummaryTest {
         val s = summary.copy(facilityPasses = now, previous = summary.previous!!.copy(facilityPasses = before))
         assertEquals(
             listOf(
-                ReviewSummary.FacilityLine(FacilityKind.SPEED_BUMP, slowed = 2, total = 3, limitKmh = 30, before = 1 to 2),
+                ReviewSummary.FacilityLine(FacilityKind.SPEED_BUMP, slowed = 2, total = 3, limitKmh = 30, before = ReviewSummary.FacilityBefore(slowed = 1, total = 2, limitKmh = 30)),
                 // 지난번에 지나지 않은 종류는 견주지 않는다.
                 ReviewSummary.FacilityLine(FacilityKind.UNSIGNALIZED_CROSSING, slowed = 0, total = 1, limitKmh = 20, before = null),
             ),
@@ -176,6 +176,8 @@ class ReviewSummaryTest {
         assertEquals(6, facility.size)
         assertTrue(facility.none { "보행자" in it || "위반" in it || "충분히" in it })
         // 기준 속도를 말하는 문장은 모두 "시속 N" 형식이다(보호구역 안내와 같은 표기).
-        assertTrue(facility.filter { "시속" in it }.size == 5)
+        assertTrue(facility.filter { "시속" in it }.size == 6)
+        // 지난번 줄도 이번 줄과 같은 꼴(기준 속도 포함).
+        assertTrue(Regex("""<string name="review_facility_before">[^<]*시속[^<]*</string>""").containsMatchIn(strings))
     }
 }

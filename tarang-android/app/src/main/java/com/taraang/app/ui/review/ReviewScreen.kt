@@ -253,8 +253,8 @@ private fun FacilityLines(lines: List<ReviewSummary.FacilityLine>) {
                     style = MaterialTheme.typography.bodyLarge.koreanPhrase,
                     color = Graphite,
                 )
-                line.before?.let { (slowed, total) ->
-                    Text(stringResource(R.string.review_facility_before, total, slowed), style = MaterialTheme.typography.bodyMedium.tabular, color = Graphite2)
+                line.before?.let { b ->
+                    Text(stringResource(R.string.review_facility_before, b.total, b.slowed, b.limitKmh), style = MaterialTheme.typography.bodyMedium.tabular, color = Graphite2)
                 }
             }
         }

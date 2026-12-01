@@ -155,7 +155,7 @@
     <string name="review_facility_all">%1$s %2$d곳 모두 시속 %3$d 이하로 지났어요.</string>
     <string name="review_facility_some">%1$s %2$d곳 중 %3$d곳을 시속 %4$d 이하로 지났어요. 다음엔 조금 더 일찍 줄여 보세요.</string>
     <string name="review_facility_none">%1$s %2$d곳 모두 시속 %3$d보다 빠르게 지났어요. 다음엔 조금 더 일찍 줄여 보세요.</string>
-    <string name="review_facility_before">지난번에는 %1$d곳 중 %2$d곳</string>
+    <string name="review_facility_before">지난번에는 %1$d곳 중 %2$d곳을 시속 %3$d 이하로 지났어요.</string>
     <string name="review_trend_same">지난번과 같아요</string>
     <string name="review_trend_count_down">지난번보다 %1$d회 줄었어요</string>
     <string name="review_trend_count_up">지난번보다 %1$d회 늘었어요</string>

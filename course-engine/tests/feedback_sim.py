@@ -772,6 +772,7 @@ class FacilityPassJudge:
         self.last_course_progress = None
         self.last_speed = None
         self.seq = 0
+        self.last_now = 0
 
     def _est(self, t):
         return t["remain"] - (self.odo - t["odo"])
@@ -791,8 +792,27 @@ class FacilityPassJudge:
         self._advance_navi(now, pos, speed, out)
         if course_progress is not None:
             self._advance_course(now, course_progress, speed, out)
+        # 보조 상한: 보류한 뒤 FACILITY_PAIR_M보다 더 갔는데 짝 내비가 판정하지 않으면 코스 결과를 기록한다
+        for c in [h for h in self.held if self.odo - h["held_odo"] > FACILITY_PAIR_M]:
+            self._release_held(c, now, out)
         self._remember(pos, course_progress, speed)
+        self.last_now = now
         return out
+
+    def finish(self):
+        """주행 끝(앱 FeedbackEngine.finishFacilities): 짝 내비를 기다리며 보류한 코스 결과를 기록한다. 다시 불러도 다시 내지 않는다."""
+        out = []
+        for c in list(self.held):
+            self._release_held(c, self.last_now, out)
+        return out
+
+    def _release_held(self, c, now, out):
+        self.held = [h for h in self.held if h is not c]
+        n = c["navi"]
+        if n is not None:
+            n["suppressed"], n["course"] = True, None
+        c["navi"] = None
+        self._record_course(c, now, out)
 
     def _remember(self, pos, course_progress, speed):
         if pos is not None:
@@ -814,7 +834,7 @@ class FacilityPassJudge:
                 t["id"] == cid if cid else t["id"] == "" and abs(self._est(t) - c["remainM"]) <= FACILITY_NAVI_MATCH_M)), None)
             if target is None and not (cid and cid in self.finished_ids):
                 target = {"id": cid, "remain": float(c["remainM"]), "odo": self.odo, "max": None, "crossed": None, "seen": True,
-                          "prev": None, "course": None}
+                          "prev": None, "course": None, "suppressed": False}
                 self.navi.append(target)
             if target is not None:
                 target.update(remain=float(c["remainM"]), odo=self.odo, seen=True)
@@ -885,6 +905,7 @@ class FacilityPassJudge:
                 partner["course"] = None
             return
         if partner is not None and any(n is partner for n in self.navi):
+            t["held_odo"] = self.odo
             self.held.append(t)
             return
         self._record_course(t, now, out)
@@ -898,6 +919,8 @@ class FacilityPassJudge:
         out.append(self._draft(kind, fpos, t["max"], "COURSE"))
 
     def _finish_navi(self, t, pos, now, out):
+        if t["suppressed"]:
+            return
         if t["max"] is None:
             self._release(t, now, out)
             return
@@ -1285,4 +1308,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
             previewed.add(nm[0]["index"])
         elif c == "HARD_BRAKE_REPEAT":
             brake_spoken = True
+    # 주행 끝(앱 DriveControllerImpl.finishActive → FeedbackEngine.finishFacilities): 보류한 시설 결과를 기록한다
+    if frames:
+        res.facility_passes += [(frames[-1]["t"], p) for p in fac_judge.finish()]
     return res

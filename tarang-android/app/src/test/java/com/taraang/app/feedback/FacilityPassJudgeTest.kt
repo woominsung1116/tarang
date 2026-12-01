@@ -251,4 +251,43 @@ class FacilityPassJudgeTest {
         assertEquals(FacilityKind.RAISED_CROSSING, judged.single().kind)
         assertFalse(judged.single().slowed)
     }
+
+    // 재점검 A1: 짝지어 보류한 코스 결과가 주행 끝에 사라지지 않는다.
+
+    @Test
+    fun `A1 - a held course result is recorded when the drive ends before the paired navi judges`() {
+        // 코스 턱 100m, 내비는 같은 턱을 12m 멀게 알린다(짝). 시속 20으로 지나 110m 목적지에서 멈춘다.
+        val judge = FacilityPassJudge(listOf(bump(100.0)), config)
+        val during = drive(judge, 110.0, { 20.0 }, navi = listOf(NaviBump(112.0)))
+        assertTrue("주행 중에는 짝 내비를 기다린다", during.isEmpty())
+        val atEnd = judge.finish()
+        assertEquals(listOf(FacilitySource.COURSE), atEnd.map { it.source })
+        assertTrue(atEnd.single().slowed)
+        assertTrue("두 번 부르면 다시 내지 않는다", judge.finish().isEmpty())
+    }
+
+    @Test
+    fun `A1 - a held course result is recorded once the paired navi is facilityPairM past without a verdict`() {
+        // 내비가 같은 남은 거리(12m)를 계속 다시 알려(목록은 바뀐다) 어림이 시설을 지나지 못한다.
+        val judge = FacilityPassJudge(listOf(bump(100.0)), config)
+        val out = mutableListOf<Pair<Double, FacilityPassDraft>>()
+        var m = 0.0
+        var now = 0L
+        var tick = 0
+        var cautions = emptyList<Caution>()
+        while (m <= 300.0) {
+            if (tick % 4 == 0 && m >= 50.0) {
+                val remain = if (m < 100.0) (112.0 - m).toInt() else 12
+                cautions = listOf(Caution(CautionType.SPEED_BUMP, remain, "stuck")) + if (tick % 8 == 0) listOf(Caution(CautionType.OTHER, 500)) else emptyList()
+            }
+            judge.update(now, north(m), m, true, 20.0, cautions).forEach { out += m to it }
+            m += 20.0 / 3.6 * 0.25
+            now += 250
+            tick++
+        }
+        assertEquals(listOf(FacilitySource.COURSE), out.map { it.second.source })
+        // 보류(105m 지나서) 뒤 facilityPairM(15m) 안팎에서 기록한다.
+        assertTrue("기록 위치 ${out.single().first}", out.single().first in 115.0..130.0)
+        assertTrue(judge.finish().isEmpty())
+    }
 }

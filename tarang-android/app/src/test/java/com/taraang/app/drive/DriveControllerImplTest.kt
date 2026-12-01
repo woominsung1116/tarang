@@ -59,6 +59,7 @@ import org.junit.Test
 private class FakeDriveRepository : DriveRepository {
     val started = mutableListOf<DriveSession>()
     val events = mutableListOf<DriveEvent>()
+    val facilityPasses = mutableListOf<com.taraang.app.domain.model.FacilityPass>()
     val finished = mutableListOf<String>()
     var failStart = false
     var failAppend = false
@@ -72,6 +73,13 @@ private class FakeDriveRepository : DriveRepository {
     override suspend fun appendEvent(event: DriveEvent): AppResult<Unit> {
         if (failAppend) return AppResult.Err(AppError.Storage("io"))
         events += event
+        return AppResult.Ok(Unit)
+    }
+
+    override suspend fun appendFacilityPass(pass: com.taraang.app.domain.model.FacilityPass): AppResult<Unit> {
+        // 세션을 닫기 전에 써야 한다(닫힌 뒤 쓴 판정은 순서가 뒤바뀐 것).
+        check(pass.sessionId !in finished) { "세션을 닫은 뒤 시설 판정을 썼다" }
+        facilityPasses += pass
         return AppResult.Ok(Unit)
     }
 
@@ -155,6 +163,18 @@ private fun replayLog(): String {
     return """{"schemaVersion":1,"courseId":"L1-test","title":"t","tickMs":500,"frames":[$frames]}"""
 }
 
+/**
+ * 시속 40으로 북쪽으로 가다 [endM]에서 끝나는 로그. 내비는 코스 100m 턱을 12m 멀게(112m) 알린다(짝).
+ */
+private fun bumpLog(endM: Double = 110.0): String {
+    val frames = generateSequence(0) { it + 1 }.map { i -> i * 5.6 }.takeWhile { it <= endM }.mapIndexed { i, m ->
+        val lat = 35.2300 + m / 111_320.0
+        """{"t":${i * 500},"lat":$lat,"lon":129.08,"speedLimitKmh":50,"turnSignal":"OFF","brake":false,"warnings":[],""" +
+            """"nextTurn":{"type":"STRAIGHT","distanceM":900},"caution":[{"type":"SPEED_BUMP","remainM":${(112.0 - m).toInt()},"id":"a"}]}"""
+    }.joinToString(",")
+    return """{"schemaVersion":1,"courseId":"L1-test","title":"t","tickMs":500,"frames":[$frames]}"""
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class DriveControllerImplTest {
 
@@ -169,9 +189,10 @@ class DriveControllerImplTest {
         settingsRepository: SettingsRepository = FakeSettings(settings),
         keepAlive: DriveKeepAlive = DriveKeepAlive.None,
         goals: GoalRepository = FakeGoals(),
+        replays: Map<String, String> = mapOf("demo.json" to replayLog()),
     ): DriveControllerImpl {
         val clock = Clock { testScheduler.currentTime }
-        val assets = MemoryReplayAssets(mapOf("demo.json" to replayLog()))
+        val assets = MemoryReplayAssets(replays)
         return DriveControllerImpl(
             driveRepository = repo,
             settingsRepository = settingsRepository,
@@ -597,5 +618,34 @@ class DriveControllerImplTest {
         assertTrue(result.toString(), (result as AppResult.Err).error is AppError.InvalidInput)
         assertTrue(repo.started.isEmpty())
         assertTrue((c.start(testCourse(), SignalMode.REPLAY, "here.json")) is AppResult.Ok)
+    }
+
+    // 재점검 A1: 짝 내비를 기다리며 보류한 코스 결과를 주행 끝에 기록한다(스스로 끝남·사용자 종료 모두 finishActive를 지난다).
+
+    private val bumpCourse = testCourse().copy(
+        facilities = listOf(com.taraang.app.domain.model.Facility(com.taraang.app.domain.model.FacilityKind.SPEED_BUMP, START.north(100.0), 100.0)),
+    )
+
+    private fun TestScope.bumpController(endM: Double = 110.0): DriveControllerImpl = controller(replays = mapOf("bump.json" to bumpLog(endM)))
+
+    @Test
+    fun `a drive that ends by itself writes the held facility result before closing the session`() = runTest {
+        val c = bumpController()
+        val session = (c.start(bumpCourse, SignalMode.REPLAY, "bump.json") as AppResult.Ok).value
+        while (!c.state.value.finished) advanceTimeBy(250)
+        runCurrent()
+        assertEquals(listOf(session.id), repo.finished)
+        assertEquals(listOf(com.taraang.app.domain.model.FacilitySource.COURSE), repo.facilityPasses.map { it.source })
+    }
+
+    @Test
+    fun `a drive the user stops writes the held facility result too`() = runTest {
+        val c = bumpController(endM = 300.0)
+        c.start(bumpCourse, SignalMode.REPLAY, "bump.json")
+        advanceTimeBy(9_600) // 약 106m: 턱 판정 구간을 지나 보류 중(짝 내비는 117m에서 판정), 로그는 300m까지 남음
+        runCurrent()
+        assertTrue(repo.facilityPasses.isEmpty())
+        c.stop()
+        assertEquals(1, repo.facilityPasses.size)
     }
 }

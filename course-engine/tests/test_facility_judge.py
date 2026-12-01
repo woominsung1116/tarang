@@ -94,3 +94,41 @@ def test_judgements_are_numbered_in_order():
     judged = drive(FacilityPassJudge([bump(100.0), bump(125.0)]), 250.0, lambda m: 25.0)
     assert [p.seq for p in judged] == [0, 1]
     assert all(p.limit_kmh == int(feedback_sim.FACILITY_BUMP_SLOW_KMH) for p in judged)
+
+
+def test_a1_held_course_result_is_recorded_when_the_drive_ends():
+    j = FacilityPassJudge([bump(100.0)])
+    assert drive(j, 110.0, lambda m: 20.0, navi=[navi_bump(112.0)]) == []
+    end = j.finish()
+    assert [(p.source, p.slowed) for p in end] == [("COURSE", True)]
+    assert j.finish() == []
+
+
+def test_a1_held_course_result_is_recorded_once_the_paired_navi_is_pair_m_past():
+    j = FacilityPassJudge([bump(100.0)])
+    out, m, now, tick, cautions = [], 0.0, 0, 0, []
+    while m <= 300.0:
+        if tick % 4 == 0 and m >= 50.0:
+            remain = int(112.0 - m) if m < 100.0 else 12
+            cautions = [{"type": "SPEED_BUMP", "remainM": remain, "id": "stuck"}] + ([{"type": "OTHER", "remainM": 500}] if tick % 8 == 0 else [])
+        out += [(m, p) for p in j.update(now, north(m), m, True, 20.0, cautions)]
+        m += 20.0 / 3.6 * 0.25
+        now += 250
+        tick += 1
+    assert [p.source for _, p in out] == ["COURSE"]
+    assert 115.0 <= out[0][0] <= 130.0
+    assert j.finish() == []
+
+
+def test_a1_simulator_run_flushes_held_results_at_the_end():
+    course = {"distanceM": 120, "path": [list(north(0.0)), list(north(120.0))], "maneuvers": [],
+              "facilities": {"speedBumps": [{"lat": north(100.0)[0], "lon": north(100.0)[1], "alongM": 100}]}}
+    frames, m, t = [], 0.0, 0
+    while m <= 110.0:
+        lat, lon = north(m)
+        frames.append({"t": t, "lat": lat, "lon": lon, "heading": 0.0, "speedLimitKmh": None, "turnSignal": "OFF", "brake": False,
+                       "warnings": [], "nextTurn": None, "caution": [{"type": "SPEED_BUMP", "remainM": int(112.0 - m), "id": "a"}]})
+        m += 20.0 / 3.6 * 0.5
+        t += 500
+    r = feedback_sim.run(course, frames)
+    assert [(p.source, p.kind) for _, p in r.facility_passes] == [("COURSE", "SPEED_BUMP")]

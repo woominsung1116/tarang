@@ -251,6 +251,11 @@
       "lat": 35.2351698,
       "lon": 129.0880216,
       "alongM": 980
+     },
+     {
+      "lat": 35.2328562,
+      "lon": 129.0875705,
+      "alongM": 1255
      }
     ],
     "unsignalizedCrossings": [

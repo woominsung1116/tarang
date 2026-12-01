@@ -51,6 +51,8 @@ class FacilityFixtureTest {
             events += r.events.map { it.type.name }
             now += 250
         }
+        // 주행 끝(DriveControllerImpl.finishActive): 짝 내비를 기다리며 보류한 결과를 낸다.
+        engine.finishFacilities(now - 250).forEach { passes += (now - 250) to it }
         return Triple(passes, spoken, events)
     }
 
@@ -58,7 +60,7 @@ class FacilityFixtureTest {
     fun `app judges the shared facility scenario like the simulator`() {
         val expected = Json.parseToJsonElement(File(dir, "facility_replay.expected.json").readText()).jsonObject
         val course = (CourseJson.parse(File(dir, "facility_course.json").readText(), CourseSource.SERVER) as AppResult.Ok).value.courses.single()
-        assertEquals(7, course.facilities.size)
+        assertEquals(8, course.facilities.size)
         val (passes, spoken, events) = run(course)
         val want = expected.getValue("facilityPasses").jsonArray.map { it.jsonArray }
         assertEquals("판정 수 $passes", want.size, passes.size)

@@ -454,6 +454,13 @@ class FeedbackEngine(
      */
     val drivenAlongCourseM: Double? get() = pathProgress.progressM ?: 0.0.takeIf { coursePath.isUsable }
 
+    /**
+     * 주행 종료 때 한 번: 짝 내비를 기다리며 보류한 시설 결과를 낸다(목적지에서 멈춰 내비가 판정하지 못한 경우 등). 컨트롤러가 세션을 닫기 전에 저장한다.
+     * 다시 불러도 이미 낸 것은 내지 않는다.
+     */
+    fun finishFacilities(nowMs: Long): List<FacilityPass> =
+        facilityJudge.finish().map { FacilityPass(sessionId, it.seq, it.kind, nowMs, it.speedKmh, it.limitKmh, it.slowed, it.source) }
+
     /** 이번 주행에서 말한 코칭 횟수(길 안내 제외). */
     val spokenCount: Int get() = arbiter.spokenCount
 
