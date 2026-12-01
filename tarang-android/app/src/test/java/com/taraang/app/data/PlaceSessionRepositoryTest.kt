@@ -139,3 +139,34 @@ class PlaceSessionRepositoryTest {
         assertNull(repo.area.first())
     }
 }
+
+/** 기록 전체 삭제는 코스·장소 캐시(받은 출발지 좌표가 든 파일)도 지운다(보안 점검 L4). 주행 중이면 아무것도 지우지 않는다. */
+class DeleteHistoryCachesTest {
+    @Test
+    fun `deleting all history also clears the course and place caches`() = runBlocking {
+        val db = FakeDriveDb()
+        var cleared = 0
+        val r = DriveRepositoryImpl(
+            db.sessionDao, db.eventDao, db.feelingDao, db.facilityPassDao, db.courses, com.taraang.app.core.Clock { db.now }, Logger.Noop,
+            db.tx, clearCaches = { cleared++ },
+        )
+        assertTrue(r.deleteAllHistory() is AppResult.Ok)
+        assertEquals(1, cleared)
+        // 주행 중(이번 프로세스의 열린 세션)이면 거절하고 캐시도 그대로.
+        r.startSession("L1-x", SignalMode.LIVE)
+        assertTrue(r.deleteAllHistory() is AppResult.Err)
+        assertEquals(1, cleared)
+    }
+
+    @Test
+    fun `file cache clear removes every cache file`() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("cc").toFile()
+        val cache = com.taraang.app.data.course.FileCourseCache(dir)
+        cache.write(1, com.taraang.app.data.course.CachedCourses("{}", 1))
+        cache.places.write(com.taraang.app.data.course.CachedCourses("{}", 1))
+        cache.clear()
+        assertNull(cache.read(1))
+        assertNull(cache.places.read())
+        assertTrue(dir.listFiles().isNullOrEmpty())
+    }
+}

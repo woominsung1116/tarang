@@ -51,6 +51,8 @@ class DriveRepositoryImpl(
     private val newId: () -> String = { UUID.randomUUID().toString() },
     /** 주차 연습 결과(v5). 없으면(옛 시험 구성) 주차 결과를 남기지 않는다. */
     private val parkingResultDao: ParkingResultDao? = null,
+    /** 기록 전체 삭제 때 함께 지울 캐시(코스·장소 응답 파일: 받은 출발지 좌표가 들어 있다). 실패해도 기록 삭제는 성공으로 둔다. */
+    private val clearCaches: suspend () -> Unit = {},
 ) : DriveRepository {
 
     /** 이 시각 이후 시작한 세션은 이번 프로세스 것이라 "중단됨"으로 닫지 않는다. */
@@ -220,6 +222,9 @@ class DriveRepositoryImpl(
                     true
                 }
             }
+        }
+        if (result is AppResult.Ok && result.value) {
+            runCatchingApp { clearCaches() }.let { if (it is AppResult.Err) logger.w(TAG, "캐시 지우기 실패: ${it.error.debugMessage}") }
         }
         return when (result) {
             is AppResult.Ok -> if (result.value) AppResult.Ok(Unit) else AppResult.Err(AppError.InvalidInput("주행 중에는 기록을 지울 수 없음"))

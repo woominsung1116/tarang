@@ -109,6 +109,7 @@ class DefaultAppContainer(
             database.sessionDao(), database.eventDao(), database.feelingDao(), database.facilityPassDao(), courseRepository, clock, logger,
             tx = database.transactionRunner(),
             parkingResultDao = database.parkingResultDao(),
+            clearCaches = { courseCache.clear() },
         )
     }
 

@@ -41,6 +41,12 @@ class FileCourseCache(private val dir: File) : CourseCacheStore {
 
     private fun fileFor(level: Int) = File(dir, "courses_L$level.json")
 
+    /** 캐시 파일을 모두 지운다(기록 전체 삭제). 다음 요청이 다시 받는다. */
+    suspend fun clear() = withContext(Dispatchers.IO) {
+        dir.listFiles()?.forEach { it.delete() }
+        Unit
+    }
+
     /** 연습 장소 마지막 성공 응답(4.4). 코스 캐시와 같은 폴더·형식·한도의 파일 하나. */
     val places: PlaceCacheStore = object : PlaceCacheStore {
         override suspend fun read(): CachedCourses? = readFile(File(dir, PLACES_FILE))
