@@ -315,11 +315,15 @@ private fun GuidanceArea(state: DriveUiState, wide: Boolean, modifier: Modifier,
     // + 32 + 선 1 + 32 + 표지 240 = 약 1520 ≤ 1600.
     val gap = if (compact) 32.dp else if (wide) 48.dp else 24.dp
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-        NextTurnView(state.bigTurnKind, state.thenTurnKind, state.turnDistanceM, wide, compact)
-        if (state.speedLimitKmh != null) {
+        // 장소 연습은 회전 안내가 없어 "다음 안내를 기다려요"를 두지 않는다(권장 상한 표지만).
+        if (!state.placeSession) NextTurnView(state.bigTurnKind, state.thenTurnKind, state.turnDistanceM, wide, compact)
+        if (state.speedLimitKmh != null && !state.placeSession) {
             Spacer(Modifier.width(gap))
             VerticalRule(Modifier.height(if (compact) 240.dp else if (wide) 320.dp else 200.dp))
             Spacer(Modifier.width(gap))
+            SpeedLimitSign(state.speedLimitKmh, if (compact) 240.dp else if (wide) 320.dp else 180.dp, faint = state.speedLimitEstimated)
+        }
+        if (state.speedLimitKmh != null && state.placeSession) {
             SpeedLimitSign(state.speedLimitKmh, if (compact) 240.dp else if (wide) 320.dp else 180.dp, faint = state.speedLimitEstimated)
         }
     }

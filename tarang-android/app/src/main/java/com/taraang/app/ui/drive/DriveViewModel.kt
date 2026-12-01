@@ -13,6 +13,7 @@ import com.taraang.app.domain.model.Course
 import com.taraang.app.core.getOrNull
 import com.taraang.app.core.LatLng
 import com.taraang.app.domain.model.FeedbackType
+import com.taraang.app.domain.model.PRACTICE_COURSE_ID_PREFIX
 import com.taraang.app.domain.repository.LiveDriveState
 import com.taraang.app.domain.signal.SignalKey
 import com.taraang.app.domain.signal.SignalStatus
@@ -69,6 +70,8 @@ data class DriveUiState(
     val turnSignalDisplay: SignalDisplay = SignalDisplay.UNAVAILABLE,
     val brakeDisplay: SignalDisplay = SignalDisplay.UNAVAILABLE,
     val warningDisplay: SignalDisplay = SignalDisplay.UNAVAILABLE,
+    /** 장소 연습 세션(연습 장소·내 단지). 회전 안내 칸을 두지 않는다. */
+    val placeSession: Boolean = false,
 ) {
     val anyUnavailable: Boolean
         get() = listOf(turnSignalDisplay, brakeDisplay, warningDisplay).any { it == SignalDisplay.UNAVAILABLE }
@@ -279,6 +282,7 @@ class DriveViewModel(private val container: AppContainer) : ViewModel() {
                     live.vehicle.brakePressed == true -> SignalDisplay.ACTIVE
                     else -> SignalDisplay.IDLE
                 },
+                placeSession = live.session?.courseId?.startsWith(PRACTICE_COURSE_ID_PREFIX) == true,
                 warningDisplay = when {
                     !available(SignalKey.WARNINGS) -> SignalDisplay.UNAVAILABLE
                     live.vehicle.activeWarnings.isNotEmpty() -> SignalDisplay.ACTIVE

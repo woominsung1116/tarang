@@ -222,6 +222,9 @@ class PlaceScreensTest {
         val live = LiveDriveState(outsideArea = true, farFromStartM = 2_000.0)
         assertEquals(StartNotice.LeftPlace, DriveViewModel.toUiState(live, DriveViewModel.Local()).startNotice)
         assertTrue(DriveViewModel.toUiState(live.copy(outsideArea = false), DriveViewModel.Local()).startNotice is StartNotice.FarFromStart)
+        val session = DriveSession("s", "P-pp-1", SignalMode.LIVE, 0, null, false)
+        assertTrue(DriveViewModel.toUiState(live.copy(session = session), DriveViewModel.Local()).placeSession)
+        assertFalse(DriveViewModel.toUiState(live.copy(session = session.copy(courseId = "L1-x")), DriveViewModel.Local()).placeSession)
     }
 
     // --- 복기 ---
