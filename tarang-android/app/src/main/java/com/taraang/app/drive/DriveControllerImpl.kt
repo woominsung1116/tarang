@@ -66,7 +66,8 @@ import java.util.concurrent.atomic.AtomicLong
 class DriveControllerImpl(
     private val driveRepository: DriveRepository,
     private val settingsRepository: SettingsRepository,
-    private val signalSourceFactory: (SignalMode, String?) -> SignalSource,
+    /** (방식, 재생 로그 이름, 주차 연습인가). 주차 연습일 때만 조향·기어·차속을 구독한다. */
+    private val signalSourceFactory: (SignalMode, String?, Boolean) -> SignalSource,
     private val replayLogs: ReplayAssets,
     private val speaker: FeedbackSpeaker,
     private val clock: Clock,
@@ -205,7 +206,7 @@ class DriveControllerImpl(
         }
 
         val source = try {
-            signalSourceFactory(mode, asset)
+            signalSourceFactory(mode, asset, course.parking != null)
         } catch (e: Exception) {
             logger.e(TAG, "신호 소스 생성 실패", e)
             return AppResult.Err(AppError.Unexpected(e.javaClass.simpleName))

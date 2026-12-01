@@ -177,8 +177,8 @@ class DefaultAppContainer(
         const val SPEAK_NUMBERS_AS_SINO_KOREAN = false
     }
 
-    private fun createSignalSource(mode: SignalMode, replayAsset: String?): SignalSource = when (mode) {
-        SignalMode.LIVE -> PleosSignalSource(appContext, tickClock, logger)
+    private fun createSignalSource(mode: SignalMode, replayAsset: String?, parking: Boolean): SignalSource = when (mode) {
+        SignalMode.LIVE -> PleosSignalSource(appContext, tickClock, logger, parkingSignals = parking)
         SignalMode.REPLAY -> ReplaySignalSource(
             assets = replayAssets,
             assetName = requireNotNull(replayAsset) { "REPLAY에는 로그 이름이 필요" },

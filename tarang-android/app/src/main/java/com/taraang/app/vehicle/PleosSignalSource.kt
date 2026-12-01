@@ -48,7 +48,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  *
  * - 신호별로 capability를 확인해 [SignalStatus]를 정하고, AVAILABLE인 것만 구독한다.
  * - 신호 하나가 실패(권한·미지원·시간 초과·구독 중 오류)해도 그 신호만 상태를 바꾸고 나머지는 계속 흐른다.
- * - 모든 신호가 막혔을 때만 [start]가 Err를 돌려준다.
+ * - 원래 차량·내비 신호([START_KEYS])가 모두 막혔을 때만 [start]가 Err를 돌려준다(주차 신호만 살아서는 시작하지 않는다).
+ * - 조향·기어·차속(주차 연습 신호)은 [parkingSignals]일 때만 구독한다. 그 셋업이 던져도 그 키만 ERROR로 두고 나머지는 시작한다.
  * - SDK 콜백은 바인더/SDK 스레드에서 오므로 StateFlow.update로만 쓴다.
  * - 차속 API가 없어서 위치를 받은 시각만 [NaviSnapshot.timestampMs]에 쓴다(엔진이 속도를 추정할 때 기준).
  */
@@ -60,6 +61,8 @@ class PleosSignalSource(
     private val naviConnectTimeoutMs: Long = NAVI_CONNECT_TIMEOUT_MS,
     /** 위치 SDK(FusedLocation). 차량 내비에 경로를 넘기지 않으면 내비는 위치를 스스로 보내지 않아(에뮬레이터 실측) 이것으로 위치를 잇는다. */
     private val fusedPort: (() -> FusedLocationPort)? = { PleosFusedLocationPort(context) },
+    /** 주차 연습 세션이다: 조향·기어·차속(10Hz)을 구독한다. 아니면 구독하지 않고 미지원으로 둔다. */
+    private val parkingSignals: Boolean = false,
 ) : SignalSource {
 
     private val appContext = context.applicationContext
@@ -99,16 +102,18 @@ class PleosSignalSource(
                     launch { setUpBrake(vehicle) }
                     launch { setUpWarnings(vehicle) }
                     launch { setUpLowBeam(vehicle) }
-                    launch { setUpSteering(vehicle) }
+                    if (parkingSignals) launch { contained(listOf(SignalKey.STEERING)) { setUpSteering(vehicle) } }
                 }
-                launch { setUpCarProperties() }
+                // Car.createCar는 서비스 바인딩을 기다릴 수 있어 메인 스레드 밖에서 한다.
+                if (parkingSignals) launch(Dispatchers.IO) { contained(listOf(SignalKey.GEAR, SignalKey.SPEED)) { setUpCarProperties() } }
                 launch { setUpNavi() }
                 launch { setUpFusedLocation() }
             }
         }
+        if (!parkingSignals) setStatus(PARKING_KEYS, SignalStatus.UNSUPPORTED)
         val statuses = _availability.value.status
         logger.d(TAG, "신호 상태: $statuses")
-        if (statuses.values.none { it == SignalStatus.AVAILABLE }) {
+        if (!canStart(statuses)) {
             stop()
             val position = statuses[SignalKey.POSITION] ?: SignalStatus.ERROR
             return AppResult.Err(AppError.SignalUnavailable(SignalKey.POSITION, position, "모든 차량·내비 신호 사용 불가"))
@@ -362,6 +367,18 @@ class PleosSignalSource(
         }
     }
 
+    /** 주차 신호 셋업이 던져도(SDK 미지원 기기 등) 그 키만 ERROR로 두고 시작은 계속한다. */
+    private suspend fun contained(keys: List<SignalKey>, setUp: suspend () -> Unit) {
+        try {
+            setUp()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.w(TAG, "주차 신호 준비 실패: $keys", e)
+            setStatus(keys, SignalStatus.ERROR)
+        }
+    }
+
     private fun subscribe(key: SignalKey, register: () -> Unit, unregister: () -> Unit) {
         try {
             register()
@@ -392,10 +409,17 @@ class PleosSignalSource(
         const val PROBE_TIMEOUT_MS = 3_000L
         const val NAVI_CONNECT_TIMEOUT_MS = 10_000L
         val VEHICLE_KEYS = listOf(SignalKey.TURN_SIGNAL, SignalKey.BRAKE, SignalKey.WARNINGS, SignalKey.LOW_BEAM, SignalKey.STEERING)
+        /** 주차 연습만 쓰는 신호. */
+        val PARKING_KEYS = listOf(SignalKey.STEERING, SignalKey.GEAR, SignalKey.SPEED)
 
         /** capability 범위 → 한계(양수). 범위가 이상하면(NaN·0) null: 엔진이 기본값을 쓴다. */
         internal fun steeringMax(min: Float, max: Float): Double? =
             maxOf(kotlin.math.abs(min.toDouble()), kotlin.math.abs(max.toDouble())).takeIf { it.isFinite() && it > 0 }
         val NAVI_KEYS = listOf(SignalKey.POSITION, SignalKey.SPEED_LIMIT, SignalKey.NEXT_TURN, SignalKey.CAUTIONS)
+
+        /** 시작을 정하는 원래 신호(차량 4 + 내비 4). 주차 신호만으로는 주행을 시작하지 않는다. */
+        val START_KEYS = listOf(SignalKey.TURN_SIGNAL, SignalKey.BRAKE, SignalKey.WARNINGS, SignalKey.LOW_BEAM) + NAVI_KEYS
+
+        internal fun canStart(statuses: Map<SignalKey, SignalStatus>): Boolean = START_KEYS.any { statuses[it] == SignalStatus.AVAILABLE }
     }
 }

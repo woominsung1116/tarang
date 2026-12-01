@@ -195,7 +195,7 @@ class DriveControllerImplTest {
     private fun TestScope.controller(
         // 주행 오케스트레이션만 본다: 길 안내 문장은 GuidanceTest·DemoReplayAssetsTest가 본다.
         settings: FeedbackSettings = FeedbackSettings(guidanceVoice = false),
-        factory: ((SignalMode, String?) -> SignalSource)? = null,
+        factory: ((SignalMode, String?, Boolean) -> SignalSource)? = null,
         scope: CoroutineScope = backgroundScope,
         settingsRepository: SettingsRepository = FakeSettings(settings),
         keepAlive: DriveKeepAlive = DriveKeepAlive.None,
@@ -208,7 +208,7 @@ class DriveControllerImplTest {
         return DriveControllerImpl(
             driveRepository = repo,
             settingsRepository = settingsRepository,
-            signalSourceFactory = factory ?: { _, name -> ReplaySignalSource(assets, requireNotNull(name), clock, scope, Logger.Noop) },
+            signalSourceFactory = factory ?: { _, name, _ -> ReplaySignalSource(assets, requireNotNull(name), clock, scope, Logger.Noop) },
             replayLogs = assets,
             speaker = speaker,
             clock = clock,
@@ -226,6 +226,23 @@ class DriveControllerImplTest {
     private val parkingCourse = com.taraang.app.domain.model.HomeArea(com.taraang.app.core.LatLng(35.23, 129.08), 100, 0)
         .toPracticeCourse("시험").copy(id = "P-fixture")
         .withParking(com.taraang.app.domain.model.ParkingSetup(com.taraang.app.domain.model.ParkingManeuver.REVERSE_BAY, com.taraang.app.domain.model.ParkingSide.RIGHT))
+
+    @Test
+    fun `only a parking practice asks the signal source for parking signals`() = runTest {
+        // 개발 스위치가 꺼진 보통 주행은 조향·기어·차속(10Hz)을 구독하지 않는다(독립 리뷰 M4).
+        val asked = mutableListOf<Boolean>()
+        val assets = MemoryReplayAssets(mapOf("demo.json" to replayLog(), "park.json" to parkingLog))
+        val clock = Clock { testScheduler.currentTime }
+        val c = controller(
+            replays = mapOf("demo.json" to replayLog(), "park.json" to parkingLog),
+            factory = { _, name, parking -> asked += parking; ReplaySignalSource(assets, requireNotNull(name), clock, backgroundScope, Logger.Noop) },
+        )
+        assertTrue(c.start(testCourse(), SignalMode.REPLAY, "demo.json") is AppResult.Ok)
+        c.stop()
+        assertTrue(c.start(parkingCourse, SignalMode.REPLAY, "park.json") is AppResult.Ok)
+        c.stop()
+        assertEquals(listOf(false, true), asked)
+    }
 
     @Test
     fun `a parking practice speaks its steps and saves the result before closing the session`() = runTest {
@@ -391,7 +408,7 @@ class DriveControllerImplTest {
         c.cancelPreparedStart()
         assertEquals(listOf("start", "stop"), keep.calls)
         // 미리 켠 뒤 시작이 실패해도 내린다.
-        val failing = controller(factory = { _, _ -> FailingSource() }, keepAlive = keep)
+        val failing = controller(factory = { _, _, _ -> FailingSource() }, keepAlive = keep)
         failing.prepareLiveStart()
         assertTrue(failing.start(testCourse(), SignalMode.LIVE, null) is AppResult.Err)
         assertEquals(listOf("start", "stop", "start", "stop"), keep.calls)
@@ -414,7 +431,7 @@ class DriveControllerImplTest {
     @Test
     fun `failed start never starts the keep-alive`() = runTest {
         val keep = CountingKeepAlive()
-        val c = controller(factory = { _, _ -> FailingSource() }, keepAlive = keep)
+        val c = controller(factory = { _, _, _ -> FailingSource() }, keepAlive = keep)
         assertTrue(c.start(testCourse(), SignalMode.LIVE, null) is AppResult.Err)
         assertTrue("start" !in keep.calls)
     }
@@ -533,7 +550,7 @@ class DriveControllerImplTest {
     @Test
     fun `signal source failure is returned and the source is stopped`() = runTest {
         val failing = FailingSource()
-        val c = controller(factory = { _, _ -> failing })
+        val c = controller(factory = { _, _, _ -> failing })
         val result = c.start(testCourse(), SignalMode.LIVE, null)
         assertTrue((result as AppResult.Err).error is AppError.SignalUnavailable)
         assertTrue(failing.stopped)
@@ -566,7 +583,7 @@ class DriveControllerImplTest {
     @Test
     fun `replay without any asset is rejected`() = runTest {
         val c = DriveControllerImpl(
-            repo, FakeSettings(), { _, _ -> FailingSource() }, MemoryReplayAssets(emptyMap()), speaker,
+            repo, FakeSettings(), { _, _, _ -> FailingSource() }, MemoryReplayAssets(emptyMap()), speaker,
             Clock { testScheduler.currentTime }, Logger.Noop, backgroundScope,
         )
         assertTrue((c.start(testCourse(), SignalMode.REPLAY, null) as AppResult.Err).error is AppError.InvalidInput)
@@ -583,7 +600,7 @@ class DriveControllerImplTest {
             ),
         )
         return DriveControllerImpl(
-            repo, FakeSettings(), { _, name -> ReplaySignalSource(assets, requireNotNull(name), clock, backgroundScope, Logger.Noop) },
+            repo, FakeSettings(), { _, name, _ -> ReplaySignalSource(assets, requireNotNull(name), clock, backgroundScope, Logger.Noop) },
             assets, speaker, clock, Logger.Noop, backgroundScope,
         )
     }
@@ -607,7 +624,7 @@ class DriveControllerImplTest {
             override suspend fun read(name: String): String? = files[name].also { reads += name }
         }
         val c = DriveControllerImpl(
-            repo, FakeSettings(), { _, _ -> FailingSource() }, assets, speaker, Clock { testScheduler.currentTime }, Logger.Noop, backgroundScope,
+            repo, FakeSettings(), { _, _, _ -> FailingSource() }, assets, speaker, Clock { testScheduler.currentTime }, Logger.Noop, backgroundScope,
         )
         assertEquals(setOf("L1-test", "L1-other"), c.demoCourseIds())
         assertEquals(listOf("here.json", "here2.json"), c.replayAssets("L1-test"))
@@ -630,7 +647,7 @@ class DriveControllerImplTest {
             }
         }
         val c = DriveControllerImpl(
-            repo, FakeSettings(), { _, _ -> FailingSource() }, assets, speaker, Clock { testScheduler.currentTime }, Logger.Noop, backgroundScope,
+            repo, FakeSettings(), { _, _, _ -> FailingSource() }, assets, speaker, Clock { testScheduler.currentTime }, Logger.Noop, backgroundScope,
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
         )
         val first = async { c.demoCourseIds() }
@@ -652,7 +669,7 @@ class DriveControllerImplTest {
             .value.courses.single()
         assertEquals(LevelProgress.MAX_LEVEL, goalCourse.level)
         val c = DriveControllerImpl(
-            repo, FakeSettings(), { _, _ -> FailingSource() }, assets, speaker, Clock { testScheduler.currentTime }, Logger.Noop, backgroundScope,
+            repo, FakeSettings(), { _, _, _ -> FailingSource() }, assets, speaker, Clock { testScheduler.currentTime }, Logger.Noop, backgroundScope,
         )
         assertTrue(goalCourse.id in c.demoCourseIds())
         assertEquals(listOf("demo_l4_goal_run1.json", "demo_l4_goal_run2.json"), c.replayAssets(goalCourse.id))

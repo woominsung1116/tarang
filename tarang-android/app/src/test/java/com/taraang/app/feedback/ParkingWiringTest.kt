@@ -211,4 +211,16 @@ class ParkingWiringTest {
         assertEquals(1, r.parkingPracticeCount())
         assertEquals(last, r.lastParkingResult())
     }
+
+    @Test
+    fun `a live drive starts only when one of the original vehicle or navi signals works`() {
+        // 독립 리뷰 L9: 주차 신호(기어·조향·차속)만 살아 있으면 시작하지 않는다.
+        val ok = com.taraang.app.domain.signal.SignalStatus.AVAILABLE
+        val down = com.taraang.app.domain.signal.SignalKey.entries.associateWith { com.taraang.app.domain.signal.SignalStatus.ERROR }
+        val parkingOnly = listOf(com.taraang.app.domain.signal.SignalKey.GEAR, com.taraang.app.domain.signal.SignalKey.STEERING, com.taraang.app.domain.signal.SignalKey.SPEED)
+        assertFalse(com.taraang.app.vehicle.PleosSignalSource.canStart(down + parkingOnly.associateWith { ok }))
+        assertTrue(com.taraang.app.vehicle.PleosSignalSource.canStart(down + (com.taraang.app.domain.signal.SignalKey.BRAKE to ok)))
+        assertTrue(com.taraang.app.vehicle.PleosSignalSource.canStart(down + (com.taraang.app.domain.signal.SignalKey.POSITION to ok)))
+        assertFalse(com.taraang.app.vehicle.PleosSignalSource.canStart(down))
+    }
 }

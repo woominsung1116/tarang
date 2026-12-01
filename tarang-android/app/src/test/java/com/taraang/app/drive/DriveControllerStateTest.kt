@@ -80,7 +80,7 @@ class DriveControllerStateTest {
         val assets = MemoryReplayAssets(mapOf("demo.json" to log()))
         return DriveControllerImpl(
             repo, Settings(),
-            { _, name -> ReplaySignalSource(assets, requireNotNull(name), clock, backgroundScope, Logger.Noop) },
+            { _, name, _ -> ReplaySignalSource(assets, requireNotNull(name), clock, backgroundScope, Logger.Noop) },
             assets, Silent, clock, Logger.Noop, backgroundScope,
         )
     }

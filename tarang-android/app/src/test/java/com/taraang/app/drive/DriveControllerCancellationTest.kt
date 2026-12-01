@@ -99,7 +99,7 @@ class DriveControllerCancellationTest {
             override val settings = MutableStateFlow(FeedbackSettings())
             override suspend fun update(transform: (FeedbackSettings) -> FeedbackSettings) {}
         },
-        signalSourceFactory = { _, _ -> src },
+        signalSourceFactory = { _, _, _ -> src },
         replayLogs = MemoryReplayAssets(emptyMap()),
         speaker = object : FeedbackSpeaker {
             override fun speak(message: FeedbackMessage, voiceEnabled: Boolean) { spoken += message }
