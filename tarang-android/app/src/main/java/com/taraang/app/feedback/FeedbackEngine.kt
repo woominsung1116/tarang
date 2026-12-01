@@ -81,6 +81,8 @@ class FeedbackEngine(
     guidance: Boolean = settings.guidanceVoice,
     /** 시작 방식이 정한 길 안내·판정 입력([GuidanceInput]). 기본 NAVI는 예전 규칙(내비 TBT 1순위, 없으면 코스 선)이다. */
     private val guidanceInput: GuidanceInput = GuidanceInput.NAVI,
+    /** 이번 전에 마친 주차 연습 수(주차 연습 코스만 쓴다). 처음 몇 번만 하는 안내를 정한다. */
+    parkingSessions: Int = 0,
 ) {
     private val speedEstimator = SpeedEstimator(config)
     private val turnTracker = TurnTracker(config)
@@ -108,6 +110,8 @@ class FeedbackEngine(
             PracticeAreaKind.HOME_COMPLEX -> config.placeComplexSpeedCapKmh
         }
     }
+    // 주차 연습(course.parking, 장소 연습 세션 위): 기어·앞바퀴·브레이크로 단계 안내와 후진 핸들 교정을 한다(ParkingCoach).
+    private val parkingCoach: ParkingCoach? = course.parking?.takeIf { area != null }?.let { ParkingCoach(it, config, parkingSessions) }
     private var outsideSince: Long? = null
     private var outsideArea = false
     private var leaveSpoken = false
@@ -263,6 +267,13 @@ class FeedbackEngine(
             candidates += guideCandidate
             candidateRules += GUIDE_MARKER
         }
+        // 주차 안내: 기어·조향·브레이크가 모두 들어올 때만 판단한다(하나라도 없으면 단계를 알 수 없다). 길 안내 다음, 코칭 규칙 앞.
+        if (parkingCoach != null && PARKING_SIGNALS.all(availability::isAvailable)) {
+            parkingCoach.update(nowMs, vehicle.gear, vehicle.steeringDeg, vehicle.brakePressed, vehicle.steeringMaxDeg)?.let {
+                candidates += FeedbackCandidate(FeedbackType.PARKING_GUIDANCE, it)
+                candidateRules += PARKING_MARKER
+            }
+        }
         updateArea(position, nowMs)
         if (outsideArea && !leaveSpoken) {
             candidates += FeedbackCandidate(FeedbackType.ROUTE_GUIDANCE, FeedbackMessages.PLACE_LEFT)
@@ -287,6 +298,7 @@ class FeedbackEngine(
             when {
                 rule === GUIDE_MARKER -> guide.onSpoken(nowMs)
                 rule === LEAVE_MARKER -> leaveSpoken = true
+                rule === PARKING_MARKER -> parkingCoach?.onSpoken()
                 else -> rule.onSpoken(ctx)
             }
         }
@@ -508,6 +520,9 @@ class FeedbackEngine(
     fun finishFacilities(nowMs: Long): List<FacilityPass> =
         facilityJudge.finish().map { FacilityPass(sessionId, it.seq, it.kind, nowMs, it.speedKmh, it.limitKmh, it.slowed, it.source) }
 
+    /** 주차 연습 복기 숫자(주차 연습 코스만). 주행이 끝난 뒤 컨트롤러가 저장한다. */
+    fun parkingResult(): com.taraang.app.domain.model.ParkingResult? = parkingCoach?.result(sessionId)
+
     /** 이번 주행에서 말한 코칭 횟수(길 안내 제외). */
     val spokenCount: Int get() = arbiter.spokenCount
 
@@ -517,6 +532,17 @@ class FeedbackEngine(
         const val COURSE_END_M = 30.0
 
         /** 후보 목록에서 길 안내 후보 자리를 표시한다(규칙이 아니다). */
+        /** 주차 안내 입력: 셋 다 있어야 단계를 판단한다. */
+        val PARKING_SIGNALS = listOf(SignalKey.GEAR, SignalKey.STEERING, SignalKey.BRAKE)
+
+        val PARKING_MARKER = object : FeedbackRule {
+            override val type = FeedbackType.PARKING_GUIDANCE
+            override val requires = emptySet<SignalKey>()
+            override fun evaluate(ctx: TickContext, events: MutableList<RuleEvent>): FeedbackCandidate? = null
+            override fun onSpoken(ctx: TickContext) = Unit
+            override fun reset() = Unit
+        }
+
         val LEAVE_MARKER = object : FeedbackRule {
             override val type = FeedbackType.ROUTE_GUIDANCE
             override val requires = emptySet<SignalKey>()

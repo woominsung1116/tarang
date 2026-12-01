@@ -225,6 +225,19 @@ class DriveControllerImpl(
 
         // 새 세션을 만들기 전에 읽어 "직전 주행"이 이번 주행이 되지 않게 한다. 4단계 코스만(1~3단계·시연은 그대로).
         val memory = if (course.usesCourseMemory()) loadMemory(course, mode) else CourseMemory.EMPTY
+        // 주차 연습은 지난 연습 수로 처음 몇 번만 하는 안내를 정한다. 읽기에 실패하면 처음처럼(안내를 다 한다).
+        val parkingSessions = if (course.parking != null) {
+            try {
+                driveRepository.parkingPracticeCount()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.w(TAG, "주차 연습 수 읽기 실패, 처음처럼 안내", e)
+                0
+            }
+        } else {
+            0
+        }
         // 넘긴 코스 그대로 스냅샷을 남긴다(장소 연습 세션은 코스 저장소에 없다).
         val session = when (val created = driveRepository.startSession(course, mode)) {
             is AppResult.Ok -> created.value
@@ -236,7 +249,7 @@ class DriveControllerImpl(
         // 시연 재생 로그는 내비 TBT를 담고 있고 시연은 그것으로 길 안내를 한다(기대 파일이 이 입력). 실차는 코스 상세가 정한 시작 방식.
         val guidanceInput = if (mode == SignalMode.REPLAY) GuidanceInput.NAVI else liveStart.guidanceInput
         val naviStarted = mode != SignalMode.REPLAY && guidanceInput == GuidanceInput.NAVI && liveStart.naviStarted
-        val engine = FeedbackEngine(session.id, course, settings, config, memory, guidanceInput = guidanceInput)
+        val engine = FeedbackEngine(session.id, course, settings, config, memory, guidanceInput = guidanceInput, parkingSessions = parkingSessions)
         _state.value = LiveDriveState(
             session = session,
             availability = source.availability.value,
@@ -295,6 +308,7 @@ class DriveControllerImpl(
         // 루프가 끝난(join) 뒤라 엔진을 읽어도 안전하다.
         // 짝 내비를 기다리며 보류한 시설 결과는 세션을 닫기 전에 저장한다. 모든 종료 경로(코스 끝·사용자 종료·내비 도착/취소·재생 끝·루프 오류)가 여기를 지난다.
         writeHeldFacilityPasses(drive.engine)
+        writeParkingResult(drive.engine)
         // 실패로 끝난 주행은 중단으로 저장한다(단계 진행·"지난 주행" 비교에서 빠진다).
         val finished = driveRepository.finishSession(drive.session.id, drive.engine.drivenAlongCourseM, failed, drive.maxSpeed.kmh)
         _state.update { it.copy(finished = true, session = (finished as? AppResult.Ok)?.value ?: it.session) }
@@ -411,6 +425,18 @@ class DriveControllerImpl(
             val saved = driveRepository.appendFacilityPass(pass.copy(timestampMs = wallNow))
             if (saved is AppResult.Err) logger.e(TAG, "시설 판정 저장 실패: ${saved.error.debugMessage}")
         }
+    }
+
+    /** 주차 연습이면 복기 숫자를 세션을 닫기 전에 저장한다. 실패는 로그만(세션 닫기를 막지 않는다). */
+    private suspend fun writeParkingResult(engine: FeedbackEngine) {
+        val result = try {
+            engine.parkingResult() ?: return
+        } catch (e: Exception) {
+            logger.e(TAG, "주차 결과 만들기 실패", e)
+            return
+        }
+        val saved = driveRepository.saveParkingResult(result)
+        if (saved is AppResult.Err) logger.e(TAG, "주차 결과 저장 실패: ${saved.error.debugMessage}")
     }
 
     /** 말하던 문장이 끝나거나 상한이 지나면 음성을 놓는다. 그 사이 새 주행이 시작됐으면 놓지 않는다. */

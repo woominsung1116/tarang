@@ -6,6 +6,7 @@ import com.taraang.app.core.LatLng
 import com.taraang.app.core.runCatchingApp
 import com.taraang.app.domain.signal.Caution
 import com.taraang.app.domain.signal.CautionType
+import com.taraang.app.domain.signal.Gear
 import com.taraang.app.domain.signal.NaviSnapshot
 import com.taraang.app.domain.signal.NextTurn
 import com.taraang.app.domain.signal.RouteStatus
@@ -23,6 +24,8 @@ internal data class ReplayLogDto(
     val courseId: String = "",
     val title: String = "",
     val tickMs: Long = 500,
+    /** 선택(4.3): 이 차의 앞바퀴 조향 한계(도). 없으면 엔진 기본값. */
+    val steeringMaxDeg: Double? = null,
     val frames: List<ReplayFrameDto> = emptyList(),
 )
 
@@ -40,6 +43,10 @@ internal data class ReplayFrameDto(
     /** 내비 경로 상태(RouteStatus 이름). 없으면 UNKNOWN: 길 안내 입력은 nextTurn이 있는 프레임(= TBT 콜백)으로 정한다. */
     val route: String? = null,
     val caution: List<CautionDto> = emptyList(),
+    /** 선택(4.3, 주차 연습): 변속 레버 "P"·"R"·"N"·"D". 없으면 모름. */
+    val gear: String? = null,
+    /** 선택(4.3, 주차 연습): 앞바퀴 조향각(도, 왼쪽 음수). 없으면 모름. */
+    val steeringDeg: Double? = null,
 )
 
 @Serializable
@@ -54,7 +61,16 @@ data class ReplayFrame(val offsetMs: Long, val vehicle: VehicleSnapshot, val nav
     fun naviAt(at: Long): NaviSnapshot = navi.copy(timestampMs = at, nextTurnAtMs = if (navi.nextTurn != null) at else 0)
 }
 
-data class ReplayLog(val courseId: String, val title: String, val frames: List<ReplayFrame>)
+/**
+ * [hasGear]·[hasSteering]: 어느 프레임에라도 그 값이 있다. 재생은 그때만 그 신호를 "있음"으로 둔다(옛 로그는 기어·조향을 모른다).
+ */
+data class ReplayLog(
+    val courseId: String,
+    val title: String,
+    val frames: List<ReplayFrame>,
+    val hasGear: Boolean = false,
+    val hasSteering: Boolean = false,
+)
 
 object ReplayLogParser {
     private val json = Json { ignoreUnknownKeys = true }
@@ -65,7 +81,12 @@ object ReplayLogParser {
             val dto = json.decodeFromString(ReplayLogDto.serializer(), text)
             val frames = dto.frames.filter { it.t >= 0 }.sortedBy { it.t }.map { it.toFrame() }
             require(frames.isNotEmpty()) { "프레임 없음" }
-            ReplayLog(dto.courseId, dto.title, frames)
+            val steerMax = dto.steeringMaxDeg?.takeIf { it.isFinite() && it > 0 }
+            ReplayLog(
+                dto.courseId, dto.title, frames.map { f -> f.copy(vehicle = f.vehicle.copy(steeringMaxDeg = steerMax)) },
+                hasGear = frames.any { it.vehicle.gear != null },
+                hasSteering = frames.any { it.vehicle.steeringDeg != null },
+            )
         }
 
     private fun ReplayFrameDto.toFrame(): ReplayFrame {
@@ -76,6 +97,9 @@ object ReplayLogParser {
                 turnSignal = turnSignal?.let { enumOrNull<TurnSignalState>(it) },
                 brakePressed = brake,
                 activeWarnings = warnings.mapNotNull { enumOrNull<WarningType>(it) }.toSet(),
+                gear = gear?.let(::gearOf),
+                // 앞바퀴는 ±90°를 넘지 않는다. 그 밖·NaN은 모름.
+                steeringDeg = steeringDeg?.takeIf { it.isFinite() && kotlin.math.abs(it) <= MAX_STEERING_DEG },
             ),
             navi = NaviSnapshot(
                 position = position,
@@ -89,4 +113,15 @@ object ReplayLogParser {
     }
 
     private inline fun <reified E : Enum<E>> enumOrNull(name: String): E? = enumValues<E>().firstOrNull { it.name == name }
+
+    /** "P"·"R"·"N"·"D"(4.3). 모르는 값은 모름. */
+    internal fun gearOf(code: String): Gear? = when (code) {
+        "P" -> Gear.PARK
+        "R" -> Gear.REVERSE
+        "N" -> Gear.NEUTRAL
+        "D" -> Gear.DRIVE
+        else -> null
+    }
+
+    private const val MAX_STEERING_DEG = 90.0
 }

@@ -101,6 +101,10 @@ interface DriveRepository {
     suspend fun appendEvent(event: DriveEvent): AppResult<Unit>
     /** 감속 시설 판정 한 건(복기 "시설 앞 감속"). 같은 판정이 다시 와도 한 줄만 남는다. 기록을 남기지 않는 시험용 저장소는 무시한다. */
     suspend fun appendFacilityPass(pass: FacilityPass): AppResult<Unit> = AppResult.Ok(Unit)
+    /** 주차 연습 복기 숫자(세션당 한 줄, 다시 쓰면 덮어쓴다). 주행이 끝날 때 컨트롤러가 쓴다. 기록을 남기지 않는 시험용 저장소는 무시한다. */
+    suspend fun saveParkingResult(result: com.taraang.app.domain.model.ParkingResult): AppResult<Unit> = AppResult.Ok(Unit)
+    /** 지금까지 마친 주차 연습 수(실차·시연 모두, 기록이 남은 것). 처음 몇 번만 하는 안내를 정한다. 모르면 0. */
+    suspend fun parkingPracticeCount(): Int = 0
     /**
      * [drivenAlongCourseM]: 코스 경로를 따라 실제로 진행한 거리(단계 진행 판정용). 모르면 null.
      * [interrupted]: 정상 종료가 아니다(시작 중 취소·주행 루프 오류). 단계 진행과 "지난 주행" 비교에서 빠진다.

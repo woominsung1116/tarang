@@ -1,0 +1,126 @@
+package com.taraang.app.feedback
+
+import com.taraang.app.core.AppResult
+import com.taraang.app.core.LatLng
+import com.taraang.app.domain.model.FeedbackSettings
+import com.taraang.app.domain.model.FeedbackType
+import com.taraang.app.domain.model.GuidanceInput
+import com.taraang.app.domain.model.HomeArea
+import com.taraang.app.domain.model.ParkingManeuver
+import com.taraang.app.domain.model.ParkingSetup
+import com.taraang.app.domain.model.ParkingSide
+import com.taraang.app.domain.model.PracticeArea
+import com.taraang.app.domain.model.PracticeAreaKind
+import com.taraang.app.domain.model.toPracticeCourse
+import com.taraang.app.domain.model.withParking
+import com.taraang.app.domain.signal.SignalAvailability
+import com.taraang.app.domain.signal.SignalKey
+import com.taraang.app.domain.signal.SignalStatus
+import com.taraang.app.vehicle.ReplayLogParser
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.abs
+
+/**
+ * 주차 연습 두 구현 맞춤(course-engine tests/test_place_session.py와 같은 기대 파일 `place_parking_replay.expected.json`).
+ * 시뮬레이터는 말한 것을 열쇠로 낸다. 앱 문장으로 바꿔 견주고, 시각은 한 프레임(0.5초)까지 허용한다.
+ */
+class ParkingFixtureTest {
+    private val dir = File("src/test/resources/place")
+    private val expected = Json.parseToJsonElement(File(dir, "place_parking_replay.expected.json").readText()).jsonObject
+    private val area = expected.getValue("area").jsonObject.let {
+        PracticeArea(LatLng(it.getValue("lat").jsonPrimitive.double, it.getValue("lon").jsonPrimitive.double), it.getValue("radiusM").jsonPrimitive.double, PracticeAreaKind.PARKING_LOT)
+    }
+    private val setup = ParkingSetup(ParkingManeuver.REVERSE_BAY, ParkingSide.RIGHT)
+    private val course = HomeArea(area.center, 100, 0).toPracticeCourse("시험").copy(id = "P-fixture", area = area).withParking(setup)
+
+    /** 시뮬레이터 열쇠 → 앱 문장(FeedbackMessages가 단일 출처). */
+    private fun text(key: List<String>): String = when (key[0]) {
+        "step" -> FeedbackMessages.parkingStep(setup.maneuver, ParkingStep.valueOf(key[1]), setup.side)!!
+        "intro" -> FeedbackMessages.PARKING_INTRO_REVERSE
+        "wrong" -> FeedbackMessages.parkingWrongWay(ParkingSide.valueOf(key[1]))
+        "stop" -> FeedbackMessages.PARKING_STOP
+        "center" -> FeedbackMessages.PARKING_CENTER
+        "wheels" -> FeedbackMessages.PARKING_WHEELS_STRAIGHT
+        "retry" -> FeedbackMessages.parkingRetry(setup.maneuver)
+        "done" -> FeedbackMessages.PARKING_DONE
+        "done_center" -> FeedbackMessages.PARKING_DONE_CENTER
+        else -> error(key.toString())
+    }
+
+    private fun run(availability: SignalAvailability, dropPosition: Boolean = false): Triple<List<Pair<Long, String>>, List<Pair<Long, FeedbackType>>, FeedbackEngine> {
+        val log = (ReplayLogParser.parse(File(dir, "place_parking_replay.json").readText()) as AppResult.Ok).value
+        assertTrue(log.hasGear && log.hasSteering)
+        val engine = FeedbackEngine("fixture", course, FeedbackSettings(), guidanceInput = GuidanceInput.COURSE_LINE)
+        val said = mutableListOf<Pair<Long, String>>()
+        val spoken = mutableListOf<Pair<Long, FeedbackType>>()
+        var i = 0
+        var now = 0L
+        val end = log.frames.last().offsetMs + 250
+        while (now <= end) {
+            while (i + 1 < log.frames.size && log.frames[i + 1].offsetMs <= now) i++
+            val f = log.frames[i]
+            val navi = f.naviAt(f.offsetMs).let { if (dropPosition) it.copy(position = null) else it }
+            val r = engine.tick(f.vehicle.copy(timestampMs = f.offsetMs), navi, availability, now)
+            r.message?.let {
+                spoken += now to it.type
+                if (it.type == FeedbackType.PARKING_GUIDANCE) said += now to it.text
+            }
+            now += 250
+        }
+        return Triple(said, spoken, engine)
+    }
+
+    private val all = SignalAvailability(SignalKey.entries.associateWith { SignalStatus.AVAILABLE })
+
+    @Test
+    fun `app coaches the shared parking scene like the simulator`() {
+        val (said, spoken, engine) = run(all)
+        val want = expected.getValue("said").jsonArray.map { e -> e.jsonArray.let { it[0].jsonPrimitive.long to text(it.drop(1).map { k -> k.jsonPrimitive.content }) } }
+        assertEquals("문장: $said", want.map { it.second }, said.map { it.second })
+        want.zip(said).forEach { (w, g) -> assertTrue("$w / $g", abs(w.first - g.first) <= 500) }
+        assertEquals(expected.getValue("spoken").jsonArray.map { FeedbackType.valueOf(it.jsonArray[1].jsonPrimitive.content) }, spoken.map { it.second })
+
+        val r = engine.parkingResult()!!
+        val w = expected.getValue("result").jsonObject
+        assertEquals(w.getValue("completed").jsonPrimitive.boolean, r.completed)
+        assertEquals(w.getValue("shuttles").jsonPrimitive.int, r.shuttles)
+        assertEquals(w.getValue("reverseStops").jsonPrimitive.int, r.reverseStops)
+        assertEquals(w.getValue("stoppedSteers").jsonPrimitive.int, r.stoppedSteers)
+        assertEquals(w.getValue("wrongWay").jsonPrimitive.int, r.wrongWay)
+        assertEquals(w.getValue("endStraight").jsonPrimitive.boolean, r.endStraight)
+        assertTrue(abs(w.getValue("durationMs").jsonPrimitive.long - r.durationMs!!) <= 500)
+    }
+
+    @Test
+    fun `no position (underground) changes nothing in the parking coach`() {
+        val (with, _, a) = run(all)
+        val (without, _, b) = run(all, dropPosition = true)
+        assertEquals(with.map { it.second }, without.map { it.second })
+        assertEquals(a.parkingResult()!!.copy(durationMs = 0), b.parkingResult()!!.copy(durationMs = 0))
+    }
+
+    @Test
+    fun `without gear or steering the parking coach stays silent`() {
+        listOf(SignalKey.GEAR, SignalKey.STEERING, SignalKey.BRAKE).forEach { missing ->
+            val (said, _, engine) = run(SignalAvailability(all.status + (missing to SignalStatus.UNSUPPORTED)))
+            assertTrue("$missing: $said", said.isEmpty())
+            assertNull(engine.parkingResult()!!.durationMs)
+        }
+        // 주차 설정이 없는 장소 연습은 결과가 없다.
+        assertNull(FeedbackEngine("s", course.copy(parking = null), FeedbackSettings()).parkingResult())
+        assertTrue(expected.getValue("result").jsonObject.getValue("endStraight") != JsonNull)
+    }
+}

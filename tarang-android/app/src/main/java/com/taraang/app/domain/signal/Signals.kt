@@ -32,12 +32,21 @@ enum class WarningType(val label: String) {
     LOW_WASHER_FLUID("워셔액 부족"),
 }
 
+/** 변속 레버 위치(안드로이드 표준 GEAR_SELECTION을 줄인 것). 수동 1~9단은 [DRIVE]로 본다. 모르면 null. */
+enum class Gear { PARK, REVERSE, NEUTRAL, DRIVE }
+
 data class VehicleSnapshot(
     val timestampMs: Long = 0,
     val turnSignal: TurnSignalState? = null,
     val brakePressed: Boolean? = null,
     val activeWarnings: Set<WarningType> = emptySet(),
     val lowBeamOn: Boolean? = null,
+    /** 변속 레버(주차 연습). 모르면 null. */
+    val gear: Gear? = null,
+    /** 앞바퀴 조향각(도). 핸들 회전각이 아니다. 왼쪽이 음수(Pleos SteeringWheelAngleListener). 모르면 null. */
+    val steeringDeg: Double? = null,
+    /** 이 차의 앞바퀴 조향각 한계(도, 양수: capability의 min·max 절댓값 중 큰 것). 모르면 null(엔진이 기본값을 쓴다). */
+    val steeringMaxDeg: Double? = null,
 )
 
 enum class TurnKind { LEFT, RIGHT, UTURN, STRAIGHT, ROUNDABOUT, ARRIVE, OTHER }
@@ -70,7 +79,7 @@ data class NaviSnapshot(
     val cautions: List<Caution> = emptyList(),
 )
 
-enum class SignalKey { TURN_SIGNAL, BRAKE, WARNINGS, LOW_BEAM, POSITION, SPEED_LIMIT, NEXT_TURN, CAUTIONS }
+enum class SignalKey { TURN_SIGNAL, BRAKE, WARNINGS, LOW_BEAM, POSITION, SPEED_LIMIT, NEXT_TURN, CAUTIONS, GEAR, STEERING }
 
 enum class SignalStatus { UNKNOWN, AVAILABLE, UNSUPPORTED, PERMISSION_DENIED, ERROR }
 

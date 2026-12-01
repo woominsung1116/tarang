@@ -7,6 +7,9 @@ import com.taraang.app.domain.model.DataConfidence
 import com.taraang.app.domain.model.Facility
 import com.taraang.app.domain.model.FacilityKind
 import com.taraang.app.domain.model.Maneuver
+import com.taraang.app.domain.model.ParkingManeuver
+import com.taraang.app.domain.model.ParkingSetup
+import com.taraang.app.domain.model.ParkingSide
 import com.taraang.app.domain.model.PracticeArea
 import com.taraang.app.domain.model.PracticeAreaKind
 import com.taraang.app.domain.model.Skill
@@ -40,6 +43,10 @@ internal object CourseSnapshot {
     @Serializable
     private data class AreaJson(val center: Point, val radiusM: Double, val kind: String)
 
+    /** 주차 연습 설정. 모르는 종류·방향 이름이면 스냅샷 전체를 버린다(장소 코스로 잘못 읽지 않게). */
+    @Serializable
+    private data class ParkingJson(val maneuver: String, val side: String)
+
     @Serializable
     private data class CourseJson(
         val v: Int = 1,
@@ -62,6 +69,7 @@ internal object CourseSnapshot {
         val facilities: List<FacilityJson> = emptyList(),
         /** 장소 연습 세션(연습 장소·내 단지). 보통 코스·옛 스냅샷은 없다. */
         val area: AreaJson? = null,
+        val parking: ParkingJson? = null,
     )
 
     fun encode(course: Course): String = json.encodeToString(
@@ -86,6 +94,7 @@ internal object CourseSnapshot {
             attributions = course.attributions,
             facilities = course.facilities.map { FacilityJson(it.kind.name, it.position.toPoint(), it.alongM) },
             area = course.area?.let { AreaJson(it.center.toPoint(), it.radiusM, it.kind.name) },
+            parking = course.parking?.let { ParkingJson(it.maneuver.name, it.side.name) },
         ),
     )
 
@@ -111,6 +120,9 @@ internal object CourseSnapshot {
             attributions = c.attributions,
             facilities = c.facilities.mapNotNull { f -> enumOrNull<FacilityKind>(f.kind)?.let { Facility(it, f.at.toLatLng(), f.alongM) } },
             area = c.area?.let { a -> PracticeArea(a.center.toLatLng(), a.radiusM, requireNotNull(enumOrNull<PracticeAreaKind>(a.kind))) },
+            parking = c.parking?.let { p ->
+                ParkingSetup(requireNotNull(enumOrNull<ParkingManeuver>(p.maneuver)), requireNotNull(enumOrNull<ParkingSide>(p.side)))
+            },
         )
     }.getOrNull()
 

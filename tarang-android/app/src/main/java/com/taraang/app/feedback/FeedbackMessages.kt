@@ -2,6 +2,8 @@ package com.taraang.app.feedback
 
 import com.taraang.app.domain.model.DataConfidence
 import com.taraang.app.domain.model.Maneuver
+import com.taraang.app.domain.model.ParkingManeuver
+import com.taraang.app.domain.model.ParkingSide
 import com.taraang.app.domain.model.Skill
 import com.taraang.app.domain.signal.WarningType
 
@@ -25,6 +27,72 @@ object FeedbackMessages {
 
     /** 장소 연습 세션의 권장 상한 초과. 법정 제한속도가 아니라 "권해요"로 말한다. */
     fun placeSpeed(capKmh: Int): String = "시속 $capKmh 이하로 천천히 다니는 걸 권해요."
+
+    // 주차 연습(ARCHITECTURE.md 5장 "주차 연습"): 한 문장 정보 단위 4개 이하, 단계 문장은 멈췄을 때만. 차종마다 다른 눈 기준은 단정하지 않는다.
+    /**
+     * 단계에 들어갈 때 한 번(멈춰 있을 때만) 하는 문장. [side]는 목표 칸(평행은 연석, 출차는 꺾을 쪽). 문장이 없는 단계는 null
+     * (앞 단계 문장이 대신하거나 끝 단계). 근거는 조사 문서 5.2 표의 각 행.
+     */
+    fun parkingStep(maneuver: ParkingManeuver, step: ParkingStep, side: ParkingSide): String? {
+        val t = side.label
+        val o = side.opposite.label
+        return when (maneuver) {
+            ParkingManeuver.REVERSE_BAY -> when (step) {
+                ParkingStep.READY -> "칸 옆 한 걸음, 천천히 가세요."
+                ParkingStep.APPROACH -> "어깨가 칸 선에 오면 멈춰요."
+                ParkingStep.PULL_FORWARD -> "${o} 끝까지, 조금 앞으로."
+                ParkingStep.REVERSE_TURN -> "후진, ${t} 끝까지."
+                ParkingStep.ALIGN -> "미러 선 나란하면 핸들 풀어요."
+                ParkingStep.STRAIGHT_BACK -> "곧게 천천히, 끝에서 P단."
+                else -> null
+            }
+            ParkingManeuver.FORWARD_BAY -> when (step) {
+                ParkingStep.READY -> "칸에서 넓게, 천천히 가세요."
+                ParkingStep.APPROACH -> "칸 앞 모서리 지나서 꺾어요."
+                ParkingStep.ENTER -> "${t} 끝까지, 들어가며 풀어요."
+                ParkingStep.FINISH -> "곧게, 끝에서 멈춰요."
+                else -> null
+            }
+            ParkingManeuver.PARALLEL -> when (step) {
+                ParkingStep.READY -> "앞차 옆에 1미터쯤 띄워요."
+                ParkingStep.ALIGN_FORWARD -> "뒷범퍼 맞으면 멈추고 후진."
+                ParkingStep.ENTER -> "${t} 끝까지 후진."
+                ParkingStep.STRAIGHT -> "핸들 풀고 조금 뒤로."
+                ParkingStep.COUNTER -> "${o} 끝까지 후진."
+                ParkingStep.FINISH -> "핸들 풀고 앞뒤 맞춰요."
+                else -> null
+            }
+            ParkingManeuver.EXIT_FORWARD -> when (step) {
+                ParkingStep.READY -> "곧게 나가요, 아직 꺾지 마요."
+                ParkingStep.TURN_OUT -> "어깨가 옆 차 지나면 ${t}."
+                else -> null
+            }
+            ParkingManeuver.EXIT_REVERSE -> when (step) {
+                ParkingStep.READY -> "곧게 뒤로, 앞이 쓸려요."
+                ParkingStep.TURN_OUT -> "${t} 끝까지, 천천히."
+                else -> null
+            }
+            ParkingManeuver.EXIT_PARALLEL -> when (step) {
+                ParkingStep.READY -> "곧게 조금 뒤로 가요."
+                ParkingStep.TURN_OUT -> "${o} 끝까지, 어깨 확인."
+                else -> null
+            }
+        }
+    }
+
+    /** 재조정(진입 중 반대 기어)에서 되돌아갈 때 한 번. 근거: 조사 문서 5.2 A·B 아래 주석, C는 같은 뜻. */
+    fun parkingRetry(maneuver: ParkingManeuver): String = when (maneuver) {
+        ParkingManeuver.FORWARD_BAY -> "괜찮아요, 빼서 다시."
+        ParkingManeuver.PARALLEL -> "괜찮아요, 앞으로 빼서 다시."
+        else -> "괜찮아요, 앞으로 조금."
+    }
+    const val PARKING_INTRO_REVERSE = "뒤가 갈 쪽으로 핸들을 돌려요."
+    fun parkingWrongWay(side: ParkingSide): String = "반대예요, ${side.label}."
+    const val PARKING_STOP = "멈추세요."
+    const val PARKING_CENTER = "핸들 가운데로."
+    const val PARKING_WHEELS_STRAIGHT = "바퀴 정렬."
+    const val PARKING_DONE = "잘했어요."
+    const val PARKING_DONE_CENTER = "핸들 가운데로 두세요."
 
     /** 장소 연습 세션에서 장소를 벗어났다. 종료는 운전자가 정한다. */
     const val PLACE_LEFT = "연습 장소를 벗어났어요. 연습을 마치려면 주행 종료를 눌러 주세요."

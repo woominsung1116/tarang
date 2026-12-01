@@ -34,6 +34,8 @@ import com.taraang.app.domain.signal.VehicleSnapshot
 import com.taraang.app.feedback.START
 import com.taraang.app.feedback.north
 import com.taraang.app.feedback.testCourse
+import com.taraang.app.domain.model.toPracticeCourse
+import com.taraang.app.domain.model.withParking
 import com.taraang.app.vehicle.AssetReplayAssets
 import com.taraang.app.vehicle.MemoryReplayAssets
 import com.taraang.app.vehicle.ReplayAssets
@@ -82,6 +84,15 @@ private class FakeDriveRepository : DriveRepository {
         facilityPasses += pass
         return AppResult.Ok(Unit)
     }
+
+    val parkingResults = mutableListOf<com.taraang.app.domain.model.ParkingResult>()
+    var parkingCount = 0
+    override suspend fun saveParkingResult(result: com.taraang.app.domain.model.ParkingResult): AppResult<Unit> {
+        check(result.sessionId !in finished) { "세션을 닫은 뒤 주차 결과를 썼다" }
+        parkingResults += result
+        return AppResult.Ok(Unit)
+    }
+    override suspend fun parkingPracticeCount(): Int = parkingCount
 
     override suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double?, interrupted: Boolean): AppResult<DriveSession> {
         finished += sessionId
@@ -205,6 +216,39 @@ class DriveControllerImplTest {
             keepAlive = keepAlive,
             goalRepository = goals,
         )
+    }
+
+    // --- 주차 연습 ---
+
+    private val parkingLog = java.io.File("src/test/resources/place/place_parking_replay.json").readText()
+    private val parkingCourse = com.taraang.app.domain.model.HomeArea(com.taraang.app.core.LatLng(35.23, 129.08), 100, 0)
+        .toPracticeCourse("시험").copy(id = "P-fixture")
+        .withParking(com.taraang.app.domain.model.ParkingSetup(com.taraang.app.domain.model.ParkingManeuver.REVERSE_BAY, com.taraang.app.domain.model.ParkingSide.RIGHT))
+
+    @Test
+    fun `a parking practice speaks its steps and saves the result before closing the session`() = runTest {
+        val c = controller(replays = mapOf("park.json" to parkingLog))
+        assertTrue(c.start(parkingCourse, SignalMode.REPLAY, "park.json") is AppResult.Ok)
+        advanceTimeBy(60_000)
+        runCurrent()
+        val result = repo.parkingResults.single()
+        assertTrue(result.completed)
+        assertEquals(1, result.shuttles)
+        assertEquals(listOf(repo.started.single().id), repo.finished)
+        val texts = speaker.spoken.filter { it.first.type == FeedbackType.PARKING_GUIDANCE }.map { it.first.text }
+        assertEquals("칸 옆 한 걸음, 천천히 가세요.", texts.first())
+        assertTrue(texts.contains("뒤가 갈 쪽으로 핸들을 돌려요."))
+    }
+
+    @Test
+    fun `after a few parking practices the reverse introduction is not repeated`() = runTest {
+        repo.parkingCount = 3
+        val c = controller(replays = mapOf("park.json" to parkingLog))
+        assertTrue(c.start(parkingCourse, SignalMode.REPLAY, "park.json") is AppResult.Ok)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertFalse(speaker.spoken.any { it.first.text == "뒤가 갈 쪽으로 핸들을 돌려요." })
+        assertTrue(speaker.spoken.any { it.first.text == "반대예요, 오른쪽." })
     }
 
     // --- 내 길 지점 예고 입력(4단계) ---

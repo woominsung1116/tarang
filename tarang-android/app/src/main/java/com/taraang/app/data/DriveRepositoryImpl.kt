@@ -9,6 +9,7 @@ import com.taraang.app.data.db.CourseSnapshot
 import com.taraang.app.data.db.EventDao
 import com.taraang.app.data.db.FacilityPassDao
 import com.taraang.app.data.db.FeelingDao
+import com.taraang.app.data.db.ParkingResultDao
 import com.taraang.app.data.db.SessionDao
 import com.taraang.app.data.db.SessionEntity
 import com.taraang.app.data.db.TransactionRunner
@@ -22,6 +23,7 @@ import com.taraang.app.domain.model.DriveSession
 import com.taraang.app.domain.model.DriveSummary
 import com.taraang.app.domain.model.FacilityPass
 import com.taraang.app.domain.model.LevelProgress
+import com.taraang.app.domain.model.ParkingResult
 import com.taraang.app.domain.model.SegmentFeeling
 import com.taraang.app.domain.model.PastMistake
 import com.taraang.app.domain.model.SignalMode
@@ -47,6 +49,8 @@ class DriveRepositoryImpl(
     private val logger: Logger,
     private val tx: TransactionRunner = TransactionRunner.Direct,
     private val newId: () -> String = { UUID.randomUUID().toString() },
+    /** 주차 연습 결과(v5). 없으면(옛 시험 구성) 주차 결과를 남기지 않는다. */
+    private val parkingResultDao: ParkingResultDao? = null,
 ) : DriveRepository {
 
     /** 이 시각 이후 시작한 세션은 이번 프로세스 것이라 "중단됨"으로 닫지 않는다. */
@@ -93,6 +97,17 @@ class DriveRepositoryImpl(
             Unit
         }
     }
+
+    /** 값이 이상하면(음수 횟수·음수 시간) 쓰지 않는다. 같은 세션은 덮어쓴다(재시도에 멱등). */
+    override suspend fun saveParkingResult(result: ParkingResult): AppResult<Unit> {
+        val dao = parkingResultDao ?: return AppResult.Ok(Unit)
+        val counts = listOf(result.shuttles, result.reverseStops, result.stoppedSteers, result.wrongWay)
+        if (counts.any { it < 0 } || (result.durationMs ?: 0) < 0) return AppResult.Err(AppError.InvalidInput("주차 결과 값 이상"))
+        return storage { dao.upsert(result.toEntity()) }
+    }
+
+    override suspend fun parkingPracticeCount(): Int =
+        (storage { parkingResultDao?.count() ?: 0 } as? AppResult.Ok)?.value ?: 0
 
     override suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double?, interrupted: Boolean): AppResult<DriveSession> =
         finishSession(sessionId, drivenAlongCourseM, interrupted, maxSpeedKmh = null)
@@ -200,6 +215,7 @@ class DriveRepositoryImpl(
                     eventDao.deleteAll()
                     feelingDao.deleteAll()
                     facilityPassDao.deleteAll()
+                    parkingResultDao?.deleteAll()
                     sessionDao.deleteAll()
                     true
                 }
@@ -225,6 +241,7 @@ class DriveRepositoryImpl(
             turnSignalTotal = ok + missed,
             previous = previous,
             facilityPasses = facilityPassDao.forSession(session.id).mapNotNull { it.toDomainOrNull() },
+            parking = parkingResultDao?.forSession(session.id)?.toDomainOrNull(),
         )
     }
 

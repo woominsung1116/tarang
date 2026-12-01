@@ -130,6 +130,21 @@ interface GoalDao {
 }
 
 @Dao
+interface ParkingResultDao {
+    @Upsert
+    suspend fun upsert(result: ParkingResultEntity)
+
+    @Query("SELECT * FROM parking_results WHERE sessionId = :sessionId")
+    suspend fun forSession(sessionId: String): ParkingResultEntity?
+
+    @Query("SELECT COUNT(*) FROM parking_results")
+    suspend fun count(): Int
+
+    @Query("DELETE FROM parking_results")
+    suspend fun deleteAll(): Int
+}
+
+@Dao
 interface HomeAreaDao {
     @Query("SELECT * FROM home_area WHERE id = ${HomeAreaEntity.SINGLE_ID}")
     fun observe(): Flow<HomeAreaEntity?>

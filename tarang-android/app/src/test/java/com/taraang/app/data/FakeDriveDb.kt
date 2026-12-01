@@ -97,6 +97,17 @@ class FakeDriveDb {
         override suspend fun deleteAll() = facilityPasses.size.also { facilityPasses.clear() }
     }
 
+    val parkingResults = mutableMapOf<String, com.taraang.app.data.db.ParkingResultEntity>()
+
+    val parkingResultDao = object : com.taraang.app.data.db.ParkingResultDao {
+        override suspend fun upsert(result: com.taraang.app.data.db.ParkingResultEntity) {
+            parkingResults[result.sessionId] = result
+        }
+        override suspend fun forSession(sessionId: String) = parkingResults[sessionId]
+        override suspend fun count() = parkingResults.size
+        override suspend fun deleteAll() = parkingResults.size.also { parkingResults.clear() }
+    }
+
     /** courseRepository.get이 돌려줄 코스(지금 시점의 코스). */
     var currentCourse: Course? = null
 
@@ -119,7 +130,7 @@ class FakeDriveDb {
     private var ids = 0
 
     fun repo(eventDao: EventDao = this.eventDao) =
-        DriveRepositoryImpl(sessionDao, eventDao, feelingDao, facilityPassDao, courses, Clock { now }, Logger.Noop, tx, newId = { "s${ids++}" })
+        DriveRepositoryImpl(sessionDao, eventDao, feelingDao, facilityPassDao, courses, Clock { now }, Logger.Noop, tx, newId = { "s${ids++}" }, parkingResultDao = parkingResultDao)
 
     fun session(
         id: String, startedAtMs: Long, endedAtMs: Long?, mode: String = "LIVE", level: Int = 1, interrupted: Boolean = false,

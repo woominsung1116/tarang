@@ -158,7 +158,8 @@ class VoiceFeedbackPlayer(
             // 둘 다 "곧 연습할 곳"을 알리는 예고라 같은 소리를 쓴다.
             FeedbackType.KNOWN_SPOT_PREVIEW, FeedbackType.SKILL_PREVIEW -> ToneGenerator.TONE_PROP_PROMPT
             FeedbackType.HARD_BRAKE_REPEAT -> ToneGenerator.TONE_CDMA_PIP
-            FeedbackType.TURN_GUIDANCE, FeedbackType.ROUTE_GUIDANCE -> null
+            // 주차 안내도 알림음 없이(후진 중 근접 경고음과 겹치지 않게, 조사 문서 4.2 규칙 4).
+            FeedbackType.TURN_GUIDANCE, FeedbackType.ROUTE_GUIDANCE, FeedbackType.PARKING_GUIDANCE -> null
         }
 
         const val TAG = "VoicePlayer"

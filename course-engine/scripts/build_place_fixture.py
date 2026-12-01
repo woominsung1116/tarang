@@ -11,6 +11,11 @@
 
 앱 PlaceSessionFixtureTest와 course-engine tests/test_place_session.py가 같은 기대 파일을 본다.
 
+주차 장면(ARCHITECTURE.md 5장 "주차 연습", 같은 주차장에서 후진 직각주차, 칸은 오른쪽):
+- place_parking_replay.json: 위치는 그대로(속도 0)이고 기어·앞바퀴 각도·브레이크만 바뀐다. 접근 → 멈춤 → 멈춘 채 왼쪽으로 핸들 →
+  왼쪽 끝까지 앞으로 → 후진에서 반대(왼쪽)로 돌린 채 움직임 → 오른쪽 끝까지 → 정렬 → 곧게 → P.
+- place_parking_replay.expected.json: feedback_sim이 낸 주차 안내 [시각 ms, 열쇠…]와 복기 숫자.
+
 사용: uv run python scripts/build_place_fixture.py
 """
 
@@ -67,5 +72,50 @@ def main() -> None:
     print(json.dumps({k: v for k, v in expected.items() if k != "area"}, ensure_ascii=False))
 
 
+# (끝 시각 초, 기어, 앞바퀴 각도, 브레이크)
+PARKING_SEGMENTS = [
+    (2, "P", 0.0, True), (3.5, "D", 0.0, True), (7, "D", 0.0, False), (9, "D", 0.0, True),
+    (10, "D", -30.0, True), (13, "D", -30.0, False), (15, "D", -30.0, True),
+    (16.5, "R", -30.0, True), (19, "R", -10.0, False), (23, "R", 30.0, False), (25, "R", 30.0, True),
+    (27, "R", 30.0, False), (30, "R", 0.0, False), (32, "R", 0.0, True), (33, "R", 0.0, False), (34, "R", 0.0, True), (36, "P", 0.0, True),
+]
+PARKING = {"maneuver": "REVERSE_BAY", "side": "RIGHT", "previous": 0}
+STEERING_MAX = 34.0
+
+
+def parking_frames() -> list[dict]:
+    out, t = [], 0
+    for end_s, gear, steer, brake in PARKING_SEGMENTS:
+        while t < end_s * 1000:
+            out.append({
+                "t": t, "lat": CENTER[0], "lon": CENTER[1], "heading": 90.0, "speedLimitKmh": None, "turnSignal": "OFF",
+                "brake": brake, "warnings": [], "nextTurn": None, "caution": [], "gear": gear, "steeringDeg": steer,
+            })
+            t += TICK_MS
+    return out
+
+
+def build_parking() -> dict:
+    fs = parking_frames()
+    log = {"schemaVersion": 1, "courseId": "P-fixture~park-REVERSE_BAY-RIGHT", "title": "시험: 주차 연습(후진 직각)", "tickMs": TICK_MS,
+           "steeringMaxDeg": STEERING_MAX, "frames": fs}
+    course = {"id": log["courseId"], "level": 1, "distanceM": 0, "path": [], "maneuvers": []}
+    r = feedback_sim.run(course, fs, guidance_input="COURSE_LINE", area=AREA, parking=PARKING, steering_max=STEERING_MAX)
+    expected = {
+        "replay": "place_parking_replay.json",
+        "area": AREA,
+        "parking": PARKING,
+        "steeringMaxDeg": STEERING_MAX,
+        "said": [[t, *key] for t, key in r.parking],
+        "spoken": [[t, c] for t, c in r.spoken],
+        "events": [[e.t, e.type] for e in r.events],
+        "result": r.parking_result,
+    }
+    (OUT / "place_parking_replay.json").write_text(json.dumps(log, ensure_ascii=False) + "\n")
+    (OUT / "place_parking_replay.expected.json").write_text(json.dumps(expected, ensure_ascii=False, indent=1) + "\n")
+    return expected
+
+
 if __name__ == "__main__":
     main()
+    print(json.dumps({k: v for k, v in build_parking().items() if k in ("said", "result")}, ensure_ascii=False))

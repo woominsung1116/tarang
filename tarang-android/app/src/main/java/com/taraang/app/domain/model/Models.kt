@@ -59,6 +59,8 @@ data class Course(
     val facilities: List<Facility> = emptyList(),
     /** 장소 연습 세션의 장소(연습 장소·내 단지). 있으면 경로·회전 없이 그 안에서 연습한다(ARCHITECTURE.md 5장). 보통 코스는 null. */
     val area: PracticeArea? = null,
+    /** 주차 연습(장소 연습 세션 위). 있으면 엔진이 주차 단계 안내를 한다(5장 "주차 연습"). 보통 코스·장소 연습은 null. */
+    val parking: ParkingSetup? = null,
 )
 
 /**
@@ -293,6 +295,8 @@ data class DriveSummary(
     val previous: DriveSummary?,
     /** 이번 주행에서 지난 감속 시설과 판정(시설 앞 감속 코칭). 옛 행·시설을 모르는 주행은 빈 목록. */
     val facilityPasses: List<FacilityPass> = emptyList(),
+    /** 주차 연습 복기 숫자. 주차 연습이 아니거나 기록이 없으면 null. */
+    val parking: ParkingResult? = null,
 ) {
     /** 코스 일부만 달린 주행인지. 규칙은 [DriveSession.isPartial] 한 곳. */
     val partial: Boolean
@@ -352,10 +356,16 @@ enum class FeedbackType(val priority: Int, val label: String, val userToggleable
 
     /** 먼 예고·직진·도착·코스 이탈·출발점 안내. 가장 낮은 우선순위로, 말하는 중이면 기다린다. */
     ROUTE_GUIDANCE(7, "길 안내", false),
+
+    /**
+     * 주차 연습 안내(단계 문장·후진 핸들 교정·바퀴 정렬, ARCHITECTURE.md 5장 "주차 연습"). 길 안내 계열이라 코칭 상한·간격에 들지 않고,
+     * 말하는 중이면 기다린다. 규칙이 정지 순간·교정 조건에서만 내고 단계마다 횟수를 묶는다.
+     */
+    PARKING_GUIDANCE(2, "주차 안내", false),
     ;
 
     /** 길 안내 계열(코칭 발화 제한 밖). */
-    val isGuidance: Boolean get() = this == TURN_GUIDANCE || this == ROUTE_GUIDANCE
+    val isGuidance: Boolean get() = this == TURN_GUIDANCE || this == ROUTE_GUIDANCE || this == PARKING_GUIDANCE
 }
 
 data class FeedbackMessage(val type: FeedbackType, val text: String, val timestampMs: Long)

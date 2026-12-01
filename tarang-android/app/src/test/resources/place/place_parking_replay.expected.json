@@ -1,0 +1,118 @@
+{
+ "replay": "place_parking_replay.json",
+ "area": {
+  "lat": 35.23,
+  "lon": 129.08,
+  "radiusM": 150.0,
+  "kind": "PARKING_LOT"
+ },
+ "parking": {
+  "maneuver": "REVERSE_BAY",
+  "side": "RIGHT",
+  "previous": 0
+ },
+ "steeringMaxDeg": 34.0,
+ "said": [
+  [
+   0,
+   "step",
+   "READY"
+  ],
+  [
+   2000,
+   "step",
+   "APPROACH"
+  ],
+  [
+   8000,
+   "step",
+   "PULL_FORWARD"
+  ],
+  [
+   14000,
+   "step",
+   "REVERSE_TURN"
+  ],
+  [
+   15000,
+   "intro"
+  ],
+  [
+   18000,
+   "wrong",
+   "RIGHT"
+  ],
+  [
+   24000,
+   "step",
+   "ALIGN"
+  ],
+  [
+   27000,
+   "wheels"
+  ],
+  [
+   31000,
+   "step",
+   "STRAIGHT_BACK"
+  ],
+  [
+   34000,
+   "done"
+  ]
+ ],
+ "spoken": [
+  [
+   0,
+   "PARKING_GUIDANCE"
+  ],
+  [
+   2000,
+   "PARKING_GUIDANCE"
+  ],
+  [
+   8000,
+   "PARKING_GUIDANCE"
+  ],
+  [
+   14000,
+   "PARKING_GUIDANCE"
+  ],
+  [
+   15000,
+   "PARKING_GUIDANCE"
+  ],
+  [
+   18000,
+   "PARKING_GUIDANCE"
+  ],
+  [
+   24000,
+   "PARKING_GUIDANCE"
+  ],
+  [
+   27000,
+   "PARKING_GUIDANCE"
+  ],
+  [
+   31000,
+   "PARKING_GUIDANCE"
+  ],
+  [
+   34000,
+   "PARKING_GUIDANCE"
+  ]
+ ],
+ "events": [],
+ "result": {
+  "maneuver": "REVERSE_BAY",
+  "side": "RIGHT",
+  "completed": true,
+  "shuttles": 1,
+  "durationMs": 32000,
+  "reverseStops": 3,
+  "stoppedSteers": 1,
+  "wrongWay": 1,
+  "endStraight": true
+ }
+}

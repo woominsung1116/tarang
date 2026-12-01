@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * - 열 추가는 nullable 또는 기본값이 있는 ALTER TABLE, 그 밖의 변경은 새 테이블 생성 → 복사 → 교체 순서로 한다.
  */
 @Database(
-    entities = [SessionEntity::class, EventEntity::class, FeelingEntity::class, GoalEntity::class, FacilityPassEntity::class, HomeAreaEntity::class],
+    entities = [SessionEntity::class, EventEntity::class, FeelingEntity::class, GoalEntity::class, FacilityPassEntity::class, HomeAreaEntity::class, ParkingResultEntity::class],
     version = 5,
     exportSchema = true,
 )
@@ -28,6 +28,7 @@ abstract class TaraangDatabase : RoomDatabase() {
     abstract fun goalDao(): GoalDao
     abstract fun facilityPassDao(): FacilityPassDao
     abstract fun homeAreaDao(): HomeAreaDao
+    abstract fun parkingResultDao(): ParkingResultDao
 
     companion object {
         private const val NAME = "taraang.db"
@@ -79,13 +80,18 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
 }
 
 /**
- * v4 → v5: 내 단지 표(home_area, 행 하나) 추가 + 세션 최고 추정 속도 열(nullable, 기존 행은 null). 기존 행은 그대로다.
+ * v4 → v5: 내 단지 표(home_area, 행 하나)·주차 연습 결과 표(parking_results) 추가 + 세션 최고 추정 속도 열(nullable, 기존 행은 null). 기존 행은 그대로다.
+ * v5는 배포 전 이 기능 브랜치 안에서 parking_results가 더해졌다(이전 v5 빌드를 깐 시험 기기는 앱 데이터를 지운 뒤 설치).
  * SQL은 Room이 내보낸 5.json과 같다(MigrationSqlTest).
  */
 val MIGRATION_4_5_SQL = listOf(
     "ALTER TABLE `sessions` ADD COLUMN `maxSpeedKmh` REAL",
     "CREATE TABLE IF NOT EXISTS `home_area` (`id` INTEGER NOT NULL, `centerLat` REAL NOT NULL, `centerLon` REAL NOT NULL, " +
         "`radiusM` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+    "CREATE TABLE IF NOT EXISTS `parking_results` (`sessionId` TEXT NOT NULL, `maneuver` TEXT NOT NULL, `side` TEXT NOT NULL, " +
+        "`completed` INTEGER NOT NULL, `shuttles` INTEGER NOT NULL, `durationMs` INTEGER, `reverseStops` INTEGER NOT NULL, " +
+        "`stoppedSteers` INTEGER NOT NULL, `wrongWay` INTEGER NOT NULL, `endStraight` INTEGER, PRIMARY KEY(`sessionId`), " +
+        "FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
 )
 
 val MIGRATION_4_5 = object : Migration(4, 5) {

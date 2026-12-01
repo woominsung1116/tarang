@@ -69,3 +69,62 @@ def test_place_constants_match_the_app_config():
     assert values["placeLotSpeedCapKmh"] == feedback_sim.PLACE_LOT_CAP_KMH
     assert values["placeComplexSpeedCapKmh"] == feedback_sim.PLACE_COMPLEX_CAP_KMH
     assert values["placeLeaveSustainMs"] == feedback_sim.PLACE_LEAVE_SUSTAIN_MS
+
+
+# --- 주차 연습(앱 ParkingCoach, ARCHITECTURE.md 5장 "주차 연습") ---
+
+def _parking():
+    expected = json.loads((FIXTURE / "place_parking_replay.expected.json").read_text())
+    log = json.loads((FIXTURE / expected["replay"]).read_text())
+    course = {"id": log["courseId"], "level": 1, "distanceM": 0, "path": [], "maneuvers": []}
+    return expected, log, course
+
+
+def test_simulator_matches_the_shared_parking_expectation():
+    expected, log, course = _parking()
+    r = feedback_sim.run(course, log["frames"], guidance_input="COURSE_LINE", area=expected["area"], parking=expected["parking"],
+                         steering_max=log["steeringMaxDeg"])
+    assert [[t, *k] for t, k in r.parking] == expected["said"]
+    assert [[t, c] for t, c in r.spoken] == expected["spoken"]
+    assert [[e.t, e.type] for e in r.events] == expected["events"]
+    assert r.parking_result == expected["result"]
+
+
+def test_parking_step_lines_come_only_while_stopped():
+    """단계 문장(열쇠 step·intro·retry·done)은 브레이크를 밟고 있거나 P일 때만, 교정(wrong·stop·center·wheels)만 움직이며 나온다."""
+    expected, log, _ = _parking()
+    by_t = {f["t"]: f for f in log["frames"]}
+    for t, kind, *_ in expected["said"]:
+        f = by_t[t]
+        if kind in ("step", "intro", "retry", "done", "done_center"):
+            assert f["brake"] is True or f["gear"] == "P", (t, kind)
+    assert any(k == "wrong" for _, k, *_ in expected["said"])
+
+
+def test_old_logs_without_gear_do_not_run_the_parking_coach():
+    """기어·조향이 없는 로그(옛 시연 로그)는 주차 안내가 없다."""
+    expected, log, course = _parking()
+    frames = [{k: v for k, v in f.items() if k not in ("gear", "steeringDeg")} for f in log["frames"]]
+    r = feedback_sim.run(course, frames, guidance_input="COURSE_LINE", area=expected["area"], parking=expected["parking"])
+    assert r.parking == []
+    assert "PARKING_GUIDANCE" not in r.spoken_types()
+
+
+def test_parking_constants_match_the_app_config():
+    import re
+
+    from test_replays import KOTLIN_CONFIG
+
+    values = {m[1]: float(m[2].replace("_", "")) for m in re.finditer(r"val (\w+): (?:Double|Long|Int) = ([\d_.]+)", KOTLIN_CONFIG.read_text())}
+    pairs = {
+        "parkingSteerMaxDefaultDeg": "PARKING_STEER_MAX_DEFAULT_DEG", "parkingCenterDeg": "PARKING_CENTER_DEG",
+        "parkingFullRatio": "PARKING_FULL_RATIO", "parkingTurnedRatio": "PARKING_TURNED_RATIO", "parkingSideDeg": "PARKING_SIDE_DEG",
+        "parkingMovingMs": "PARKING_MOVING_MS", "parkingStoppedMs": "PARKING_STOPPED_MS", "parkingStopSteerDeg": "PARKING_STOP_STEER_DEG",
+        "parkingStopSteerWindowMs": "PARKING_STOP_STEER_WINDOW_MS", "parkingWrongWayMs": "PARKING_WRONG_WAY_MS",
+        "parkingStopAfterWrongMs": "PARKING_STOP_AFTER_WRONG_MS", "parkingOffCenterDeg": "PARKING_OFF_CENTER_DEG",
+        "parkingOffCenterMs": "PARKING_OFF_CENTER_MS", "parkingAlignFromDeg": "PARKING_ALIGN_FROM_DEG",
+        "parkingIntroSessions": "PARKING_INTRO_SESSIONS", "parkingMaxRepeats": "PARKING_MAX_REPEATS",
+        "parkingCorrectionStaleMs": "PARKING_CORRECTION_STALE_MS",
+    }
+    for kt, py in pairs.items():
+        assert values[kt] == float(getattr(feedback_sim, py)), (kt, py)

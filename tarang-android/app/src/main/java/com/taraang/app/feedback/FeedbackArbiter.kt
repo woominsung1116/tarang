@@ -64,7 +64,8 @@ class FeedbackArbiter(private val config: FeedbackConfig = FeedbackConfig()) {
     private fun isAllowed(type: FeedbackType, nowMs: Long, speaking: Boolean): Boolean {
         if (type.priority == URGENT_PRIORITY) return true
         if (type == FeedbackType.TURN_GUIDANCE) return true
-        if (type == FeedbackType.ROUTE_GUIDANCE) return !speaking
+        // 먼 예고·주차 안내는 말하는 중이면 기다린다(주차 단계 문장은 규칙이 정지 중에만 낸다).
+        if (type == FeedbackType.ROUTE_GUIDANCE || type == FeedbackType.PARKING_GUIDANCE) return !speaking
         if (speaking) return false
         if (spokenCount >= config.maxMessagesPerDrive) return false
         val ownCap = perTypeCap(type)

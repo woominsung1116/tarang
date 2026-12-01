@@ -109,8 +109,9 @@ PRIORITY = {
     "HARD_BRAKE_REPEAT": 6,
     "TURN_GUIDANCE": 2,  # 길 안내 계열(코칭 상한·간격 밖). 회전 임박: 말하는 중에도 고른다
     "ROUTE_GUIDANCE": 7,  # 먼 예고·직진·도착·이탈·출발점: 말하는 중이면 기다린다
+    "PARKING_GUIDANCE": 2,  # 주차 안내(run(parking=)): 길 안내 계열, 말하는 중이면 기다린다
 }
-GUIDANCE = frozenset({"TURN_GUIDANCE", "ROUTE_GUIDANCE"})
+GUIDANCE = frozenset({"TURN_GUIDANCE", "ROUTE_GUIDANCE", "PARKING_GUIDANCE"})
 # FeedbackType.defaultEnabled. 보호구역 진입 예고는 차량 내비가 이미 안내해 기본으로 끈다(설정에서 켤 수 있다).
 DEFAULT_ENABLED = frozenset(PRIORITY) - {"SCHOOL_ZONE_AHEAD"} - GUIDANCE  # 길 안내는 run(guidance=)로 켠다
 NAG = "TURN_SIGNAL_MISSING"
@@ -399,7 +400,7 @@ class Arbiter:
             return True
         if c == "TURN_GUIDANCE":
             return True
-        if c == "ROUTE_GUIDANCE":
+        if c in ("ROUTE_GUIDANCE", "PARKING_GUIDANCE"):
             return not speaking
         if speaking:
             return False
@@ -681,6 +682,8 @@ class Result:
     finished_at: int | None = None  # 코스 선 입력으로 코스 끝에 닿은 첫 시각(TickResult.courseFinished)
     facility_passes: list = field(default_factory=list)  # (t ms, FacilityPass) 시설 앞 감속 판정(TickResult.facilityPasses)
     outside: list = field(default_factory=list)  # (t ms, bool) 장소 연습 세션의 TickResult.outsideArea가 바뀐 시각
+    parking: list = field(default_factory=list)  # (t ms, 열쇠) 말한 주차 안내(ParkingCoach 열쇠)
+    parking_result: dict | None = None  # 주행 끝 ParkingCoach.result()
 
     def spoken_types(self) -> list[str]:
         return [t for _, t in self.spoken]
@@ -1025,6 +1028,409 @@ def nearest_index(maneuvers, pos, accept=lambda m: True, max_m=None):
     return m["index"] if dist(pos, (m["lat"], m["lon"])) <= max_m else None
 
 
+
+# --- 주차 연습(앱 feedback/ParkingCoach.kt, ARCHITECTURE.md 5장 "주차 연습") ---
+# FeedbackConfig parking* 값. 모두 실차 보정 전 시작값.
+PARKING_STEER_MAX_DEFAULT_DEG = 34.0
+PARKING_CENTER_DEG = 1.5
+PARKING_FULL_RATIO = 0.85
+PARKING_TURNED_RATIO = 0.5
+PARKING_SIDE_DEG = 3.0
+PARKING_MOVING_MS = 500
+PARKING_STOPPED_MS = 800
+PARKING_STOP_STEER_DEG = 5.0
+PARKING_STOP_STEER_WINDOW_MS = 500
+PARKING_WRONG_WAY_MS = 700
+PARKING_STOP_AFTER_WRONG_MS = 2_000
+PARKING_OFF_CENTER_DEG = 4.0
+PARKING_OFF_CENTER_MS = 1_000
+PARKING_ALIGN_FROM_DEG = 10.0
+PARKING_INTRO_SESSIONS = 3
+PARKING_MAX_REPEATS = 3
+PARKING_CORRECTION_STALE_MS = 1_500
+PARKING_MIN_PLAUSIBLE_MAX_DEG = 10.0
+GEAR_CODES = {"P": "PARK", "R": "REVERSE", "N": "NEUTRAL", "D": "DRIVE"}
+SIDE_SIGN = {"LEFT": -1, "RIGHT": 1}
+OPPOSITE = {"LEFT": "RIGHT", "RIGHT": "LEFT"}
+EXITS = {"EXIT_FORWARD", "EXIT_REVERSE", "EXIT_PARALLEL"}
+FINAL_STEPS = {"STRAIGHT_BACK", "FINISH"}
+# FeedbackMessages.parkingStep이 문장을 두는 단계(문장 자체는 앱만 만든다: 여기서는 열쇠 ("step", 단계)만 낸다)
+STEP_SENTENCES = {
+    "REVERSE_BAY": {"READY", "APPROACH", "PULL_FORWARD", "REVERSE_TURN", "ALIGN", "STRAIGHT_BACK"},
+    "FORWARD_BAY": {"READY", "APPROACH", "ENTER", "FINISH"},
+    "PARALLEL": {"READY", "ALIGN_FORWARD", "ENTER", "STRAIGHT", "COUNTER", "FINISH"},
+    "EXIT_FORWARD": {"READY", "TURN_OUT"},
+    "EXIT_REVERSE": {"READY", "TURN_OUT"},
+    "EXIT_PARALLEL": {"READY", "TURN_OUT"},
+}
+
+
+class ParkingCoach:
+    """앱 ParkingCoach와 같은 상태기계. 말할 것은 열쇠로 낸다: ("step", 단계), ("retry",), ("intro",), ("wrong", 쪽), ("stop",),
+    ("center",), ("wheels",), ("done",), ("done_center",). 앱 FeedbackMessages가 이 열쇠마다 문장 하나를 둔다."""
+
+    def __init__(self, maneuver: str, side: str, previous_sessions: int = 0):
+        self.m = maneuver
+        self.side = side
+        self.intro_phase = previous_sessions < PARKING_INTRO_SESSIONS
+        self.step = "READY"
+        self.started = False
+        self.last_gear = None
+        self.last_drive_gear = None
+        self.last_brake = None
+        self.released_since = None
+        self.pressed_since = None
+        self.stopped = False
+        self.moving = False
+        self._reset_step()
+        self.intro_said = False
+        self.first_drive_at = None
+        self.end_at = None
+        self.last_tick_at = None
+        self.shuttles = self.reverse_stops = self.stopped_steers = self.wrong_way = 0
+        self.completed = False
+        self.end_straight = None
+        self.steer_window = deque()
+        self.stop_steer_counted = False
+        self.pending = deque()  # (key, step_sentence, at)
+
+    def _reset_step(self):
+        self.moved_in_step = False
+        self.repeats = 0
+        self.deferred = False
+        self.turned_in_step = False
+        self.was_off_center = False
+        self.align_cued = False
+        self.wrong_since = None
+        self.wrong_counted = False
+        self.wrong_said_at = None
+        self.stop_said = False
+        self.off_center_since = None
+        self.center_said = False
+
+    def update(self, now, gear, steer, brake, steer_max):
+        if gear is None or steer is None or brake is None or (isinstance(steer, float) and math.isnan(steer)):
+            return self._candidate(now)
+        a = steer
+        a_max = steer_max if steer_max is not None and math.isfinite(steer_max) and steer_max >= PARKING_MIN_PLAUSIBLE_MAX_DEG else PARKING_STEER_MAX_DEFAULT_DEG
+        drive = gear in ("REVERSE", "DRIVE")
+        self.released_since = (self.released_since if self.released_since is not None else now) if drive and not brake else None
+        self.pressed_since = (self.pressed_since if self.pressed_since is not None else now) if brake else None
+        self.moving = self.released_since is not None and now - self.released_since >= PARKING_MOVING_MS
+        now_stopped = (not drive) or (self.pressed_since is not None and now - self.pressed_since >= PARKING_STOPPED_MS)
+        stop_edge = now_stopped and not self.stopped
+        self.stopped = now_stopped
+        gear_changed = self.started and gear != self.last_gear
+        self.last_tick_at = now
+        if self.step != "DONE":
+            self._tally(now, gear, a, brake, drive)
+        if self.moving:
+            self.moved_in_step = True
+        if not self.started:
+            self.started = True
+            self._start(gear, now)
+        elif self.step != "DONE":
+            self._advance(now, gear, a, a_max, gear_changed, stop_edge)
+        if gear == "REVERSE" and gear_changed and self.intro_phase and not self.intro_said and self.step != "DONE":
+            self.intro_said = True
+            self.pending.append((("intro",), True, now))
+        self.last_gear = gear
+        self.last_brake = brake
+        return self._candidate(now)
+
+    def on_spoken(self):
+        if self.pending:
+            self.pending.popleft()
+
+    def result(self):
+        dur = None
+        if self.first_drive_at is not None:
+            end = self.end_at if self.end_at is not None else (self.last_tick_at if self.last_tick_at is not None else self.first_drive_at)
+            dur = max(0, end - self.first_drive_at)
+        return {"maneuver": self.m, "side": self.side, "completed": self.completed, "shuttles": self.shuttles, "durationMs": dur,
+                "reverseStops": self.reverse_stops, "stoppedSteers": self.stopped_steers, "wrongWay": self.wrong_way, "endStraight": self.end_straight}
+
+    # --- 단계 ---
+    def _start(self, gear, now):
+        if gear in ("PARK", "NEUTRAL"):
+            self._enter("READY", True, now)
+        else:
+            e = self._gear_entry(gear)
+            if e is not None:
+                self._enter(e[0], e[1], now)
+            else:
+                self._enter("READY", True, now)
+
+    def _gear_entry(self, gear):
+        d = gear == "DRIVE"
+        m = self.m
+        if m == "REVERSE_BAY":
+            return ("APPROACH", True) if d else ("REVERSE_TURN", True)
+        if m == "FORWARD_BAY":
+            return ("APPROACH", True) if d else None
+        if m == "PARALLEL":
+            return ("ALIGN_FORWARD", True) if d else ("ENTER", True)
+        if m == "EXIT_FORWARD":
+            return ("STRAIGHT_OUT", False) if d else None
+        return ("STRAIGHT_OUT", False) if gear == "REVERSE" else None
+
+    def _toward(self, x, a, deg):
+        return SIDE_SIGN[x] * a >= deg
+
+    def _advance(self, now, gear, a, a_max, gear_changed, stop_edge):
+        if gear == "PARK" and self.step != "READY":
+            self._finish(now, a)
+            return
+        center = abs(a) <= PARKING_CENTER_DEG
+        turned_deg = PARKING_TURNED_RATIO * a_max
+        if gear_changed and gear in ("DRIVE", "REVERSE"):
+            self._on_gear(gear, now)
+        if self.step == "DONE":
+            return
+        if abs(a) > PARKING_ALIGN_FROM_DEG:
+            self.was_off_center = True
+        tt = self._turn_target()
+        if tt is not None and self._toward(tt, a, turned_deg):
+            self.turned_in_step = True
+        if self.moving:
+            if self.step == "APPROACH" and self.m == "FORWARD_BAY" and self._toward(self.side, a, PARKING_FULL_RATIO * a_max):
+                self._enter("ENTER", False, now)
+            elif self.step == "STRAIGHT_OUT" and self.m != "EXIT_PARALLEL" and self._toward(self.side, a, turned_deg):
+                self._enter("TURN_OUT", False, now)
+            elif self.step == "TURN_OUT" and self._exit_done(gear, center):
+                self._exit_finished(now)
+            elif self._wheel_cue_step() and self.was_off_center and center and not self.align_cued:
+                self.align_cued = True
+                self.pending.append((("wheels",), False, now))
+                nxt = self._next_after_align()
+                if nxt is not None:
+                    self._enter(nxt, True, now)
+        if self.step == "DONE":
+            return
+        if stop_edge:
+            if self.deferred:
+                self.deferred = False
+                self._say_step(now)
+            if self.moved_in_step:
+                self._on_stop(now, gear, center, a, a_max)
+        self._corrections(now, gear, a, center)
+
+    def _on_stop(self, now, gear, center, a, a_max):
+        sd = PARKING_SIDE_DEG
+        td = PARKING_TURNED_RATIO * a_max
+        m, st, T = self.m, self.step, self.side
+        tw = lambda x, deg: self._toward(x, a, deg)  # noqa: E731
+        nxt = "NONE"
+        if m == "REVERSE_BAY":
+            if st == "APPROACH":
+                nxt = "PULL_FORWARD" if gear == "DRIVE" and center else None
+            elif st == "PULL_FORWARD":
+                nxt = "REVERSE_TURN" if gear == "DRIVE" and tw(OPPOSITE[T], td) else None
+            elif st == "REVERSE_TURN":
+                nxt = "ALIGN" if gear == "REVERSE" and tw(T, sd) else None
+            elif st == "ALIGN":
+                nxt = "STRAIGHT_BACK" if center else None
+        elif m == "FORWARD_BAY":
+            if st == "APPROACH":
+                nxt = "ENTER" if gear == "DRIVE" and center else None
+            elif st == "ENTER":
+                nxt = "FINISH" if self.turned_in_step else None
+        elif m == "PARALLEL":
+            if st == "ENTER":
+                nxt = "STRAIGHT" if gear == "REVERSE" and tw(T, sd) else None
+            elif st == "STRAIGHT":
+                nxt = "COUNTER" if gear == "REVERSE" else None
+            elif st == "COUNTER":
+                nxt = "FINISH" if gear == "REVERSE" and tw(OPPOSITE[T], sd) else None
+        elif m in ("EXIT_FORWARD", "EXIT_REVERSE"):
+            if st == "STRAIGHT_OUT":
+                nxt = "TURN_OUT" if center else None
+        elif m == "EXIT_PARALLEL":
+            if st == "STRAIGHT_OUT":
+                nxt = "TURN_OUT" if gear == "REVERSE" else None
+        if nxt == "NONE":
+            return
+        if nxt is not None:
+            self._enter(nxt, True, now)
+        else:
+            self._say_step(now)
+        self.moved_in_step = False
+
+    def _on_gear(self, gear, now):
+        if self.step == "READY":
+            e = self._gear_entry(gear)
+            if e is not None:
+                self._enter(e[0], e[1], now)
+            return
+        fwd = gear == "DRIVE"
+        m, st = self.m, self.step
+        if m == "REVERSE_BAY":
+            if not fwd and st in ("APPROACH", "PULL_FORWARD"):
+                self._enter("REVERSE_TURN", True, now)
+            elif fwd and st in ("REVERSE_TURN", "ALIGN", "STRAIGHT_BACK"):
+                self._retry("PULL_FORWARD", now)
+        elif m == "FORWARD_BAY":
+            if not fwd and st in ("ENTER", "FINISH"):
+                self._retry("APPROACH", now)
+        elif m == "PARALLEL":
+            if not fwd and st == "ALIGN_FORWARD":
+                self._enter("ENTER", True, now)
+            elif fwd and st in ("ENTER", "STRAIGHT", "COUNTER"):
+                self._retry("ALIGN_FORWARD", now)
+        elif m == "EXIT_REVERSE":
+            if fwd and st == "TURN_OUT":
+                self._exit_finished(self.last_tick_at or 0)
+
+    def _exit_done(self, gear, center):
+        if self.m in ("EXIT_FORWARD", "EXIT_PARALLEL"):
+            return gear == "DRIVE" and self.turned_in_step and center
+        return False
+
+    def _exit_finished(self, now):
+        self.step = "DONE"
+        self.completed = True
+        self.end_at = now
+        self.pending = deque(p for p in self.pending if not p[1])
+
+    def _finish(self, now, a):
+        center = abs(a) <= PARKING_CENTER_DEG
+        self.completed = self.step in FINAL_STEPS
+        exit_ = self.m in EXITS
+        self.end_straight = None if exit_ else center
+        self.end_at = now
+        self.step = "DONE"
+        self.pending.clear()
+        if not center and not exit_:
+            self.pending.append((("done_center",), True, now))
+        elif self.completed:
+            self.pending.append((("done",), True, now))
+
+    def _retry(self, back, now):
+        self._enter(back, False, now)
+        self.pending.append((("retry",), True, self.last_tick_at or 0))
+        self.repeats = 1
+
+    def _enter(self, nxt, say, now):
+        self.step = nxt
+        self._reset_step()
+        self.pending = deque(p for p in self.pending if not p[1])
+        if not say:
+            return
+        if self.stopped:
+            self._say_step(self.last_tick_at or 0)
+        else:
+            self.deferred = True
+
+    def _say_step(self, now):
+        if self.step not in STEP_SENTENCES[self.m]:
+            return
+        if self.repeats >= PARKING_MAX_REPEATS:
+            return
+        self.repeats += 1
+        self.pending.append((("step", self.step), True, now))
+
+    # --- 교정 ---
+    def _corrections(self, now, gear, a, center):
+        target = self._reverse_target()
+        if target is not None and gear == "REVERSE" and self.moving and SIDE_SIGN[target] * a <= -PARKING_SIDE_DEG:
+            if self.wrong_since is None:
+                self.wrong_since = now
+            if not self.wrong_counted and now - self.wrong_since >= PARKING_WRONG_WAY_MS:
+                self.wrong_counted = True
+                self.wrong_way += 1
+                if self.wrong_said_at is None:
+                    self.wrong_said_at = now
+                    self.pending.append((("wrong", target), False, now))
+            if (self.wrong_said_at is not None and self.intro_phase and not self.stop_said and self.wrong_counted
+                    and now - self.wrong_said_at >= PARKING_STOP_AFTER_WRONG_MS):
+                self.stop_said = True
+                self.pending.append((("stop",), False, now))
+        else:
+            self.wrong_since = None
+            self.wrong_counted = False
+        if self.intro_phase and self.step in self._center_steps() and self.moving and abs(a) > PARKING_OFF_CENTER_DEG and not center:
+            if self.off_center_since is None:
+                self.off_center_since = now
+            if not self.center_said and now - self.off_center_since >= PARKING_OFF_CENTER_MS:
+                self.center_said = True
+                self.pending.append((("center",), False, now))
+        else:
+            self.off_center_since = None
+
+    def _reverse_target(self):
+        m, st = self.m, self.step
+        if m == "REVERSE_BAY":
+            return self.side if st == "REVERSE_TURN" else None
+        if m == "PARALLEL":
+            return self.side if st == "ENTER" else (OPPOSITE[self.side] if st == "COUNTER" else None)
+        if m == "EXIT_REVERSE":
+            return self.side if st == "TURN_OUT" else None
+        return None
+
+    def _turn_target(self):
+        m, st = self.m, self.step
+        if m == "FORWARD_BAY" and st == "ENTER":
+            return self.side
+        if m == "EXIT_FORWARD" and st == "TURN_OUT":
+            return self.side
+        if m == "EXIT_PARALLEL" and st == "TURN_OUT":
+            return OPPOSITE[self.side]
+        return None
+
+    def _center_steps(self):
+        return {"REVERSE_BAY": {"STRAIGHT_BACK"}, "FORWARD_BAY": {"FINISH"}, "PARALLEL": {"STRAIGHT"}}.get(self.m, {"STRAIGHT_OUT"})
+
+    def _wheel_cue_step(self):
+        m, st = self.m, self.step
+        if m == "REVERSE_BAY":
+            return st == "ALIGN"
+        if m == "FORWARD_BAY":
+            return st == "ENTER" and self.turned_in_step
+        if m == "PARALLEL":
+            return st in ("STRAIGHT", "FINISH")
+        return False
+
+    def _next_after_align(self):
+        return {"REVERSE_BAY": "STRAIGHT_BACK", "FORWARD_BAY": "FINISH"}.get(self.m)
+
+    # --- 복기 ---
+    def _tally(self, now, gear, a, brake, drive):
+        if drive:
+            if self.first_drive_at is None:
+                self.first_drive_at = now
+            if self.last_drive_gear is not None and self.last_drive_gear != gear:
+                self.shuttles += 1
+            self.last_drive_gear = gear
+        if gear == "REVERSE" and brake and self.last_brake is False and self.last_gear == "REVERSE":
+            self.reverse_stops += 1
+        if self.stopped and drive:
+            self.steer_window.append((now, a))
+            while self.steer_window and now - self.steer_window[0][0] > PARKING_STOP_STEER_WINDOW_MS:
+                self.steer_window.popleft()
+            rng = max(v for _, v in self.steer_window) - min(v for _, v in self.steer_window)
+            if not self.stop_steer_counted and rng >= PARKING_STOP_STEER_DEG:
+                self.stop_steer_counted = True
+                self.stopped_steers += 1
+        else:
+            self.steer_window.clear()
+            self.stop_steer_counted = False
+
+    def _candidate(self, now):
+        while self.pending:
+            key, step_sentence, at = self.pending[0]
+            if step_sentence:
+                valid = self.stopped or self.step == "DONE"
+                if not valid and self.moving:
+                    self.pending.popleft()
+                    continue
+            else:
+                valid = now - at <= PARKING_CORRECTION_STALE_MS
+                if not valid:
+                    self.pending.popleft()
+                    continue
+            return key if valid else None
+        return None
+
 GUIDANCE_DEFAULT = True  # 앱 FeedbackSettings.GUIDANCE_VOICE_DEFAULT
 # 보호구역 과속 기록을 보호구역 지점(입구)에 붙이는 진행 거리 한도(FeedbackConfig.schoolZoneAttachM).
 # 어린이보호구역은 시설 주 출입문 기준 반경 300m 이내로 지정한다(어린이·노인 및 장애인 보호구역의 지정 및 관리에 관한 규칙 제3조).
@@ -1033,7 +1439,7 @@ GUIDANCE_INPUTS = ("NAVI", "COURSE_LINE")  # 앱 GuidanceInput
 
 
 def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENABLED, hard_spots=(), last_mistakes=(), guidance: bool = GUIDANCE_DEFAULT,
-        guidance_input: str = "NAVI", area: dict | None = None) -> Result:
+        guidance_input: str = "NAVI", area: dict | None = None, parking: dict | None = None, steering_max: float | None = None) -> Result:
     """enabled: 설정에서 켠 피드백 타입(기본값 = 앱 기본 설정). NEW_WARNING은 끌 수 없다.
     꺼진 타입도 규칙 판정·기록(이벤트)은 그대로 하고 말할 후보에서만 뺀다(앱 FeedbackEngine과 같다).
     hard_spots·last_mistakes: CourseMemory(앱은 4단계 코스에서만 채운다, DriveControllerImpl). build_known_spots 참고.
@@ -1043,7 +1449,10 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     내비 nextTurn·route를 길 안내·판정 입력으로 쓰지 않고 주의 지점은 지금 구역 안(remainM ≤ 0)만 쓴다. 제한속도는 지금 도로 값이라 그대로 쓴다.
     area: 장소 연습 세션(앱 Course.area) {"lat","lon","radiusM","kind": "PARKING_LOT"|"HOME_COMPLEX"}. 코스 path·maneuvers는 비어 있다.
     길 안내를 끄고, 내비 제한속도 대신 장소 권장 상한 자체(+여유 없음)로 과속을 보고, 장소 밖에 PLACE_LEAVE_SUSTAIN_MS 머물면
-    ROUTE_GUIDANCE로 한 번 종료를 제안한다(다시 들어오면 풀린다)."""
+    ROUTE_GUIDANCE로 한 번 종료를 제안한다(다시 들어오면 풀린다).
+    parking: 주차 연습(앱 Course.parking, area가 있을 때만) {"maneuver", "side", "previous"(지난 주차 연습 수, 기본 0)}.
+    프레임의 gear("P"/"R"/"N"/"D")·steeringDeg·brake가 모두 있을 때만 ParkingCoach를 돌리고 PARKING_GUIDANCE 후보를 낸다.
+    steering_max: 로그의 steeringMaxDeg(조향 한계)."""
     assert guidance_input in GUIDANCE_INPUTS, guidance_input
     navi_input = guidance_input == "NAVI"
     place_cap = PLACE_CAP[area["kind"]] if area is not None else None
@@ -1051,6 +1460,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     outside_since = None
     outside_area = False
     leave_spoken = False
+    coach = ParkingCoach(parking["maneuver"], parking["side"], parking.get("previous", 0)) if parking is not None and area is not None else None
     enabled = enabled | {"NEW_WARNING"}
     res = Result()
     speed_est = SpeedEstimator()
@@ -1217,6 +1627,12 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
             g = guide.evaluate(now, g_turn, speed, (not course_source) or joined, course_source and off_course, to_start, remain)
             if g is not None:
                 cands.append(g)
+        # 주차 안내: 기어·조향·브레이크가 모두 있을 때만(길 안내 다음, 장소 밖 안내·코칭 규칙 앞)
+        parking_key = None
+        if coach is not None and f.get("gear") is not None and f.get("steeringDeg") is not None and f.get("brake") is not None:
+            parking_key = coach.update(now, GEAR_CODES.get(f["gear"]), float(f["steeringDeg"]), f["brake"] is True, steering_max)
+            if parking_key is not None:
+                cands.append("PARKING_GUIDANCE")
         # 장소 연습 세션: 장소 밖에 PLACE_LEAVE_SUSTAIN_MS 넘게 있으면 한 번 종료를 제안한다(길 안내 다음, 규칙 앞)
         if area is not None:
             was_outside = outside_area
@@ -1317,6 +1733,10 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
         if c is None:
             continue
         res.spoken.append((now, c))
+        if c == "PARKING_GUIDANCE":
+            coach.on_spoken()
+            res.parking.append((now, parking_key))
+            continue
         if c in GUIDANCE:
             if area is not None:  # 장소 세션은 길 안내가 꺼져 있어 길 안내 후보는 종료 제안뿐이다
                 leave_spoken = True
@@ -1344,4 +1764,6 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     # 주행 끝(앱 DriveControllerImpl.finishActive → FeedbackEngine.finishFacilities): 보류한 시설 결과를 기록한다
     if frames:
         res.facility_passes += [(frames[-1]["t"], p) for p in fac_judge.finish()]
+    if coach is not None:
+        res.parking_result = coach.result()
     return res

@@ -19,10 +19,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Pleos Vehicle SDK: TurnSignal·Light / Brake / Safety·Tire 조회 -->
+    <!-- Pleos Vehicle SDK: TurnSignal·Light / Brake·SteeringWheel(앞바퀴 각도) / Safety·Tire 조회 -->
     <uses-permission android:name="pleos.car.permission.CAR_LIGHTS" />
     <uses-permission android:name="pleos.car.permission.CAR_DRIVE" />
     <uses-permission android:name="pleos.car.permission.CAR_SAFETY" />
+    <!-- 주차 연습: 변속 레버(안드로이드 표준 GEAR_SELECTION, normal 권한). 앞바퀴 조향각은 위 CAR_DRIVE로 받는다. -->
+    <uses-permission android:name="android.car.permission.CAR_POWERTRAIN" />
     <!-- Pleos NaviHelper: 정보 조회 / 경유지 경로 요청 -->
     <uses-permission android:name="pleos.car.permission.NAVI_ROUTE" />
     <uses-permission android:name="pleos.car.permission.NAVI_ROUTE_SEARCH" />

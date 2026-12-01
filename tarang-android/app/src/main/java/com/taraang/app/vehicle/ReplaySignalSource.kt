@@ -67,7 +67,15 @@ class ReplaySignalSource(
             is AppResult.Err -> return parsed
         }
         _availability.value = SignalAvailability(
-            SignalKey.entries.associateWith { if (it == SignalKey.LOW_BEAM) SignalStatus.UNSUPPORTED else SignalStatus.AVAILABLE },
+            SignalKey.entries.associateWith {
+                when {
+                    it == SignalKey.LOW_BEAM -> SignalStatus.UNSUPPORTED
+                    // 기어·조향은 로그에 있을 때만(옛 시연 로그는 모른다: 주차 안내가 돌지 않는다).
+                    it == SignalKey.GEAR && !log.hasGear -> SignalStatus.UNSUPPORTED
+                    it == SignalKey.STEERING && !log.hasSteering -> SignalStatus.UNSUPPORTED
+                    else -> SignalStatus.AVAILABLE
+                }
+            },
         )
         _finished.value = false
         val startMs = clock.nowMs()

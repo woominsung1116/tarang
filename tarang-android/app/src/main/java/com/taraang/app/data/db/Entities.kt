@@ -111,3 +111,24 @@ data class HomeAreaEntity(
         const val SINGLE_ID = 1
     }
 }
+
+/**
+ * v5: 주차 연습 복기 숫자(세션당 한 줄). 이벤트(events)와 따로 두어 지난 주행 집계·복기 지표에 섞이지 않게 한다. 세션을 지우면 함께 지워진다.
+ * 위치는 담지 않는다. [durationMs]·[endStraight]는 모르면 null.
+ */
+@Entity(
+    tableName = "parking_results",
+    foreignKeys = [ForeignKey(entity = SessionEntity::class, parentColumns = ["id"], childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE)],
+)
+data class ParkingResultEntity(
+    @PrimaryKey val sessionId: String,
+    val maneuver: String,
+    val side: String,
+    val completed: Boolean,
+    val shuttles: Int,
+    val durationMs: Long?,
+    val reverseStops: Int,
+    val stoppedSteers: Int,
+    val wrongWay: Int,
+    val endStraight: Boolean?,
+)

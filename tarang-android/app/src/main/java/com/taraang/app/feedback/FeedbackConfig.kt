@@ -158,6 +158,39 @@ data class FeedbackConfig(
     /** 장소 밖에 이만큼 머물면 종료를 제안한다(위치 튐에 바로 말하지 않게, 코스 이탈 확정과 같은 값). */
     val placeLeaveSustainMs: Long = 5_000,
 
+    // 주차 연습(ARCHITECTURE.md 5장 "주차 연습", 조사 문서 PARKING_PRACTICE_20261201 5.1·5.4). 모두 실차 보정 전 시작값(코칭 가설값).
+    /** 조향 한계를 모를 때 쓰는 앞바퀴 최대각(아이오닉 5 록투록 2.67회·조향비 14.26:1로 계산한 값). */
+    val parkingSteerMaxDefaultDeg: Double = 34.0,
+    /** 바퀴 "가운데": 앞바퀴 ±1.5°(조향비 14:1이면 핸들 약 20°). */
+    val parkingCenterDeg: Double = 1.5,
+    /** "끝까지": 한계의 85%. */
+    val parkingFullRatio: Double = 0.85,
+    /** 앞으로 빼기 완료: 반대쪽으로 한계의 50% 이상 돌렸다. 회전 시작(출차·진입)도 같은 값. */
+    val parkingTurnedRatio: Double = 0.5,
+    /** 목표와 "반대": 반대쪽으로 3° 넘게. 목표 "쪽으로 돌림"도 같은 크기. */
+    val parkingSideDeg: Double = 3.0,
+    /** 움직이는 중: R·D에서 브레이크를 뗀 채 이만큼(속도 신호가 없어 기어·브레이크로 대신한다, 조사 문서 3.2). */
+    val parkingMovingMs: Long = 500,
+    /** 멈춤: 브레이크를 이만큼 밟고 있거나 P·N. 단계 경계는 이 멈춤이 시작되는 순간이다. */
+    val parkingStoppedMs: Long = 800,
+    /** 멈춘 채 핸들 조작: 이 시간 창 안에 조향이 이만큼 바뀜(복기에서만 센다). */
+    val parkingStopSteerDeg: Double = 5.0,
+    val parkingStopSteerWindowMs: Long = 500,
+    /** 후진 반대 방향 교정: 반대인 채 이만큼 움직이면 "반대예요", 그 뒤 이만큼 더 고쳐지지 않으면 "멈추세요". */
+    val parkingWrongWayMs: Long = 700,
+    val parkingStopAfterWrongMs: Long = 2_000,
+    /** 곧게 가야 하는 단계에서 바퀴가 이만큼 넘게 이만큼 돌아가 있으면 "핸들 가운데로". */
+    val parkingOffCenterDeg: Double = 4.0,
+    val parkingOffCenterMs: Long = 1_000,
+    /** "바퀴 정렬" 알림: 이만큼 넘게 돌렸던 바퀴가 가운데로 들어온 순간. */
+    val parkingAlignFromDeg: Double = 10.0,
+    /** 처음 몇 번의 주차 연습만 후진 소개·두 번째 교정("멈추세요")·가운데 교정을 말한다. 그 뒤로는 줄인다. */
+    val parkingIntroSessions: Int = 3,
+    /** 같은 단계 문장을 되풀이하는 상한(NHTSA 812 360 "repeated no more than three times"). */
+    val parkingMaxRepeats: Int = 3,
+    /** 교정 문장은 상황이 지나면 버린다(말하는 중에 밀린 교정을 늦게 하지 않는다). */
+    val parkingCorrectionStaleMs: Long = 1_500,
+
     // 코스 이탈
     val offCourseM: Double = 60.0,
     /**

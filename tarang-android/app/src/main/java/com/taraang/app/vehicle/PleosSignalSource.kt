@@ -9,11 +9,13 @@ import ai.pleos.playground.navi.helper.NaviHelper
 import ai.pleos.playground.navi.helper.listener.NaviHelperEventListener
 import ai.pleos.playground.navi.constants.NaviErrorCode
 import ai.pleos.playground.vehicle.Vehicle
+import ai.pleos.playground.vehicle.api.model.capability.AreaBounds
 import ai.pleos.playground.vehicle.api.model.capability.CapabilityConfig
 import ai.pleos.playground.vehicle.constant.area.TurnSignalValue
 import ai.pleos.playground.vehicle.constant.control.LightState
 import ai.pleos.playground.vehicle.listener.BrakePedalStatusListener
 import ai.pleos.playground.vehicle.listener.LightStateListener
+import ai.pleos.playground.vehicle.listener.SteeringWheelAngleListener
 import ai.pleos.playground.vehicle.listener.TurnSignalStateListener
 import android.content.Context
 import android.os.Handler
@@ -97,7 +99,9 @@ class PleosSignalSource(
                     launch { setUpBrake(vehicle) }
                     launch { setUpWarnings(vehicle) }
                     launch { setUpLowBeam(vehicle) }
+                    launch { setUpSteering(vehicle) }
                 }
+                launch { setUpGear() }
                 launch { setUpNavi() }
                 launch { setUpFusedLocation() }
             }
@@ -196,6 +200,46 @@ class PleosSignalSource(
             override fun onFailed(e: Exception) = onSignalFailed(SignalKey.LOW_BEAM, e)
         }
         subscribe(SignalKey.LOW_BEAM, { api.registerLowBeamLightState(listener) }, { api.unregisterLowBeamLightState(listener) })
+    }
+
+    /**
+     * 앞바퀴 조향각(주차 연습). 핸들 회전각이 아니라 앞바퀴 각도(도)이고 왼쪽이 음수다(Pleos SteeringWheelAngleListener).
+     * 한계는 capability의 min·max에서 받는다(차마다 다르다). 갱신 주기는 문서에 없어 실차 확인 목록에 있다.
+     */
+    private suspend fun setUpSteering(vehicle: Vehicle) {
+        val api = vehicle.getSteeringWheel()
+        var maxDeg: Double? = null
+        val status = awaitSdk<Pair<CapabilityConfig, AreaBounds<Float>>>(probeTimeoutMs) { ok, fail ->
+            api.checkSteeringWheelAngleCapabilities({ config, bounds -> ok(config to bounds) }, fail)
+        }.toStatus { (config, bounds) ->
+            maxDeg = steeringMax(bounds.minValue, bounds.maxValue)
+            config.toStatus()
+        }
+        setStatus(SignalKey.STEERING, status)
+        if (status != SignalStatus.AVAILABLE) return
+        updateVehicle { it.copy(steeringMaxDeg = maxDeg) }
+
+        awaitSdk<Float?>(probeTimeoutMs) { ok, fail -> api.getCurrentSteeringWheelAngle(ok, fail) }
+            .let { if (it is SdkOutcome.Ok) updateVehicle { v -> v.copy(steeringDeg = it.value?.toDouble()?.takeIf { d -> d.isFinite() }) } }
+
+        val listener = object : SteeringWheelAngleListener {
+            override fun onSteeringWheelAngleUpdated(angle: Float?) =
+                updateVehicle { it.copy(steeringDeg = angle?.toDouble()?.takeIf { d -> d.isFinite() }) }
+
+            override fun onFailed(e: Exception) = onSignalFailed(SignalKey.STEERING, e)
+        }
+        subscribe(SignalKey.STEERING, { api.registerSteeringWheelAngle(listener) }, { api.unregisterSteeringWheelAngle(listener) })
+    }
+
+    /** 변속 레버: 안드로이드 표준 GEAR_SELECTION([CarGearSource]). Pleos 기어 API는 숨김·폐기 예정이라 쓰지 않는다. */
+    private fun setUpGear() {
+        val source = CarGearSource(appContext, logger)
+        val status = source.start(
+            onGear = { gear -> updateVehicle { it.copy(gear = gear) } },
+            onFailed = { failed -> setStatus(SignalKey.GEAR, failed) },
+        )
+        setStatus(SignalKey.GEAR, status)
+        if (status == SignalStatus.AVAILABLE) unregisters += source::stop
     }
 
     private suspend fun setUpNavi() {
@@ -335,11 +379,15 @@ class PleosSignalSource(
         _availability.update { current -> SignalAvailability(current.status + keys.associateWith { status }) }
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "PleosSignals"
         const val PROBE_TIMEOUT_MS = 3_000L
         const val NAVI_CONNECT_TIMEOUT_MS = 10_000L
-        val VEHICLE_KEYS = listOf(SignalKey.TURN_SIGNAL, SignalKey.BRAKE, SignalKey.WARNINGS, SignalKey.LOW_BEAM)
+        val VEHICLE_KEYS = listOf(SignalKey.TURN_SIGNAL, SignalKey.BRAKE, SignalKey.WARNINGS, SignalKey.LOW_BEAM, SignalKey.STEERING)
+
+        /** capability 범위 → 한계(양수). 범위가 이상하면(NaN·0) null: 엔진이 기본값을 쓴다. */
+        internal fun steeringMax(min: Float, max: Float): Double? =
+            maxOf(kotlin.math.abs(min.toDouble()), kotlin.math.abs(max.toDouble())).takeIf { it.isFinite() && it > 0 }
         val NAVI_KEYS = listOf(SignalKey.POSITION, SignalKey.SPEED_LIMIT, SignalKey.NEXT_TURN, SignalKey.CAUTIONS)
     }
 }
