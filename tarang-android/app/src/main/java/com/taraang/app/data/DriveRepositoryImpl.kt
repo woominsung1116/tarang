@@ -7,6 +7,7 @@ import com.taraang.app.core.Logger
 import com.taraang.app.core.runCatchingApp
 import com.taraang.app.data.db.CourseSnapshot
 import com.taraang.app.data.db.EventDao
+import com.taraang.app.data.db.FacilityPassDao
 import com.taraang.app.data.db.FeelingDao
 import com.taraang.app.data.db.SessionDao
 import com.taraang.app.data.db.SessionEntity
@@ -18,6 +19,7 @@ import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSession
 import com.taraang.app.domain.model.DriveSummary
+import com.taraang.app.domain.model.FacilityPass
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.SegmentFeeling
 import com.taraang.app.domain.model.PastMistake
@@ -38,6 +40,7 @@ class DriveRepositoryImpl(
     private val sessionDao: SessionDao,
     private val eventDao: EventDao,
     private val feelingDao: FeelingDao,
+    private val facilityPassDao: FacilityPassDao,
     private val courseRepository: CourseRepository,
     private val clock: Clock,
     private val logger: Logger,
@@ -71,6 +74,15 @@ class DriveRepositoryImpl(
     override suspend fun appendEvent(event: DriveEvent): AppResult<Unit> = storage {
         eventDao.insert(event.copy(detail = event.detail.take(MAX_DETAIL_LENGTH)).toEntity())
         Unit
+    }
+
+    /** 같은 판정이 다시 와도 한 줄만 남는다(유니크 인덱스 + IGNORE). 값이 이상하면(NaN·음수 속도) 쓰지 않는다. */
+    override suspend fun appendFacilityPass(pass: FacilityPass): AppResult<Unit> {
+        if (!pass.speedKmh.isFinite() || pass.speedKmh < 0) return AppResult.Err(AppError.InvalidInput("시설 판정 속도 이상"))
+        return storage {
+            facilityPassDao.insert(pass.toEntity())
+            Unit
+        }
     }
 
     override suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double?, interrupted: Boolean): AppResult<DriveSession> {
@@ -156,7 +168,7 @@ class DriveRepositoryImpl(
     }
 
     /**
-     * 위치가 든 주행 기록을 사용자 요청으로 모두 지운다. 이벤트·느낌·세션을 한 트랜잭션으로(외래키 CASCADE에 기대지 않고 명시적으로).
+     * 위치가 든 주행 기록을 사용자 요청으로 모두 지운다. 이벤트·느낌·시설 판정·세션을 한 트랜잭션으로(외래키 CASCADE에 기대지 않고 명시적으로).
      * 이번 프로세스에서 시작해 아직 안 끝난 세션이 있으면 주행 중이라 거절한다(이벤트가 계속 써지므로).
      */
     override suspend fun deleteAllHistory(): AppResult<Unit> {
@@ -167,6 +179,7 @@ class DriveRepositoryImpl(
                 } else {
                     eventDao.deleteAll()
                     feelingDao.deleteAll()
+                    facilityPassDao.deleteAll()
                     sessionDao.deleteAll()
                     true
                 }
@@ -191,6 +204,7 @@ class DriveRepositoryImpl(
             turnSignalOk = ok,
             turnSignalTotal = ok + missed,
             previous = previous,
+            facilityPasses = facilityPassDao.forSession(session.id).mapNotNull { it.toDomainOrNull() },
         )
     }
 

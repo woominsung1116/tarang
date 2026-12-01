@@ -2,7 +2,12 @@ package com.taraang.app.data
 
 import com.taraang.app.core.AppError
 import com.taraang.app.core.AppResult
+import com.taraang.app.core.LatLng
 import com.taraang.app.data.db.EventEntity
+import com.taraang.app.domain.model.Facility
+import com.taraang.app.domain.model.FacilityKind
+import com.taraang.app.domain.model.FacilityPass
+import com.taraang.app.domain.model.FacilitySource
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.SignalMode
 import com.taraang.app.feedback.testCourse
@@ -157,5 +162,67 @@ class DriveRepositoryImplTest {
             mapOf("a" to mapOf(com.taraang.app.domain.model.DriveEventType.HARD_BRAKE to 2, com.taraang.app.domain.model.DriveEventType.TURN_SIGNAL_OK to 1)),
             counts,
         )
+    }
+
+    private fun pass(sessionId: String, slowed: Boolean, at: Long, kind: FacilityKind = FacilityKind.SPEED_BUMP) =
+        FacilityPass(sessionId, kind, at, LatLng(35.231, 129.084), if (slowed) 22.0 else 41.0, slowed, FacilitySource.COURSE)
+
+    @Test
+    fun `facility passes are stored once and shown with the previous drive of the same course and mode`() = runBlocking {
+        db.currentCourse = testCourse().copy(id = "L1-x")
+        val r = db.repo()
+        val first = (r.startSession("L1-x", SignalMode.LIVE) as AppResult.Ok).value
+        r.appendFacilityPass(pass(first.id, slowed = false, at = 10))
+        r.appendFacilityPass(pass(first.id, slowed = false, at = 10)) // 같은 판정 다시: 한 줄
+        r.appendFacilityPass(pass(first.id, slowed = true, at = 20))
+        db.now += 10 * minutes
+        r.finishSession(first.id)
+        val demo = (r.startSession("L1-x", SignalMode.REPLAY) as AppResult.Ok).value
+        r.appendFacilityPass(pass(demo.id, slowed = true, at = 5))
+        r.finishSession(demo.id)
+        db.now += 10 * minutes
+        val second = (r.startSession("L1-x", SignalMode.LIVE) as AppResult.Ok).value
+        r.appendFacilityPass(pass(second.id, slowed = true, at = 30))
+        r.appendFacilityPass(pass(second.id, slowed = true, at = 40))
+        r.finishSession(second.id)
+
+        val summary = (r.summary(second.id) as AppResult.Ok).value
+        assertEquals(listOf(true, true), summary.facilityPasses.map { it.slowed })
+        assertEquals(listOf(false, true), summary.previous!!.facilityPasses.map { it.slowed })
+        assertEquals(first.id, summary.previous!!.session.id)
+    }
+
+    @Test
+    fun `a nonsense facility speed is refused and deleting history clears facility passes`() = runBlocking {
+        val r = db.repo()
+        val s = (r.startSession("L1-x", SignalMode.LIVE) as AppResult.Ok).value
+        assertTrue(r.appendFacilityPass(pass(s.id, true, 1).copy(speedKmh = Double.NaN)) is AppResult.Err)
+        r.appendFacilityPass(pass(s.id, true, 2))
+        r.finishSession(s.id)
+        assertEquals(1, db.facilityPasses.size)
+        assertTrue(r.deleteAllHistory() is AppResult.Ok)
+        assertTrue(db.facilityPasses.isEmpty())
+    }
+
+    @Test
+    fun `unknown facility kinds in stored rows are skipped`() = runBlocking {
+        val r = db.repo()
+        val s = (r.startSession("L1-x", SignalMode.LIVE) as AppResult.Ok).value
+        db.facilityPasses += com.taraang.app.data.db.FacilityPassEntity(1, s.id, "ROUNDABOUT_HUMP", 1, null, null, 10.0, true, "COURSE")
+        r.appendFacilityPass(pass(s.id, true, 2))
+        assertEquals(1, (r.summary(s.id) as AppResult.Ok).value.facilityPasses.size)
+    }
+
+    @Test
+    fun `session snapshot keeps course facilities`() = runBlocking {
+        val course = testCourse().copy(
+            id = "L4-G-x", level = 4,
+            facilities = listOf(Facility(FacilityKind.RAISED_CROSSING, LatLng(35.2312, 129.08), 120.0), Facility(FacilityKind.SPEED_BUMP, LatLng(35.2315, 129.08), 150.5)),
+        )
+        db.currentCourse = course
+        val r = db.repo()
+        val s = (r.startSession(course.id, SignalMode.LIVE) as AppResult.Ok).value
+        db.currentCourse = null
+        assertEquals(course.facilities, (r.summary(s.id) as AppResult.Ok).value.course!!.facilities)
     }
 }

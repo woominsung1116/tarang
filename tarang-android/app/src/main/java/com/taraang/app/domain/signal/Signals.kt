@@ -46,7 +46,8 @@ data class NextTurn(val kind: TurnKind, val distanceM: Double)
 
 enum class CautionType { SCHOOL_ZONE, ACCIDENT_PRONE_AREA, SPEED_BUMP, OTHER }
 
-data class Caution(val type: CautionType, val remainM: Int)
+/** 내비 주의 지점. [id]는 내비가 주는 지점 id(같은 지점의 콜백을 잇는 데 쓴다). 모르면 빈 문자열. */
+data class Caution(val type: CautionType, val remainM: Int, val id: String = "")
 
 /**
  * 내비 경로 상태. 앱이 붙기 전 일은 모르므로 UNKNOWN에서 시작한다. CANCELLED/ARRIVED는 주행 중 받은 콜백으로만 바뀐다

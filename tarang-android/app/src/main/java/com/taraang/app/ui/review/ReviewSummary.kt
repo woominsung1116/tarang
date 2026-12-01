@@ -3,6 +3,8 @@ package com.taraang.app.ui.review
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSummary
+import com.taraang.app.domain.model.FacilityKind
+import com.taraang.app.domain.model.FacilityPass
 
 /**
  * 복기 화면 맨 위 요약을 만드는 화면 표시용 계산. 판정은 하지 않고, 이미 저장된 기록을 세고 지난번과 견줄 뿐이다.
@@ -106,6 +108,24 @@ object ReviewSummary {
     fun segmentEvents(events: List<DriveEvent>, maneuverIndex: Int): List<Pair<DriveEventType, Int>> {
         val counts = events.filter { it.maneuverIndex == maneuverIndex }.groupingBy { it.type }.eachCount()
         return DriveEventType.entries.mapNotNull { type -> counts[type]?.let { type to it } }
+    }
+
+    /**
+     * 시설 앞 감속 한 줄: 이번 주행에서 지난 [kind] 시설 [total]곳 중 충분히 줄인 [slowed]곳. [before]는 지난번과 견줄 때만(지난번에도 그 시설을 지났을 때)
+     * (지난번 slowed, total). 판정은 주행 중에 끝났고 여기서는 센다.
+     */
+    data class FacilityLine(val kind: FacilityKind, val slowed: Int, val total: Int, val before: Pair<Int, Int>?)
+
+    /** 이번 주행에 지난 시설 종류마다 한 줄([FacilityKind] 순서). 지난 시설이 없으면 빈 목록(시설이 없다고 말하지 않는다). */
+    fun facilityLines(summary: DriveSummary, compares: Boolean): List<FacilityLine> {
+        fun tally(passes: List<FacilityPass>, kind: FacilityKind): Pair<Int, Int> =
+            passes.filter { it.kind == kind }.let { list -> list.count { it.slowed } to list.size }
+        return FacilityKind.entries.mapNotNull { kind ->
+            val (slowed, total) = tally(summary.facilityPasses, kind)
+            if (total == 0) return@mapNotNull null
+            val before = summary.previous?.takeIf { compares }?.let { tally(it.facilityPasses, kind) }?.takeIf { it.second > 0 }
+            FacilityLine(kind, slowed, total, before)
+        }
     }
 
     private fun countTrend(type: DriveEventType, now: Int, before: Int?): Trend = when {

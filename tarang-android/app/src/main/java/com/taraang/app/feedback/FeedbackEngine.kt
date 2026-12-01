@@ -8,6 +8,7 @@ import com.taraang.app.domain.model.startPoint
 import com.taraang.app.core.Geo
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
+import com.taraang.app.domain.model.FacilityPass
 import com.taraang.app.domain.model.FeedbackMessage
 import com.taraang.app.domain.model.FeedbackSettings
 import com.taraang.app.domain.model.FeedbackType
@@ -57,6 +58,8 @@ data class TickResult(
     val speedLimitSpan: SpeedLimitSpan? = null,
     /** 화면 제한속도 표지: 판정에 쓴 값(내비 값 우선, 없으면 [speedLimitSpan]). 화면은 이것만 그린다(우선순위를 따로 계산하지 않는다). */
     val shownSpeedLimit: ShownSpeedLimit? = null,
+    /** 이번 틱에 판정을 마친 감속 시설(복기 코칭, 말하지 않는다). 시각은 엔진 시각이라 저장할 때 바꾼다. */
+    val facilityPasses: List<FacilityPass> = emptyList(),
 )
 
 /**
@@ -91,6 +94,7 @@ class FeedbackEngine(
     private fun isPracticeOutsideGuide(guided: Set<Int>): (Maneuver) -> Boolean =
         if (guided.isEmpty()) isPractice else { m -> isPractice(m) && m.index !in guided }
     private val offCourseDetector = OffCourseDetector(coursePath, config)
+    private val facilityJudge = FacilityPassJudge(course.facilities, config)
     private val arbiter = FeedbackArbiter(config)
 
     // 길 안내(설정 guidanceVoice). 꺼져 있으면 아래는 쓰이지 않고 판정은 예전과 같다.
@@ -205,6 +209,11 @@ class FeedbackEngine(
             else -> navi.cautions.filter { it.remainM <= 0 }
         }
 
+        // 시설 앞 감속(복기 코칭): 코스 위 진행 거리는 구간 제한속도와 같은 조건(코스 위에 있을 때)으로만 쓴다.
+        val onCourse = !(offCourseDetector.offCourse || offCourseDetector.beyond)
+        val facilityPasses = facilityJudge.update(nowMs, position, progressM, onCourse, speed, cautions)
+            .let { drafts -> if (drafts.isEmpty()) emptyList() else drafts.map { FacilityPass(sessionId, it.kind, nowMs, it.position, it.speedKmh, it.slowed, it.source) } }
+
         val ctx = TickContext(
             nowMs = nowMs,
             vehicle = vehicle,
@@ -293,6 +302,7 @@ class FeedbackEngine(
             // 코스 선 입력이면 길 안내 음성을 꺼도 화면 화살표는 코스 회전(내비 nextTurn은 다른 경로일 수 있다).
             guidanceTurn = if (courseTurnInput) nextTurn else null,
             speedLimitSpan = span,
+            facilityPasses = facilityPasses,
             shownSpeedLimit = naviLimit?.let { ShownSpeedLimit(it, estimated = false) } ?: span?.let { ShownSpeedLimit(it.kmh, it.source != SpeedLimitSource.OBSERVED) },
             // 코스 끝 종료는 흐름이라 길 안내 음성 설정과 무관하다(내비 없이 시작한 주행은 이것으로 끝난다).
             courseFinished = courseTurnInput && offCourseDetector.joined && courseNext == null &&

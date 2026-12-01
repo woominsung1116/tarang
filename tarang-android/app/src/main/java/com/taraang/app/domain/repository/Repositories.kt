@@ -9,6 +9,7 @@ import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveSession
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSummary
+import com.taraang.app.domain.model.FacilityPass
 import com.taraang.app.domain.model.FeedbackMessage
 import com.taraang.app.domain.model.FeedbackSettings
 import com.taraang.app.domain.model.GoalRoute
@@ -64,6 +65,8 @@ interface DriveRepository {
     val sessions: Flow<List<DriveSession>>
     suspend fun startSession(courseId: String, mode: SignalMode): AppResult<DriveSession>
     suspend fun appendEvent(event: DriveEvent): AppResult<Unit>
+    /** 감속 시설 판정 한 건(복기 "시설 앞 감속"). 같은 판정이 다시 와도 한 줄만 남는다. 기록을 남기지 않는 시험용 저장소는 무시한다. */
+    suspend fun appendFacilityPass(pass: FacilityPass): AppResult<Unit> = AppResult.Ok(Unit)
     /**
      * [drivenAlongCourseM]: 코스 경로를 따라 실제로 진행한 거리(단계 진행 판정용). 모르면 null.
      * [interrupted]: 정상 종료가 아니다(시작 중 취소·주행 루프 오류). 단계 진행과 "지난 주행" 비교에서 빠진다.
@@ -81,7 +84,7 @@ interface DriveRepository {
     suspend fun levelProgress(): LevelProgress
     /** 앱 시작 시 끝나지 않은 세션을 "중단됨"으로 닫는다. */
     suspend fun closeInterruptedSessions(): Int
-    /** 사용자 요청으로 주행 기록(세션·이벤트·느낌)을 모두 지운다. 목표 경로와 설정은 남긴다. 진행 중인 주행이 있으면 Err. */
+    /** 사용자 요청으로 주행 기록(세션·이벤트·느낌·시설 판정)을 모두 지운다. 목표 경로와 설정은 남긴다. 진행 중인 주행이 있으면 Err. */
     suspend fun deleteAllHistory(): AppResult<Unit>
 }
 

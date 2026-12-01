@@ -334,6 +334,10 @@ class DriveControllerImpl(
                     // 저장소가 계속 실패해도 로그는 첫 번째만 남긴다.
                     if (saved is AppResult.Err && writeFailures++ == 0) logger.e(TAG, "이벤트 저장 실패: ${saved.error.debugMessage}")
                 }
+                for (pass in result.facilityPasses) {
+                    val saved = driveRepository.appendFacilityPass(pass.copy(timestampMs = wallNow))
+                    if (saved is AppResult.Err && writeFailures++ == 0) logger.e(TAG, "시설 판정 저장 실패: ${saved.error.debugMessage}")
+                }
                 message?.let { speaker.speak(it, voiceEnabled.get()) }
                 _state.update {
                     it.copy(

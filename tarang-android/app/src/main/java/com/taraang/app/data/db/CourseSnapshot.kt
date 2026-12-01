@@ -4,6 +4,8 @@ import com.taraang.app.core.LatLng
 import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.DataConfidence
+import com.taraang.app.domain.model.Facility
+import com.taraang.app.domain.model.FacilityKind
 import com.taraang.app.domain.model.Maneuver
 import com.taraang.app.domain.model.Skill
 import kotlinx.serialization.Serializable
@@ -30,6 +32,9 @@ internal object CourseSnapshot {
     )
 
     @Serializable
+    private data class FacilityJson(val kind: String, val at: Point, val alongM: Double)
+
+    @Serializable
     private data class CourseJson(
         val v: Int = 1,
         val id: String,
@@ -47,6 +52,8 @@ internal object CourseSnapshot {
         val destination: Point? = null,
         val dataNotes: List<String> = emptyList(),
         val attributions: List<String> = emptyList(),
+        /** 감속 시설(복기 코칭). 옛 스냅샷은 빈 목록. 4단계 목표 코스는 이 스냅샷으로 주행하므로 남겨야 한다. */
+        val facilities: List<FacilityJson> = emptyList(),
     )
 
     fun encode(course: Course): String = json.encodeToString(
@@ -69,6 +76,7 @@ internal object CourseSnapshot {
             destination = course.destination.takeIf { it != course.origin }?.toPoint(),
             dataNotes = course.dataNotes,
             attributions = course.attributions,
+            facilities = course.facilities.map { FacilityJson(it.kind.name, it.position.toPoint(), it.alongM) },
         ),
     )
 
@@ -92,6 +100,7 @@ internal object CourseSnapshot {
             destination = (c.destination ?: c.origin).toLatLng(),
             dataNotes = c.dataNotes,
             attributions = c.attributions,
+            facilities = c.facilities.mapNotNull { f -> enumOrNull<FacilityKind>(f.kind)?.let { Facility(it, f.at.toLatLng(), f.alongM) } },
         )
     }.getOrNull()
 

@@ -4,6 +4,8 @@ import com.taraang.app.core.AppError
 import com.taraang.app.core.AppResult
 import com.taraang.app.core.LatLng
 import com.taraang.app.domain.model.CourseSource
+import com.taraang.app.domain.model.FacilityKind
+import com.taraang.app.domain.model.Facility
 import com.taraang.app.domain.model.SpeedLimitSource
 import com.taraang.app.domain.model.SpeedLimitSpan
 import com.taraang.app.domain.model.at
@@ -44,20 +46,61 @@ class CourseJsonTest {
         assertEquals(120.5, course.maneuvers.first().distanceFromStartM, 0.0)
     }
 
-    /** 서버가 코스에 새 선택 필드(`facilities` 등, 서버가 내는 객체 형식)를 붙여도 모르는 키로 무시하고 코스는 그대로 읽는다. 번들 demo_pnu.json이 그 예다. */
+    /**
+     * 서버가 코스에 새 선택 필드를 붙여도 모르는 키로 무시하고 코스는 그대로 읽는다. `facilities`는 과속방지턱·신호 없는 횡단보도만 읽고
+     * `speedCameras`와 항목의 모르는 필드는 무시한다(복기 "시설 앞 감속", 4.1).
+     */
     @Test
-    fun `unknown course fields such as facilities are ignored`() {
+    fun `facilities are read, cameras and unknown fields are ignored`() {
         val json = """{"schemaVersion":1,"origin":{"lat":35.231,"lon":129.084},"courses":[{"id":"L1-x","level":1,"title":"t","distanceM":100,
             "path":[[35.231,129.084],[35.232,129.084]],"waypoints":[],"maneuvers":[],
-            "facilities":{"speedBumps":[{"lat":35.2312,"lon":129.084,"alongM":22.1}],
+            "facilities":{"speedBumps":[{"lat":35.2312,"lon":129.084,"alongM":22.1,"height":10}],
                 "speedCameras":[{"lat":35.2315,"lon":129.084,"alongM":55.6,"speedLimitKmh":30}],
-                "unsignalizedCrossings":[{"lat":35.2318,"lon":129.084,"alongM":88.9}]},"somethingNew":{"a":1}}]}"""
+                "unsignalizedCrossings":[{"lat":35.2316,"lon":129.084,"alongM":60,"raised":true},{"lat":35.2318,"lon":129.084,"alongM":88.9}],
+                "somethingNew":[1]},"somethingNew":{"a":1}}]}"""
         val parsed = (CourseJson.parse(json, CourseSource.SERVER) as AppResult.Ok).value
-        assertEquals(listOf("L1-x"), parsed.courses.map { it.id })
+        val course = parsed.courses.single()
+        assertEquals(
+            listOf(
+                Facility(FacilityKind.SPEED_BUMP, LatLng(35.2312, 129.084), 22.1),
+                Facility(FacilityKind.RAISED_CROSSING, LatLng(35.2316, 129.084), 60.0),
+                Facility(FacilityKind.UNSIGNALIZED_CROSSING, LatLng(35.2318, 129.084), 88.9),
+            ),
+            course.facilities,
+        )
         val bundle = java.io.File("src/main/assets/courses/demo_pnu.json").readText()
         assertTrue("번들에 facilities가 있다", bundle.contains("\"facilities\""))
         val bundled = (CourseJson.parse(bundle, CourseSource.BUNDLED) as AppResult.Ok).value
         assertEquals(9, bundled.courses.size)
+    }
+
+    private fun facilities(value: String, distanceM: Int = 1000) =
+        CourseJson.facilities(CourseJson.json.parseToJsonElement(value), distanceM)
+
+    @Test
+    fun `a bad facility list drops only that kind`() {
+        val bump = """{"lat":35.2312,"lon":129.084,"alongM":10}"""
+        val crossing = """{"lat":35.2318,"lon":129.084,"alongM":20}"""
+        fun kinds(value: String) = facilities(value).map { it.kind }
+        assertEquals(listOf(FacilityKind.SPEED_BUMP, FacilityKind.UNSIGNALIZED_CROSSING), kinds("""{"speedBumps":[$bump],"unsignalizedCrossings":[$crossing]}"""))
+        val bad = listOf(
+            """[{"lat":35.2312,"lon":129.084,"alongM":"10"}]""", // 문자열 숫자
+            """[{"lat":35.2312,"lon":129.084}]""", // alongM 없음
+            """[{"lat":0.0,"lon":0.0,"alongM":10}]""", // 한국 밖
+            """[{"lat":35.2312,"lon":129.084,"alongM":-1}]""",
+            """[{"lat":35.2312,"lon":129.084,"alongM":1101}]""", // 코스 거리 + 100 넘음
+            """[{"lat":35.2312,"lon":129.084,"alongM":30},$bump]""", // 역순
+            (1..41).joinToString(",", "[", "]") { """{"lat":35.2312,"lon":129.084,"alongM":$it}""" }, // 41개
+            """{"lat":35.2312}""",
+        )
+        bad.forEach { list ->
+            assertEquals(list, listOf(FacilityKind.UNSIGNALIZED_CROSSING), kinds("""{"speedBumps":$list,"unsignalizedCrossings":[$crossing]}"""))
+        }
+        // raised가 참 값이 아니면 그냥 신호 없는 횡단보도.
+        assertEquals(listOf(FacilityKind.UNSIGNALIZED_CROSSING), kinds("""{"unsignalizedCrossings":[{"lat":35.2318,"lon":129.084,"alongM":20,"raised":"true"}]}"""))
+        assertEquals(emptyList<Facility>(), facilities("[1]"))
+        assertEquals(emptyList<Facility>(), facilities("null"))
+        assertEquals(40, facilities((1..40).joinToString(",", """{"speedBumps":[""", "]}") { """{"lat":35.2312,"lon":129.084,"alongM":$it}""" }).size)
     }
 
     /**

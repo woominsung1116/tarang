@@ -67,6 +67,7 @@ class DemoReplayAssetsTest {
         val records: List<DriveEvent>,
         val times: List<Long> = emptyList(),
         val finishedAt: Long? = null,
+        val facilityPasses: Int = 0,
     ) {
         /** 길 안내 문장을 종류로(시뮬레이터 feedback_sim.Result.guidance와 같은 이름). */
         val guidance: List<String>
@@ -135,6 +136,7 @@ class DemoReplayAssetsTest {
         val times = mutableListOf<Long>()
         var finishedAt: Long? = null
         val records = mutableListOf<DriveEvent>()
+        var facilityPasses = 0
         val tickMs = 250L
         var frameIdx = 0
         var now = 0L
@@ -150,11 +152,12 @@ class DemoReplayAssetsTest {
             }
             if (r.courseFinished && finishedAt == null) finishedAt = now
             records += r.events
+            facilityPasses += r.facilityPasses.size
             now += tickMs
         }
         val events = records.map { it.type }
         println("${replayFile.name} → spoken=$spoken events=$events")
-        return log.courseId to Outcome(spoken, events, texts, records, times, finishedAt)
+        return log.courseId to Outcome(spoken, events, texts, records, times, finishedAt, facilityPasses)
     }
 
     @Test
@@ -181,6 +184,8 @@ class DemoReplayAssetsTest {
             assertTrue("${replay.name} ${k}번째 발화 ${expected.spoken[k]}: 시뮬레이터 ${want}ms, 앱 ${got}ms", kotlin.math.abs(want - got) <= FRAME_MS)
         }
         assertEquals("${replay.name} 길 안내 종류", expected.guidance, out.guidance)
+        // 시연 코스에는 과속방지턱·신호 없는 횡단보도가 없고(s1006은 단속 카메라뿐) 로그에 내비 과속방지턱도 없어 시연 복기는 그대로다.
+        assertEquals("${replay.name} 시설 판정", 0, out.facilityPasses)
         expected.events.forEach { (type, count) ->
             val known = DriveEventType.entries.firstOrNull { it.name == type } ?: throw AssertionError("${replay.name}: 모르는 이벤트 $type")
             assertEquals("${replay.name} $type 횟수", count, out.events.count { it == known })

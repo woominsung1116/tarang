@@ -7,6 +7,8 @@ import com.taraang.app.core.LatLng
 import com.taraang.app.core.Logger
 import com.taraang.app.data.db.EventDao
 import com.taraang.app.data.db.EventEntity
+import com.taraang.app.data.db.FacilityPassDao
+import com.taraang.app.data.db.FacilityPassEntity
 import com.taraang.app.data.db.FeelingDao
 import com.taraang.app.data.db.FeelingEntity
 import com.taraang.app.data.db.SessionDao
@@ -27,6 +29,7 @@ class FakeDriveDb {
     val sessions = mutableListOf<SessionEntity>()
     val events = mutableListOf<EventEntity>()
     val feelings = mutableListOf<FeelingEntity>()
+    val facilityPasses = mutableListOf<FacilityPassEntity>()
     var txCount = 0
     var now = 1_000_000L
 
@@ -84,6 +87,16 @@ class FakeDriveDb {
         override suspend fun deleteAll() = feelings.size.also { feelings.clear() }
     }
 
+    val facilityPassDao = object : FacilityPassDao {
+        override suspend fun insert(pass: FacilityPassEntity): Long {
+            if (facilityPasses.any { it.sessionId == pass.sessionId && it.kind == pass.kind && it.timestampMs == pass.timestampMs }) return -1
+            facilityPasses += pass.copy(rowId = facilityPasses.size + 1L)
+            return facilityPasses.size.toLong()
+        }
+        override suspend fun forSession(sessionId: String) = facilityPasses.filter { it.sessionId == sessionId }.sortedBy { it.timestampMs }
+        override suspend fun deleteAll() = facilityPasses.size.also { facilityPasses.clear() }
+    }
+
     /** courseRepository.get이 돌려줄 코스(지금 시점의 코스). */
     var currentCourse: Course? = null
 
@@ -106,7 +119,7 @@ class FakeDriveDb {
     private var ids = 0
 
     fun repo(eventDao: EventDao = this.eventDao) =
-        DriveRepositoryImpl(sessionDao, eventDao, feelingDao, courses, Clock { now }, Logger.Noop, tx, newId = { "s${ids++}" })
+        DriveRepositoryImpl(sessionDao, eventDao, feelingDao, facilityPassDao, courses, Clock { now }, Logger.Noop, tx, newId = { "s${ids++}" })
 
     fun session(
         id: String, startedAtMs: Long, endedAtMs: Long?, mode: String = "LIVE", level: Int = 1, interrupted: Boolean = false,

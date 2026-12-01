@@ -46,7 +46,7 @@ internal data class ReplayFrameDto(
 internal data class NextTurnDto(val type: String, val distanceM: Double)
 
 @Serializable
-internal data class CautionDto(val type: String, val remainM: Int)
+internal data class CautionDto(val type: String, val remainM: Int, val id: String = "")
 
 /** 해석된 프레임. [offsetMs]는 재생 시작 기준. 스냅샷 timestampMs는 재생 시 채운다. */
 data class ReplayFrame(val offsetMs: Long, val vehicle: VehicleSnapshot, val navi: NaviSnapshot) {
@@ -83,7 +83,7 @@ object ReplayLogParser {
                 speedLimitKmh = speedLimitKmh?.takeIf { it > 0 },
                 route = route?.let { enumOrNull<RouteStatus>(it) } ?: RouteStatus.UNKNOWN,
                 nextTurn = nextTurn?.let { NextTurn(enumOrNull<TurnKind>(it.type) ?: TurnKind.OTHER, it.distanceM) },
-                cautions = caution.map { Caution(enumOrNull<CautionType>(it.type) ?: CautionType.OTHER, it.remainM) },
+                cautions = caution.map { Caution(enumOrNull<CautionType>(it.type) ?: CautionType.OTHER, it.remainM, it.id) },
             ),
         )
     }

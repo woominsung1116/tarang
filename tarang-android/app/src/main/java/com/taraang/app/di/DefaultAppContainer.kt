@@ -99,7 +99,7 @@ class DefaultAppContainer(
 
     override val driveRepository: DriveRepository by lazy {
         DriveRepositoryImpl(
-            database.sessionDao(), database.eventDao(), database.feelingDao(), courseRepository, clock, logger,
+            database.sessionDao(), database.eventDao(), database.feelingDao(), database.facilityPassDao(), courseRepository, clock, logger,
             tx = database.transactionRunner(),
         )
     }

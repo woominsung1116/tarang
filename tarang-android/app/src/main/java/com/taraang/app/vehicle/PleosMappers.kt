@@ -68,6 +68,6 @@ internal object PleosMappers {
             CautionPointType.SPEED_BUMP -> CautionType.SPEED_BUMP
             else -> CautionType.OTHER
         }
-        Caution(type, it.remainDistance)
+        Caution(type, it.remainDistance, it.id)
     }
 }

@@ -6,6 +6,9 @@ import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSession
+import com.taraang.app.domain.model.FacilityKind
+import com.taraang.app.domain.model.FacilityPass
+import com.taraang.app.domain.model.FacilitySource
 import com.taraang.app.domain.model.Feeling
 import com.taraang.app.domain.model.GoalRoute
 import com.taraang.app.domain.model.HardSpot
@@ -46,6 +49,25 @@ internal fun EventEntity.toDomainOrNull(): DriveEvent? {
     val type = enumValues<DriveEventType>().firstOrNull { it.name == type } ?: return null
     val position = if (lat != null && lon != null) LatLng(lat, lon) else null
     return DriveEvent(sessionId, type, timestampMs, position, maneuverIndex, detail)
+}
+
+internal fun FacilityPass.toEntity() = FacilityPassEntity(
+    sessionId = sessionId,
+    kind = kind.name,
+    timestampMs = timestampMs,
+    lat = position?.lat,
+    lon = position?.lon,
+    speedKmh = speedKmh,
+    slowed = slowed,
+    source = source.name,
+)
+
+/** 모르는 종류·출처 이름(다음 버전이 늘린 값)은 버린다. */
+internal fun FacilityPassEntity.toDomainOrNull(): FacilityPass? {
+    val kind = enumValues<FacilityKind>().firstOrNull { it.name == kind } ?: return null
+    val source = enumValues<FacilitySource>().firstOrNull { it.name == source } ?: return null
+    val position = if (lat != null && lon != null) LatLng(lat, lon) else null
+    return FacilityPass(sessionId, kind, timestampMs, position, speedKmh, slowed, source)
 }
 
 internal fun SegmentFeeling.toEntity() = FeelingEntity(sessionId, maneuverIndex, feeling.name)

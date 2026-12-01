@@ -150,6 +150,10 @@
     <string name="review_no_turns">회전 없음</string>
     <string name="review_segment_none">기록 없음</string>
     <string name="review_trend_first">첫 주행</string>
+    <string name="review_facility_all">%1$s %2$d곳 모두 충분히 줄였어요.</string>
+    <string name="review_facility_some">%1$s %2$d곳 중 %3$d곳에서 충분히 줄였어요.</string>
+    <string name="review_facility_none">%1$s 앞에서 속도를 줄여 보세요.</string>
+    <string name="review_facility_before">지난번에는 %1$d곳 중 %2$d곳</string>
     <string name="review_trend_same">지난번과 같아요</string>
     <string name="review_trend_count_down">지난번보다 %1$d회 줄었어요</string>
     <string name="review_trend_count_up">지난번보다 %1$d회 늘었어요</string>

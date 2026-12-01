@@ -168,6 +168,7 @@ private fun ReviewBody(
             }
             // 칸 수 = 지표 수와 폭 / 220dp 중 작은 것(좁으면 다음 줄로).
             MetricsRow(metrics, columns = columns, showTrend = compares)
+            FacilityLines(ReviewSummary.facilityLines(summary, compares))
         }
         Column(Modifier.fillMaxSize()) {
             if (fixed) {
@@ -229,6 +230,31 @@ private fun SessionHeader(summary: DriveSummary) {
         if (summary.session.mode == SignalMode.REPLAY) Badge(stringResource(R.string.session_mode_replay), Modifier.align(Alignment.CenterVertically))
         if (summary.session.interrupted) Badge(stringResource(R.string.session_interrupted), Modifier.align(Alignment.CenterVertically))
         if (summary.partial) Badge(stringResource(R.string.review_partial), Modifier.align(Alignment.CenterVertically))
+    }
+}
+
+/** 시설 앞 감속 코칭(지난 시설이 있을 때만). 종류마다 한 줄, 지난번과 견줄 때는 그 아래 지난번 결과를 조용히. */
+@Composable
+private fun FacilityLines(lines: List<ReviewSummary.FacilityLine>) {
+    if (lines.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        lines.forEach { line ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val kind = line.kind.label
+                Text(
+                    when (line.slowed) {
+                        line.total -> stringResource(R.string.review_facility_all, kind, line.total)
+                        0 -> stringResource(R.string.review_facility_none, kind)
+                        else -> stringResource(R.string.review_facility_some, kind, line.total, line.slowed)
+                    },
+                    style = MaterialTheme.typography.bodyLarge.koreanPhrase,
+                    color = Graphite,
+                )
+                line.before?.let { (slowed, total) ->
+                    Text(stringResource(R.string.review_facility_before, total, slowed), style = MaterialTheme.typography.bodyMedium.tabular, color = Graphite2)
+                }
+            }
+        }
     }
 }
 

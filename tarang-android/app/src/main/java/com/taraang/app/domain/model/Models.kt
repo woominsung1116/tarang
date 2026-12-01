@@ -55,6 +55,38 @@ data class Course(
     val attributions: List<String> = emptyList(),
     /** 구간별 제한속도(4.1 `speedLimits`, 선택). 진행 거리 오름차순·겹침 없음으로 검증된 것만. 모르는 구간은 빠져 있다. */
     val speedLimits: List<SpeedLimitSpan> = emptyList(),
+    /** 코스가 지나는 감속 시설(4.1 `facilities`, 선택). 진행 거리 오름차순. 목록에 없다고 시설이 없는 것은 아니다. */
+    val facilities: List<Facility> = emptyList(),
+)
+
+/**
+ * 복기의 "시설 앞 감속" 대상(ARCHITECTURE.md 5장). [label]은 복기 문장에 그대로 들어간다.
+ * 고원식 횡단보도는 신호 없는 횡단보도 중 서버가 `raised`로 표시한 것이다(차량 내비는 과속방지턱으로 알릴 수 있다).
+ */
+enum class FacilityKind(val label: String) {
+    SPEED_BUMP("과속방지턱"),
+    RAISED_CROSSING("고원식 횡단보도"),
+    UNSIGNALIZED_CROSSING("신호 없는 횡단보도"),
+}
+
+/** 코스 위 시설 한 곳. [alongM]은 코스 출발점부터의 진행 거리(같은 시설을 두 번 지나면 두 항목). */
+data class Facility(val kind: FacilityKind, val position: LatLng, val alongM: Double)
+
+/** 시설 위치를 안 출처. 같은 시설이 둘 다에 있으면 [NAVI]가 먼저다. */
+enum class FacilitySource { NAVI, COURSE }
+
+/**
+ * 시설 하나를 지난 기록(Room `facility_passes`). [speedKmh]는 시설 앞뒤 판정 구간에서 잰 추정 속도의 최고값,
+ * [slowed]는 그때의 기준(FeedbackConfig)으로 충분히 줄였는지. 보행자 유무는 모르므로 감속 여부만 담는다.
+ */
+data class FacilityPass(
+    val sessionId: String,
+    val kind: FacilityKind,
+    val timestampMs: Long,
+    val position: LatLng?,
+    val speedKmh: Double,
+    val slowed: Boolean,
+    val source: FacilitySource,
 )
 
 /**
@@ -253,6 +285,8 @@ data class DriveSummary(
     val turnSignalOk: Int,
     val turnSignalTotal: Int,
     val previous: DriveSummary?,
+    /** 이번 주행에서 지난 감속 시설과 판정(시설 앞 감속 코칭). 옛 행·시설을 모르는 주행은 빈 목록. */
+    val facilityPasses: List<FacilityPass> = emptyList(),
 ) {
     /** 코스 일부만 달린 주행인지. 규칙은 [DriveSession.isPartial] 한 곳. */
     val partial: Boolean

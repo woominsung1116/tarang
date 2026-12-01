@@ -86,6 +86,19 @@ interface EventDao {
 }
 
 @Dao
+interface FacilityPassDao {
+    /** 중복이면 무시한다. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(pass: FacilityPassEntity): Long
+
+    @Query("SELECT * FROM facility_passes WHERE sessionId = :sessionId ORDER BY timestampMs, rowId")
+    suspend fun forSession(sessionId: String): List<FacilityPassEntity>
+
+    @Query("DELETE FROM facility_passes")
+    suspend fun deleteAll(): Int
+}
+
+@Dao
 interface FeelingDao {
     @Upsert
     suspend fun upsert(feelings: List<FeelingEntity>)

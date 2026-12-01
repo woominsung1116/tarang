@@ -118,6 +118,29 @@ data class FeedbackConfig(
     /** 내비 회전과 코스 회전 지점을 같은 회전으로 볼 남은 거리 차(코스 지점은 교차로 중심 노드, 내비는 정지선 기준일 수 있다). */
     val guidanceMatchM: Double = 40.0,
 
+    // 시설 앞 감속(복기 코칭, ARCHITECTURE.md 5장). 실시간 안내는 하지 않는다(차량 내비 몫).
+    /**
+     * 과속방지턱을 이 속도 이하로 지나면 "충분히 줄였다". 원호형 과속방지턱 기하구조는 30km/h로 지날 때 불쾌감이 가장 적고 그보다 빠르면
+     * 커지게 만들어졌다(국토해양부 「도로안전시설 설치 및 관리지침」(2011)을 인용한 여인수 외, 한국도로학회 논문집 15권 3호(2013) 2.1절.
+     * 지침 원문은 직접 확인하지 못했다).
+     */
+    val facilityBumpSlowKmh: Double = 30.0,
+    /**
+     * 코칭 가설값: 신호 없는(고원식 포함) 횡단보도를 이 속도 이하로 지나면 "줄였다". 법(도로교통법 제27조①)은 보행자가 건너거나 건너려 할 때
+     * 횡단보도 앞 일시정지를 요구하지만 앱은 보행자 유무를 모르므로 정지 대신 감속 여부만 본다.
+     */
+    val facilityCrossingSlowKmh: Double = 20.0,
+    /** 코칭 가설값: 시설 지점 앞 이 거리부터 [facilityPassAfterM] 뒤까지의 추정 속도 최고값을 "지나는 속도"로 본다(평활 속도의 늦음을 덮는 짧은 창). */
+    val facilityPassBeforeM: Double = 10.0,
+    val facilityPassAfterM: Double = 5.0,
+    /** 내비가 알린 시설과 코스 시설을 같은 시설로 보는 거리·시간(같은 시설은 한 번만 센다). 같은 시설을 다시 지나는 순환 코스는 시간으로 가른다. */
+    val facilityDedupM: Double = 30.0,
+    val facilityDedupMs: Long = 15_000,
+    /** id 없는 내비 주의 지점을 이어 보는 남은 거리 차. */
+    val facilityNaviMatchM: Double = 25.0,
+    /** 내비 목록에서 빠진 시설이 이보다 멀리 남아 있었으면 지나지 않은 것(경로 변경)으로 보고 버린다. */
+    val facilityNaviLostM: Double = 50.0,
+
     // 코스 이탈
     val offCourseM: Double = 60.0,
     /**

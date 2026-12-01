@@ -17,8 +17,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * - 열 추가는 nullable 또는 기본값이 있는 ALTER TABLE, 그 밖의 변경은 새 테이블 생성 → 복사 → 교체 순서로 한다.
  */
 @Database(
-    entities = [SessionEntity::class, EventEntity::class, FeelingEntity::class, GoalEntity::class],
-    version = 3,
+    entities = [SessionEntity::class, EventEntity::class, FeelingEntity::class, GoalEntity::class, FacilityPassEntity::class],
+    version = 4,
     exportSchema = true,
 )
 abstract class TaraangDatabase : RoomDatabase() {
@@ -26,13 +26,14 @@ abstract class TaraangDatabase : RoomDatabase() {
     abstract fun eventDao(): EventDao
     abstract fun feelingDao(): FeelingDao
     abstract fun goalDao(): GoalDao
+    abstract fun facilityPassDao(): FacilityPassDao
 
     companion object {
         private const val NAME = "taraang.db"
 
         fun create(context: Context): TaraangDatabase =
             Room.databaseBuilder(context.applicationContext, TaraangDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }
@@ -58,6 +59,21 @@ val MIGRATION_2_3_SQL = listOf(
 val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
         MIGRATION_2_3_SQL.forEach(db::execSQL)
+    }
+}
+
+/** v3 → v4: 감속 시설 판정 표(facility_passes) 추가. 기존 표는 그대로다. SQL은 Room이 내보낸 4.json과 같다(MigrationSqlTest). */
+val MIGRATION_3_4_SQL = listOf(
+    "CREATE TABLE IF NOT EXISTS `facility_passes` (`rowId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` TEXT NOT NULL, " +
+        "`kind` TEXT NOT NULL, `timestampMs` INTEGER NOT NULL, `lat` REAL, `lon` REAL, `speedKmh` REAL NOT NULL, `slowed` INTEGER NOT NULL, " +
+        "`source` TEXT NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_facility_passes_sessionId` ON `facility_passes` (`sessionId`)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS `index_facility_passes_sessionId_kind_timestampMs` ON `facility_passes` (`sessionId`, `kind`, `timestampMs`)",
+)
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_3_4_SQL.forEach(db::execSQL)
     }
 }
 

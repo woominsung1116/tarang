@@ -80,7 +80,7 @@ class MigrationSqlTest {
 
     private fun SqliteTestDb.assertMatchesSchema(version: Int) {
         SqliteTestDb.fromSchema(version).use { fresh ->
-            tables.forEach { t ->
+            (if (version >= 4) tables + "facility_passes" else tables).forEach { t ->
                 assertEquals("$t columns", fresh.columns(t), columns(t))
                 assertEquals("$t indices", fresh.indices(t), indices(t))
             }
@@ -122,6 +122,53 @@ class MigrationSqlTest {
             assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM goals WHERE courseJson IS NULL"))
             db.assertMatchesSchema(3)
         }
+    }
+
+    @Test
+    fun `v3 to v4 keeps every row, adds facility passes and matches the exported v4 schema`() {
+        SqliteTestDb.fromSchema(3).use { db ->
+            db.insertV2Rows()
+            db.exec("UPDATE goals SET courseJson = '{}' WHERE id = 'g1'")
+
+            MIGRATION_3_4_SQL.forEach(db::exec)
+
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM sessions WHERE id = 's1' AND courseDistanceM = 1000 AND drivenM = 800.0"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM events WHERE type = 'TURN_SIGNAL_MISSED'"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM feelings WHERE feeling = 'TENSE'"))
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM goals WHERE courseJson IS NOT NULL"))
+            assertEquals(0L, db.queryLong("SELECT COUNT(*) FROM facility_passes"))
+            db.exec(
+                "INSERT INTO facility_passes (sessionId, kind, timestampMs, lat, lon, speedKmh, slowed, source) " +
+                    "VALUES ('s1', 'SPEED_BUMP', 200, 35.231, 129.084, 22.5, 1, 'NAVI')",
+            )
+            // 같은 판정은 한 줄(유니크 인덱스), 세션을 지우면 함께 사라진다(CASCADE).
+            db.exec(
+                "INSERT OR IGNORE INTO facility_passes (sessionId, kind, timestampMs, lat, lon, speedKmh, slowed, source) " +
+                    "VALUES ('s1', 'SPEED_BUMP', 200, 35.231, 129.084, 22.5, 1, 'NAVI')",
+            )
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM facility_passes"))
+            db.exec("DELETE FROM sessions WHERE id = 's1'")
+            assertEquals(0L, db.queryLong("SELECT COUNT(*) FROM facility_passes"))
+
+            db.assertMatchesSchema(4)
+        }
+    }
+
+    @Test
+    fun `v1 to v4 chain matches the exported v4 schema`() {
+        SqliteTestDb.fromSchema(1).use { db ->
+            db.exec("INSERT INTO sessions (id, courseId, courseLevel, mode, startedAtMs, endedAtMs, interrupted) VALUES ('s1', 'L2-x', 2, 'LIVE', 100, 400000, 0)")
+            (MIGRATION_1_2_SQL + MIGRATION_2_3_SQL + MIGRATION_3_4_SQL).forEach(db::exec)
+            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM sessions"))
+            db.assertMatchesSchema(4)
+        }
+    }
+
+    @Test
+    fun `v3 schema file is frozen`() {
+        val text = SqliteTestDb.schemaFile(3).readText()
+        assertTrue(text.contains("\"version\": 3"))
+        assertTrue(text.contains("2f0d7a4367658a802796f1103e0b2a31"))
     }
 
     @Test

@@ -70,3 +70,24 @@ data class GoalEntity(
     /** v3: 이 목표 경로로 만든 4단계 코스 스냅샷([CourseSnapshot] JSON). 분석 전·v2 행은 null. 목표 행과 함께 지워진다. */
     val courseJson: String? = null,
 )
+
+/**
+ * v4: 주행 중 지난 감속 시설과 판정(복기 "시설 앞 감속"). 이벤트(events)와 따로 두어 기존 기록 집계·지난 주행 목록에 섞이지 않게 한다.
+ * 같은 판정을 두 번 써도 한 줄만 남게 한다(재시도·중복 호출에 멱등).
+ */
+@Entity(
+    tableName = "facility_passes",
+    foreignKeys = [ForeignKey(entity = SessionEntity::class, parentColumns = ["id"], childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("sessionId"), Index(value = ["sessionId", "kind", "timestampMs"], unique = true)],
+)
+data class FacilityPassEntity(
+    @PrimaryKey(autoGenerate = true) val rowId: Long = 0,
+    val sessionId: String,
+    val kind: String,
+    val timestampMs: Long,
+    val lat: Double?,
+    val lon: Double?,
+    val speedKmh: Double,
+    val slowed: Boolean,
+    val source: String,
+)

@@ -9,6 +9,8 @@ import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.DataConfidence
 import com.taraang.app.domain.model.DemoGoal
+import com.taraang.app.domain.model.Facility
+import com.taraang.app.domain.model.FacilityKind
 import com.taraang.app.domain.model.HardSpot
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.Maneuver
@@ -17,6 +19,8 @@ import com.taraang.app.domain.model.SpeedLimitSource
 import com.taraang.app.domain.model.SpeedLimitSpan
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -55,6 +59,8 @@ internal data class CourseDto(
     val destination: LatLonDto? = null,
     /** 선택(4.1 구간별 제한속도). 모양이 틀려도 코스는 읽도록 그대로 받아 [speedLimitSpans]에서 검증한다. */
     val speedLimits: JsonElement? = null,
+    /** 선택(4.1 감속 시설). 모양이 틀려도 코스는 읽도록 그대로 받아 [facilities]에서 검증한다. */
+    val facilities: JsonElement? = null,
 )
 
 /** `assets/courses/demo_goal.json`의 시연 목표(4.1 형식 위에 덧붙인 `demoGoal`). */
@@ -199,6 +205,7 @@ object CourseJson {
             source = source,
             destination = end,
             speedLimits = speedLimitSpans(speedLimits, distanceM),
+            facilities = facilities(facilities, distanceM),
         )
     }
 
@@ -227,6 +234,43 @@ object CourseJson {
         require(spans.zipWithNext().all { (a, b) -> b.fromM >= a.toM })
         spans
     }.getOrDefault(emptyList())
+
+    /**
+     * 4.1 `facilities` 검증. 앱은 `speedBumps`와 `unsignalizedCrossings`만 읽고(`speedCameras`·모르는 키는 무시), 항목의 `raised: true`는
+     * 고원식 횡단보도로 본다(모르는 항목 필드는 무시). 종류마다: ≤[MAX_FACILITIES]개, 좌표 한국 범위, 0 ≤ alongM ≤ 코스 거리+[DISTANCE_SLACK_M],
+     * alongM 오름차순, 숫자는 문자열이 아닐 것. 어기면 그 종류만 버린다(코스와 다른 종류는 그대로). 결과는 진행 거리순.
+     */
+    internal fun facilities(element: JsonElement?, distanceM: Int): List<Facility> {
+        val obj = element as? JsonObject ?: return emptyList()
+        val bumps = facilityList(obj["speedBumps"], distanceM) { FacilityKind.SPEED_BUMP }
+        val crossings = facilityList(obj["unsignalizedCrossings"], distanceM) { o ->
+            if ((o["raised"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true) FacilityKind.RAISED_CROSSING else FacilityKind.UNSIGNALIZED_CROSSING
+        }
+        return (bumps + crossings).sortedBy { it.alongM }
+    }
+
+    private fun facilityList(element: JsonElement?, distanceM: Int, kindOf: (JsonObject) -> FacilityKind): List<Facility> = runCatching {
+        val items = element?.jsonArray ?: return emptyList()
+        require(items.size <= MAX_FACILITIES)
+        val list = items.map { item ->
+            val o = item as JsonObject
+            val lat = o.number("lat")
+            val lon = o.number("lon")
+            val along = o.number("alongM")
+            val p = LatLng(lat, lon)
+            require(isValidPoint(p) && !along.isNaN() && along >= 0 && along <= distanceM + DISTANCE_SLACK_M)
+            Facility(kindOf(o), p, along)
+        }
+        require(list.zipWithNext().all { (a, b) -> b.alongM >= a.alongM })
+        list
+    }.getOrDefault(emptyList())
+
+    /** 문자열이 아닌 숫자만. 없거나 문자열이면 예외(그 종류를 버린다). */
+    private fun JsonObject.number(key: String): Double {
+        val v = getValue(key).jsonPrimitive
+        require(!v.isString)
+        return v.doubleOrNull!!
+    }
 
     private fun isSaneManeuver(m: Maneuver, distanceM: Int): Boolean =
         m.index in 0..MAX_MANEUVER_INDEX && isValidPoint(m.position) && m.street.length <= MAX_STREET &&
@@ -273,6 +317,8 @@ object CourseJson {
     /** 서버 거리 계산과 경로 길이의 반올림 차이 여유. */
     private const val DISTANCE_SLACK_M = 100.0
     private const val MAX_SPEED_LIMITS = 60
+    /** 서버는 종류마다 최대 40개를 보낸다(4.1). */
+    private const val MAX_FACILITIES = 40
     private const val MIN_LIMIT_KMH = 10
     private const val MAX_LIMIT_KMH = 120
 

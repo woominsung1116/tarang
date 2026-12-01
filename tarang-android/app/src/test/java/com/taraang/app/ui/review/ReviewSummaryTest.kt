@@ -2,6 +2,9 @@ package com.taraang.app.ui.review
 
 import com.taraang.app.domain.model.DriveEvent
 import com.taraang.app.domain.model.DriveEventType
+import com.taraang.app.domain.model.FacilityKind
+import com.taraang.app.domain.model.FacilityPass
+import com.taraang.app.domain.model.FacilitySource
 import com.taraang.app.ui.preview.PreviewData
 import com.taraang.app.ui.review.ReviewSummary.Headline
 import com.taraang.app.ui.review.ReviewSummary.Metric
@@ -133,5 +136,44 @@ class ReviewSummaryTest {
         assertFalse(ReviewSummary.compares(Headline.FirstDrive))
         assertFalse(ReviewSummary.compares(Headline.PartialComparison(true)))
         assertTrue(ReviewSummary.compares(Headline.Same))
+    }
+
+    private fun pass(kind: FacilityKind, slowed: Boolean) =
+        FacilityPass(summary.session.id, kind, 0L, null, if (slowed) 20.0 else 40.0, slowed, FacilitySource.COURSE)
+
+    @Test
+    fun `facility lines count slowed passes per kind and compare only when the drives compare`() {
+        val now = listOf(
+            pass(FacilityKind.UNSIGNALIZED_CROSSING, false),
+            pass(FacilityKind.SPEED_BUMP, true), pass(FacilityKind.SPEED_BUMP, false), pass(FacilityKind.SPEED_BUMP, true),
+        )
+        val before = listOf(pass(FacilityKind.SPEED_BUMP, false), pass(FacilityKind.SPEED_BUMP, true))
+        val s = summary.copy(facilityPasses = now, previous = summary.previous!!.copy(facilityPasses = before))
+        assertEquals(
+            listOf(
+                ReviewSummary.FacilityLine(FacilityKind.SPEED_BUMP, slowed = 2, total = 3, before = 1 to 2),
+                // 지난번에 지나지 않은 종류는 견주지 않는다.
+                ReviewSummary.FacilityLine(FacilityKind.UNSIGNALIZED_CROSSING, slowed = 0, total = 1, before = null),
+            ),
+            ReviewSummary.facilityLines(s, compares = true),
+        )
+        assertTrue(ReviewSummary.facilityLines(s, compares = false).all { it.before == null })
+        // 시설을 지나지 않은 주행은 아무 줄도 없다(시설이 없다고 말하지 않는다).
+        assertEquals(emptyList<ReviewSummary.FacilityLine>(), ReviewSummary.facilityLines(summary.copy(facilityPasses = emptyList()), compares = true))
+    }
+
+    @Test
+    fun `facility passes do not change the existing metrics or headline`() {
+        val s = summary.copy(facilityPasses = listOf(pass(FacilityKind.SPEED_BUMP, false)))
+        assertEquals(ReviewSummary.metrics(summary), ReviewSummary.metrics(s))
+        assertEquals(ReviewSummary.headline(summary), ReviewSummary.headline(s))
+    }
+
+    @Test
+    fun `facility sentences describe slowing only, never a pedestrian violation`() {
+        val strings = java.io.File("src/main/res/values/strings.xml").readText()
+        val facility = Regex("""<string name="review_facility_[a-z]+">([^<]*)</string>""").findAll(strings).map { it.groupValues[1] }.toList()
+        assertEquals(4, facility.size)
+        assertTrue(facility.none { "보행자" in it || "위반" in it })
     }
 }
