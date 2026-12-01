@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.PlayCircle
@@ -80,6 +81,8 @@ import com.taraang.app.ui.components.SkeletonList
 import com.taraang.app.ui.components.SkillLine
 import com.taraang.app.ui.containerViewModel
 import com.taraang.app.ui.navigation.HomeRoute
+import com.taraang.app.ui.navigation.PlaceDetailRoute
+import com.taraang.app.ui.place.PlaceRow
 import com.taraang.app.ui.preview.PreviewData
 import com.taraang.app.ui.theme.Graphite
 import com.taraang.app.ui.theme.Graphite2
@@ -94,6 +97,7 @@ import com.taraang.app.ui.theme.tabular
 @Composable
 fun HomeDestination(
     onOpenCourse: (String) -> Unit,
+    onOpenPlace: (String) -> Unit = {},
     onOpenHistory: () -> Unit,
     onOpenGoal: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -113,6 +117,7 @@ fun HomeDestination(
         onOpenHistory = onOpenHistory,
         onOpenGoal = onOpenGoal,
         onOpenSettings = onOpenSettings,
+        onOpenPlace = onOpenPlace,
     )
 }
 
@@ -131,6 +136,7 @@ fun HomeScreen(
     onOpenHistory: () -> Unit,
     onOpenGoal: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPlace: (String) -> Unit = {},
 ) {
     BoxWithConstraints(
         Modifier
@@ -155,7 +161,7 @@ fun HomeScreen(
                     Modifier.weight(0.58f).fillMaxHeight(),
                     contentPadding = PaddingValues(vertical = 32.dp),
                 ) {
-                    courseSection(state, onRetry, onOpenCourse, onOpenGoal, onToggleDemo)
+                    courseSection(state, onRetry, onOpenCourse, onOpenGoal, onToggleDemo, onOpenPlace)
                 }
             }
         } else {
@@ -168,7 +174,7 @@ fun HomeScreen(
                         SummaryPanel(state, onSelectLevel, onOpenGoal, onOpenHistory, onOpenSettings, onOpenPtDemo)
                     }
                 }
-                courseSection(state, onRetry, onOpenCourse, onOpenGoal, onToggleDemo)
+                courseSection(state, onRetry, onOpenCourse, onOpenGoal, onToggleDemo, onOpenPlace)
             }
         }
     }
@@ -265,6 +271,7 @@ private fun LazyListScope.courseSection(
     onOpenCourse: (String) -> Unit,
     onOpenGoal: () -> Unit,
     onToggleDemo: () -> Unit,
+    onOpenPlace: (String) -> Unit,
 ) {
     item(key = "header") {
         Column(Modifier.padding(bottom = 16.dp)) {
@@ -278,6 +285,21 @@ private fun LazyListScope.courseSection(
                 color = Graphite2,
             )
         }
+    }
+    // 1단계: 장소(내 단지 → 연습 장소)를 순환 코스보다 먼저(공식 연습 순서는 빈 주차장부터). 받지 못했으면 묶음째 숨긴다.
+    if (state.showPlaces) {
+        item(key = "placesHeader") {
+            Text(stringResource(R.string.home_places_title), style = TaraangDisplay.RowTitle, color = Graphite, modifier = Modifier.padding(top = 8.dp))
+        }
+        state.homeArea?.let {
+            item(key = "homeArea") {
+                NavRow(Icons.Outlined.Home, stringResource(R.string.home_home_area), onClick = { onOpenPlace(PlaceDetailRoute.HOME_AREA) })
+            }
+        }
+        items(state.places, key = { "place:${it.id}" }) { place ->
+            PlaceRow(place, onClick = { onOpenPlace(place.id) })
+        }
+        item(key = "placesGap") { Spacer(Modifier.height(32.dp)) }
     }
     when (val courses = state.courses) {
         CoursesState.Loading -> item(key = "skeleton") { SkeletonList(count = 3) }

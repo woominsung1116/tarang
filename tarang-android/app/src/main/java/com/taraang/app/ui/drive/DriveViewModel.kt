@@ -125,6 +125,9 @@ sealed interface StartNotice {
     /** [distanceM]: 100m 단위로 반올림(틱마다 화면이 다시 그려지지 않게). */
     data class FarFromStart(val distanceM: Int) : StartNotice
     data object NaviUnconfirmed : StartNotice
+
+    /** 장소 연습 세션에서 장소를 벗어난 채다. 종료를 제안한다(종료는 운전자가 "주행 종료"로). 다른 안내보다 먼저. */
+    data object LeftPlace : StartNotice
 }
 
 /**
@@ -253,6 +256,7 @@ class DriveViewModel(private val container: AppContainer) : ViewModel() {
                 message = local.warningText ?: local.message,
                 messageIsWarning = local.warningText != null,
                 startNotice = when {
+                    live.outsideArea -> StartNotice.LeftPlace
                     live.joinedCourse -> null
                     live.farFromStartM != null -> StartNotice.FarFromStart((live.farFromStartM / 100).roundToInt() * 100)
                     live.naviUnconfirmed -> StartNotice.NaviUnconfirmed

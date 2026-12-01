@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
@@ -281,6 +282,7 @@ private fun StartPanel(
             NoteBox(listOf(stringResource(R.string.course_demo_far_notice)), icon = Icons.Outlined.Info)
         }
         if (state.locked) NoteBox(listOf(stringResource(R.string.course_locked_notice)), icon = Icons.Outlined.Lock)
+        if (state.night) NoteBox(listOf(stringResource(R.string.night_notice)), icon = Icons.Outlined.DarkMode)
         if (!state.naviAvailable && !replayAvailable) NoteBox(listOf(stringResource(R.string.replay_missing)), icon = Icons.Outlined.ErrorOutline)
         // 출발 전 점검 한 문장(지난 실수 → 없으면 연습 기술). 없으면 주차 중 안내.
         val tip = state.preDriveTip?.let { preDriveTipText(it) }

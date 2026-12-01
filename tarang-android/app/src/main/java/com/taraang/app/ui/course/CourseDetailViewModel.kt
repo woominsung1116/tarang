@@ -13,6 +13,8 @@ import com.taraang.app.core.userMessage
 import com.taraang.app.di.AppContainer
 import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
+import com.taraang.app.domain.model.Daylight
+import com.taraang.app.domain.model.startPoint
 import com.taraang.app.domain.model.FeedbackSettings
 import com.taraang.app.domain.model.GuidanceInput
 import com.taraang.app.domain.model.SignalMode
@@ -53,6 +55,8 @@ data class CourseDetailUiState(
     val hardSpots: List<HardSpot> = emptyList(),
     /** 출발 전 점검 한 문장의 내용. 지난 실수 기록을 읽기 전·코스에 기술이 없으면 null. */
     val preDriveTip: PreDriveTip? = null,
+    /** 1·2단계 코스를 어두운 시간(출발점 기준 일몰 30분 뒤 ~ 일출 30분 전)에 열었다. 시작 화면에만 한 줄(ARCHITECTURE.md 8장). */
+    val night: Boolean = false,
 ) {
     /** 지금 위치 근처 코스를 못 받아 대신 보여 주는 먼 곳(부산대)의 시연 코스. 내비로 시작해도 의미가 없어 시연만 연다. */
     val demoFar: Boolean get() = course?.source == CourseSource.DEMO_FAR
@@ -91,7 +95,8 @@ class CourseDetailViewModel(
             val progress = container.logger.guard(TAG, "levelProgress") { container.driveRepository.levelProgress() }.getOrNull()
             val locked = course != null && progress != null && !progress.isUnlocked(course.level)
             // 코스를 먼저 보여 주고, 시연 기록 목록(로그를 다 읽어야 앎)과 내 길 지점은 뒤에 채운다.
-            _state.update { it.copy(loading = false, course = course, locked = locked) }
+            val night = course != null && course.level in NIGHT_NOTICE_LEVELS && Daylight.isDark(course.startPoint, container.clock.nowMs())
+            _state.update { it.copy(loading = false, course = course, locked = locked, night = night) }
             if (course == null) return@launch
             if (course.level == LevelProgress.MAX_LEVEL) {
                 val spots = container.logger.guard(TAG, "goals read") { container.goalRepository.goals.first() }.getOrNull()
@@ -228,5 +233,8 @@ class CourseDetailViewModel(
 
     private companion object {
         const val TAG = "CourseDetailVM"
+
+        /** 시간대 안내를 띄우는 단계(조사 문서 5.3: 처음엔 밝은 낮). 3·4단계는 해질녘·실제 시간대로 넓히는 단계라 띄우지 않는다. */
+        val NIGHT_NOTICE_LEVELS = 1..2
     }
 }

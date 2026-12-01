@@ -62,6 +62,7 @@ import com.taraang.app.domain.model.Feeling
 import com.taraang.app.domain.model.HardSpot
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.SignalMode
+import com.taraang.app.domain.model.isPracticeArea
 import com.taraang.app.ui.Format
 import com.taraang.app.ui.ManeuverLabel
 import com.taraang.app.ui.UiConfig
@@ -129,6 +130,8 @@ fun ReviewScreen(
                 onRetry,
                 Modifier.padding(horizontal = ScreenGutter),
             )
+            // 장소 연습(연습 장소·내 단지)은 경로·회전이 없어 따로 그린다: 연습 시간·최고 속도·급제동과 지난번.
+            summary.course?.isPracticeArea == true -> PlaceReviewBody(summary, state, onPracticeLevel)
             else -> ReviewBody(summary, state, onFeeling, onPracticeLevel)
         }
     }
@@ -205,13 +208,76 @@ private fun ReviewBody(
     }
 }
 
+/**
+ * 장소 연습 복기: 장소·날짜 → 결론 한 줄(첫 연습이면 그 안내) → 지표 칸 셋(연습 시간은 흑연 블록, 최고 속도, 급제동)과 칸마다 지난번 값
+ * → 아래 고정 "같은 단계 다시 연습"(1단계 홈). 단계 진행에 세지 않으므로 다음 단계 제안은 하지 않는다.
+ */
+@Composable
+private fun PlaceReviewBody(summary: DriveSummary, state: ReviewUiState, onPracticeLevel: (Int) -> Unit) {
+    val review = remember(summary) { ReviewSummary.place(summary) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val gutter = if (maxWidth >= UiConfig.WideLayoutMinWidth) ScreenGutter else NarrowGutter
+        Column(Modifier.fillMaxSize()) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().fadingVerticalScroll().padding(start = gutter, end = gutter, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                SessionHeader(summary, showDuration = false)
+                Text(
+                    if (review.before == null) stringResource(R.string.review_place_first) else headlineText(review.headline),
+                    style = TaraangDisplay.Hero.koreanPhrase,
+                    color = Graphite,
+                )
+                PlaceMetrics(review)
+            }
+            NextCourse(summary, null, onPracticeLevel, Modifier.padding(start = gutter, end = gutter, top = 16.dp, bottom = 24.dp))
+        }
+    }
+}
+
+@Composable
+private fun PlaceMetrics(review: ReviewSummary.PlaceReview) {
+    val unknown = "–"
+    val minutes: @Composable (ReviewSummary.PlaceNumbers) -> String = { n -> n.minutes?.let { stringResource(R.string.review_place_minutes, it) } ?: unknown }
+    val speed: @Composable (ReviewSummary.PlaceNumbers) -> String = { n -> n.maxSpeedKmh?.let { stringResource(R.string.review_place_speed, it) } ?: unknown }
+    val brakes: @Composable (ReviewSummary.PlaceNumbers) -> String = { n -> stringResource(R.string.count_times, n.hardBrakes) }
+    val cells = listOf(
+        stringResource(R.string.review_place_time) to minutes,
+        stringResource(R.string.review_place_max_speed) to speed,
+        DriveEventType.HARD_BRAKE.label to brakes,
+    )
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+        cells.forEachIndexed { i, (label, value) ->
+            if (i > 0) VerticalRule(Modifier.fillMaxHeight().padding(vertical = 8.dp))
+            val body: @Composable ColumnScope.(Boolean) -> Unit = { onGraphite ->
+                val center = Modifier.align(Alignment.CenterHorizontally)
+                Text(label, style = TaraangDisplay.RowSub.koreanPhrase, fontWeight = FontWeight.SemiBold, color = if (onGraphite) White else Graphite, modifier = center)
+                Text(value(review.now), style = TaraangDisplay.Metric.tabular, color = if (onGraphite) White else Graphite, modifier = center.padding(vertical = 4.dp))
+                review.before?.let { before ->
+                    Text(
+                        stringResource(R.string.review_compare_before, value(before)),
+                        style = MaterialTheme.typography.bodyMedium.tabular.koreanPhrase,
+                        color = if (onGraphite) OnGraphite2 else Graphite2,
+                        modifier = center,
+                    )
+                }
+            }
+            if (i == 0) {
+                GraphiteBlock(Modifier.weight(1f).fillMaxHeight(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp)) { body(true) }
+            } else {
+                Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 20.dp)) { body(false) }
+            }
+        }
+    }
+}
+
 /** 스크롤 없는 한 화면 배치를 쓰는 최소 높이(궤적 그림 약 240dp + 재생 버튼 + 범례가 들어가는 높이). */
 private val FixedLayoutMinHeight = 900.dp
 
 /** 코스 이름·날짜·시간·주행 시간과 상태 배지. 결론보다 조용하게. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SessionHeader(summary: DriveSummary) {
+private fun SessionHeader(summary: DriveSummary, showDuration: Boolean = true) {
     MetaFlowRow(horizontalSpacing = 16.dp) {
         Text(
             summary.course?.title?.let(Format::courseDisplayName) ?: stringResource(R.string.review_unknown_course),
@@ -220,7 +286,8 @@ private fun SessionHeader(summary: DriveSummary) {
             color = Graphite,
             modifier = Modifier.align(Alignment.CenterVertically),
         )
-        val duration = Format.durationMin(summary.session.startedAtMs, summary.session.endedAtMs)
+        // 장소 연습은 연습 시간이 지표 칸에 있어 여기서 되풀이하지 않는다(같은 숫자는 한 번만).
+        val duration = Format.durationMin(summary.session.startedAtMs, summary.session.endedAtMs).takeIf { showDuration }
         Text(
             listOfNotNull(Format.dateTime(summary.session.startedAtMs), duration).joinToString(" · "),
             style = TaraangDisplay.RowSub.tabular,

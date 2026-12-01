@@ -27,3 +27,15 @@ data object GoalEditRoute
 
 @Serializable
 data object SettingsRoute
+
+/** 1단계 장소 상세. [placeId]는 연습 장소 id(`pp-…`) 또는 내 단지([HOME_AREA]). */
+@Serializable
+data class PlaceDetailRoute(val placeId: String) {
+    companion object {
+        const val HOME_AREA = "home"
+    }
+}
+
+/** 내 단지 등록·바꾸기. */
+@Serializable
+data object HomeAreaEditRoute

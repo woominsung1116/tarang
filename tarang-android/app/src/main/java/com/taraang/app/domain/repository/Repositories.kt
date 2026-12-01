@@ -113,6 +113,11 @@ interface DriveRepository {
     suspend fun saveFeelings(feelings: List<SegmentFeeling>): AppResult<Unit>
     suspend fun summary(sessionId: String): AppResult<DriveSummary>
     /**
+     * 그 세션을 시작할 때 남긴 코스 스냅샷. 코스 저장소에 없는 장소 연습 세션(`P-…`)의 이름을 지난 주행 목록이 쓴다.
+     * 스냅샷이 없거나(v1 행) 깨졌거나 기록을 남기지 않는 시험용 저장소면 null.
+     */
+    suspend fun sessionCourse(sessionId: String): Course? = null
+    /**
      * 같은 코스·같은 방식([mode], LIVE/REPLAY)의 직전 정상 종료 주행 1회에서 실수한 곳(내 길 지점 예고 입력, ARCHITECTURE.md 5·6장).
      * 변환은 [PastMistake.from]. 지난 주행이 없으면 빈 목록.
      */

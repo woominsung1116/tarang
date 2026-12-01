@@ -19,6 +19,8 @@ import com.taraang.app.ui.drive.DriveDestination
 import com.taraang.app.ui.goal.GoalEditDestination
 import com.taraang.app.ui.history.HistoryDestination
 import com.taraang.app.ui.home.HomeDestination
+import com.taraang.app.ui.homearea.HomeAreaEditDestination
+import com.taraang.app.ui.place.PlaceDetailDestination
 import com.taraang.app.ui.review.ReviewDestination
 import com.taraang.app.ui.settings.SettingsDestination
 import com.taraang.app.ui.splash.SplashScreen
@@ -26,9 +28,10 @@ import kotlinx.coroutines.flow.first
 
 /**
  * Splash → Home ─┬→ CourseDetail → Drive → Review ─→ Home(level)
+ *                ├→ PlaceDetail(연습 장소·내 단지) → Drive → Review, PlaceDetail(내 단지) → HomeAreaEdit
  *                ├→ History → Review
  *                ├→ GoalEdit
- *                └→ Settings
+ *                └→ Settings → HomeAreaEdit
  *
  * 사용자가 누르는 이동은 화면이 RESUMED일 때만 받는다(dropUnlessResumed). 전환 애니메이션 중 두 번 누르면
  * 같은 화면이 두 번 쌓이거나 뒤로가기가 두 번 일어나 Home까지 빠지는 것을 막는다.
@@ -75,6 +78,7 @@ fun TaraangNavHost(
         composable<HomeRoute> { entry ->
             HomeDestination(
                 onOpenCourse = { id -> entry.ifResumed { navController.navigate(CourseDetailRoute(id)) } },
+                onOpenPlace = { id -> entry.ifResumed { navController.navigate(PlaceDetailRoute(id)) } },
                 onOpenHistory = dropUnlessResumed { navController.navigate(HistoryRoute) },
                 onOpenGoal = dropUnlessResumed { navController.navigate(GoalEditRoute) },
                 onOpenSettings = dropUnlessResumed { navController.navigate(SettingsRoute) },
@@ -84,6 +88,19 @@ fun TaraangNavHost(
             CourseDetailDestination(
                 onBack = dropUnlessResumed { navController.popBackStack() },
                 onDriveStarted = { navController.navigate(DriveRoute) { launchSingleTop = true } },
+            )
+        }
+        composable<PlaceDetailRoute> {
+            PlaceDetailDestination(
+                onBack = dropUnlessResumed { navController.popBackStack() },
+                onDriveStarted = { navController.navigate(DriveRoute) { launchSingleTop = true } },
+                onEditHomeArea = dropUnlessResumed { navController.navigate(HomeAreaEditRoute) },
+            )
+        }
+        composable<HomeAreaEditRoute> {
+            HomeAreaEditDestination(
+                onBack = dropUnlessResumed { navController.popBackStack() },
+                onDone = { navController.popBackStack<HomeAreaEditRoute>(inclusive = true) },
             )
         }
         composable<DriveRoute> {
@@ -120,7 +137,10 @@ fun TaraangNavHost(
             )
         }
         composable<SettingsRoute> {
-            SettingsDestination(onBack = dropUnlessResumed { navController.popBackStack() })
+            SettingsDestination(
+                onBack = dropUnlessResumed { navController.popBackStack() },
+                onOpenHomeArea = dropUnlessResumed { navController.navigate(HomeAreaEditRoute) },
+            )
         }
     }
 }

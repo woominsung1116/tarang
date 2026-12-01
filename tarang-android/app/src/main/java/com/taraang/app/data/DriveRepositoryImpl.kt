@@ -134,6 +134,9 @@ class DriveRepositoryImpl(
         }
     }
 
+    override suspend fun sessionCourse(sessionId: String): Course? =
+        (storage { sessionDao.get(sessionId)?.courseJson?.let(CourseSnapshot::decode) } as? AppResult.Ok)?.value
+
     /**
      * "지난번과 비교"와 같은 주행 1회(같은 코스·같은 방식, 정상 종료, 직전)의 실수 지점. 진행 중인 세션은 끝나지 않아 빠지므로
      * 새 세션을 연 뒤에 불러도 같은 결과다. 모르는 enum 행과 [PastMistake.from]이 버리는 항목은 빠진다.

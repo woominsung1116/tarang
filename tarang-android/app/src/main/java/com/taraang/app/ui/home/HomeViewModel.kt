@@ -10,6 +10,8 @@ import com.taraang.app.di.AppContainer
 import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.GoalRoute
+import com.taraang.app.domain.model.HomeArea
+import com.taraang.app.domain.model.PracticePlace
 import com.taraang.app.core.Geo
 import com.taraang.app.domain.model.ResolvedOrigin
 import com.taraang.app.domain.model.GoalStage
@@ -63,7 +65,14 @@ data class HomeUiState(
      * 홈 "발표용 5분 시연"이 열 코스 id(하이라이트 로그 [UiConfig.PT_HIGHLIGHT_REPLAY]가 붙은 번들 코스). 로그나 코스가 없으면 null이고 행을 숨긴다.
      */
     val ptDemoCourseId: String? = null,
+    /** 1단계 "연습 장소"(서버 4.4). 받지 못했거나(실패·404) 1단계가 아니거나 시연 보기 중이면 비어 있고 묶음을 숨긴다. */
+    val places: List<PracticePlace> = emptyList(),
+    /** 등록한 내 단지. 없으면 1단계 "내 단지" 항목을 숨긴다. */
+    val homeArea: HomeArea? = null,
 ) {
+    /** 1단계 장소 묶음(연습 장소 + 내 단지)을 코스 목록 앞에 보일지. 공식 연습 순서가 빈 주차장부터다(조사 문서 0장). */
+    val showPlaces: Boolean get() = level == 1 && !demoView && (places.isNotEmpty() || homeArea != null)
+
     fun hasDemoReplay(course: Course): Boolean = course.id in demoCourseIds
 
     /** 보고 있는 단계가 아직 잠겼는지(둘러보기·시연만). 진행을 모르면 잠그지 않는다. */
@@ -125,6 +134,14 @@ class HomeViewModel(
 
     init {
         viewModelScope.launch { findPtDemoCourse() }
+        viewModelScope.launch {
+            container.homeAreaRepository.area
+                .catch { e ->
+                    container.logger.w(TAG, "home area flow failed", e)
+                    emit(null)
+                }
+                .collect { area -> _state.update { it.copy(homeArea = area) } }
+        }
         viewModelScope.launch {
             container.goalRepository.goals
                 .map { it.firstOrNull() }
@@ -248,9 +265,10 @@ class HomeViewModel(
                 _state.update { it.copy(courses = courses, demoCourseIds = demoIds, origin = null) }
                 return@launch
             }
+            if (level != 1) _state.update { it.copy(places = emptyList()) }
             if (_state.value.demoView) {
                 // 시연 보기: 출발지와 무관한 번들 시연 코스. 위치를 묻지 않는다.
-                _state.update { it.copy(origin = null) }
+                _state.update { it.copy(origin = null, places = emptyList()) }
                 val result = container.courseRepository.demoCourses(level)
                 _state.update { it.copy(courses = toCoursesState(result, demoIds), demoCourseIds = demoIds) }
                 return@launch
@@ -263,6 +281,12 @@ class HomeViewModel(
                 val result = container.courseRepository.recommend(resolved.position, level, _state.value.focus)
                 _state.update { it.copy(courses = toCoursesState(result, demoIds), demoCourseIds = demoIds) }
                 shown = resolved
+                // 1단계 연습 장소는 코스를 그린 뒤 받는다(장소 실패가 코스 목록을 늦추지 않게). 실패·404면 그 묶음만 숨긴다.
+                if (level == 1) {
+                    val places = container.logger.guard(TAG, "practicePlaces") { container.courseRepository.practicePlaces(resolved.position) }
+                        .getOrNull()?.getOrNull().orEmpty()
+                    _state.update { it.copy(places = places.distinctBy { p -> p.id }) }
+                }
             }
         }
     }

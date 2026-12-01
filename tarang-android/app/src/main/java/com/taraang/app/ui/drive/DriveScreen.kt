@@ -248,6 +248,7 @@ private fun MessageBanner(state: DriveUiState, wide: Boolean) {
     val notice = when (val startNotice = state.startNotice) {
         is StartNotice.FarFromStart -> stringResource(R.string.drive_notice_far_from_start, Format.distance(startNotice.distanceM))
         StartNotice.NaviUnconfirmed -> stringResource(R.string.drive_notice_navi_unconfirmed)
+        StartNotice.LeftPlace -> stringResource(R.string.drive_notice_left_place)
         null -> null
     }
     val background by animateColorAsState(if (showsWarning(state)) WarningRed else Graphite, label = "bannerColor")

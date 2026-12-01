@@ -66,6 +66,8 @@ fun CourseMap(
     modifier: Modifier = Modifier,
     /** 있으면 지도를 누른 곳의 좌표를 넘긴다(어려운 지점 찍기). 지도 엔진이 바뀌어도 이 시그니처만 지킨다. */
     onTap: ((LatLng) -> Unit)? = null,
+    /** 출발점 표지. 경로 대신 장소 범위(원, [com.taraang.app.ui.place.ring])를 그릴 때는 끈다. */
+    showStart: Boolean = true,
 ) {
     val preview = LocalInspectionMode.current
     var useFallback by remember { mutableStateOf(preview) }
@@ -78,9 +80,9 @@ fun CourseMap(
             .semantics { this.contentDescription = contentDescription },
     ) {
         if (useFallback || path.size < 2) {
-            RouteCanvas(path, Modifier.fillMaxSize(), pins = pins, onTap = onTap)
+            RouteCanvas(path, Modifier.fillMaxSize(), pins = pins, onTap = onTap, showStart = showStart)
         } else {
-            VectorRouteMap(path, pins, Modifier.fillMaxSize(), onTap, onFailed = { useFallback = true })
+            VectorRouteMap(path, pins, Modifier.fillMaxSize(), onTap, showStart, onFailed = { useFallback = true })
         }
         // 지도 안 오른쪽 아래 "© OpenStreetMap" 한 줄(ODbL 출처 표기). 나머지 데이터 출처는 설정 > 데이터 출처에만 둔다.
         Text(
@@ -102,6 +104,7 @@ private fun VectorRouteMap(
     pins: List<RoutePin>,
     modifier: Modifier,
     onTap: ((LatLng) -> Unit)?,
+    showStart: Boolean,
     onFailed: () -> Unit,
 ) {
     val tap by rememberUpdatedState(onTap)
@@ -139,7 +142,7 @@ private fun VectorRouteMap(
         try {
             awaitLaidOut(h.view)
             if (!h.style.isFullyLoaded) return@LaunchedEffect
-            drawCourse(h, path)
+            drawCourse(h, path, showStart)
             if (fitted[0] != path) {
                 fitCourse(h, path)
                 fitted[0] = path
@@ -159,11 +162,14 @@ private const val START = "course_start"
 private const val DOTS = "pin_dots"
 private const val MARKS = "pin_marks"
 
-private fun drawCourse(h: MapHandle, path: List<LatLng>) {
+private fun drawCourse(h: MapHandle, path: List<LatLng>, showStart: Boolean) {
     val style = h.style
     val first = style.getSource(COURSE) == null
     MapStyle.setSource(style, COURSE, MapStyle.line(path))
-    MapStyle.setSource(style, START, FeatureCollection.fromFeature(MapStyle.point(path.first())))
+    MapStyle.setSource(
+        style, START,
+        if (showStart) FeatureCollection.fromFeature(MapStyle.point(path.first())) else FeatureCollection.fromFeatures(emptyList()),
+    )
     if (!first) return
     MapStyle.addBelowLabels(
         style,

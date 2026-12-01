@@ -83,6 +83,8 @@ fun RouteCanvas(
     contentDescription: String? = null,
     /** 있으면 누른 곳의 좌표를 넘긴다([CourseMap]의 onTap과 같다). */
     onTap: ((LatLng) -> Unit)? = null,
+    /** 출발점 표지. 경로가 아니라 장소 범위(원)를 그릴 때는 끈다. */
+    showStart: Boolean = true,
 ) {
     val tap by rememberUpdatedState(onTap)
     // 그릴 때 만든 투영을 탭 좌표 변환에 다시 쓴다(상태가 아니라 참조: 그리기 중 쓰기가 재구성을 부르지 않게).
@@ -141,9 +143,11 @@ fun RouteCanvas(
                 }
             }
             // 출발점
-            val start = projector.toOffset(path.first())
-            drawCircle(Graphite, radius = 14.dp.toPx(), center = start)
-            drawCircle(White, radius = 6.dp.toPx(), center = start)
+            if (showStart) {
+                val start = projector.toOffset(path.first())
+                drawCircle(Graphite, radius = 14.dp.toPx(), center = start)
+                drawCircle(White, radius = 6.dp.toPx(), center = start)
+            }
 
             // 번호 핀은 지점 위에 띄운 흰 원 표지로 그리고, 가까운 표지끼리는 서로 다른 방향으로 비켜 겹치지 않게 한다.
             val markerR = 24.dp.toPx()

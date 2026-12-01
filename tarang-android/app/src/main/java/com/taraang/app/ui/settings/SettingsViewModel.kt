@@ -48,6 +48,8 @@ data class SettingsUiState(
     /** 화면이 주행 시작을 알기 전에 눌러 저장소가 주행 중이라 거절한 경우. */
     val deleteRefusedWhileDriving: Boolean = false,
     val errorMessage: String? = null,
+    /** 내 단지를 등록했는지(행 이름: 등록 / 바꾸기). */
+    val homeAreaRegistered: Boolean = false,
 ) {
     /** "주행 중에는 지울 수 없어요"를 보이고 버튼을 끈다. */
     val historyLocked: Boolean get() = driving || deleteRefusedWhileDriving
@@ -78,6 +80,14 @@ class SettingsViewModel(
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            container.homeAreaRepository.area
+                .catch { e ->
+                    container.logger.w(TAG, "home area flow failed", e)
+                    emit(null)
+                }
+                .collect { area -> _state.update { it.copy(homeAreaRegistered = area != null) } }
+        }
         viewModelScope.launch {
             container.driveController.state
                 .map { it.session != null && it.session.endedAtMs == null && !it.finished }

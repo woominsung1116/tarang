@@ -43,6 +43,9 @@ class PlaceSessionRepositoryTest {
         r.finishSession(s.id, null, false, 18.4)
         val summary = (r.summary(s.id) as AppResult.Ok).value
         assertEquals(course, summary.course)
+        // 지난 주행 목록은 코스 저장소 대신 세션 스냅샷으로 장소 이름을 찾는다.
+        assertEquals(course, r.sessionCourse(s.id))
+        assertNull(r.sessionCourse("nope"))
         assertEquals(18.4, summary.session.maxSpeedKmh!!, 0.0)
         assertFalse(summary.partial)
     }

@@ -1,6 +1,10 @@
 package com.taraang.app.ui
 
 import com.taraang.app.core.AppResult
+import com.taraang.app.core.Clock
+import com.taraang.app.domain.model.HomeArea
+import com.taraang.app.domain.model.PracticePlace
+import com.taraang.app.domain.repository.HomeAreaRepository
 import com.taraang.app.domain.signal.CurrentLocationSource
 import com.taraang.app.domain.model.OriginResolver
 import com.taraang.app.core.LatLng
@@ -64,9 +68,32 @@ class TestContainer(
     val location: CurrentLocationSource = CurrentLocationSource.Unknown,
     override val voiceOutput: kotlinx.coroutines.flow.StateFlow<com.taraang.app.domain.model.VoiceOutput> =
         kotlinx.coroutines.flow.MutableStateFlow(com.taraang.app.domain.model.VoiceOutput.CHECKING),
+    override val homeAreaRepository: HomeAreaRepository = HomeAreaRepository.NONE,
+    /** 기본은 부산 낮 12시(2026-12-01 KST): 시간대 안내가 뜨지 않는다. */
+    override val clock: Clock = Clock { BUSAN_NOON_MS },
 ) : AppContainer {
     override val logger: Logger = Logger.Noop
     override val originResolver: OriginResolver = OriginResolver(location) { courseRepository.demoOrigin() }
+}
+
+/** 2026-12-01 12:00 KST(부산 낮)와 22:00 KST(부산 밤). */
+const val BUSAN_NOON_MS = 1_796_094_000_000L
+const val BUSAN_NIGHT_MS = 1_796_130_000_000L
+
+/** 메모리 내 단지 저장소. */
+class MemoryHomeAreaRepository(initial: HomeArea? = null) : HomeAreaRepository {
+    val state = MutableStateFlow(initial)
+    var saveResult: AppResult<Unit>? = null
+    override val area: Flow<HomeArea?> = state
+    override suspend fun save(area: HomeArea): AppResult<Unit> {
+        saveResult?.let { return it }
+        state.value = area
+        return AppResult.Ok(Unit)
+    }
+    override suspend fun delete(): AppResult<Unit> {
+        state.value = null
+        return AppResult.Ok(Unit)
+    }
 }
 
 /** NavigationLauncher는 fun interface가 아니라(계약) 람다로 만드는 도우미를 둔다. */
@@ -110,6 +137,14 @@ class RecordingCourseRepository(
     /** 홈 "부산대 시연 코스 보기"가 받은 단계들과 돌려줄 결과. */
     val demoCalls = mutableListOf<Int>()
     var demoResult: AppResult<List<Course>> = AppResult.Ok(listOf(PreviewData.course.copy(id = "demo-1", source = CourseSource.DEMO_FAR)))
+    /** 1단계 연습 장소 결과와 받은 출발지. 기본은 장소 없음(묶음을 숨긴다). */
+    var placesResult: AppResult<List<PracticePlace>> = AppResult.Err(com.taraang.app.core.AppError.NoCourse("no place"))
+    val placeCalls = mutableListOf<LatLng>()
+    override suspend fun practicePlaces(origin: LatLng): AppResult<List<PracticePlace>> {
+        placeCalls += origin
+        return placesResult
+    }
+    override suspend fun practicePlace(id: String): PracticePlace? = (placesResult as? AppResult.Ok)?.value?.firstOrNull { it.id == id }
     override suspend fun demoCourses(level: Int): AppResult<List<Course>> {
         demoCalls += level
         return demoResult

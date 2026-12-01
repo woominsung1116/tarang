@@ -48,6 +48,8 @@ import com.taraang.app.core.getOrNull
 import com.taraang.app.core.userMessage
 import com.taraang.app.di.AppContainer
 import com.taraang.app.domain.model.Course
+import com.taraang.app.domain.model.PRACTICE_COURSE_ID_PREFIX
+import com.taraang.app.domain.model.isPracticeArea
 import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSession
 import com.taraang.app.domain.model.SignalMode
@@ -126,7 +128,12 @@ class HistoryViewModel(private val container: AppContainer) : ViewModel() {
             ?.getOrNull().orEmpty()
         return sessions.distinctBy { it.id }.sortedByDescending { it.startedAtMs }.map { s ->
             val course = courses.getOrPut(s.courseId) {
-                container.logger.guard(TAG, "course get") { container.courseRepository.get(s.courseId) }.getOrNull()
+                // 장소 연습 세션은 코스 저장소에 없어 그 세션의 스냅샷으로 이름을 찾는다(같은 id는 같은 장소).
+                if (s.courseId.startsWith(PRACTICE_COURSE_ID_PREFIX)) {
+                    container.logger.guard(TAG, "session course") { container.driveRepository.sessionCourse(s.id) }.getOrNull()
+                } else {
+                    container.logger.guard(TAG, "course get") { container.courseRepository.get(s.courseId) }.getOrNull()
+                }
             }
             HistoryItem(s, course, counts[s.id].orEmpty())
         }
@@ -290,7 +297,8 @@ private fun HistoryRow(item: HistoryItem, onClick: () -> Unit) {
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val meta = listOfNotNull(course?.let { Format.distance(it.distanceM) }, Format.durationMin(session.startedAtMs, session.endedAtMs))
+                // 장소 연습은 거리가 없다(0m를 보이지 않는다).
+                val meta = listOfNotNull(course?.takeUnless { it.isPracticeArea }?.let { Format.distance(it.distanceM) }, Format.durationMin(session.startedAtMs, session.endedAtMs))
                 if (meta.isNotEmpty()) Text(meta.joinToString(" · "), style = MaterialTheme.typography.bodyMedium.tabular, color = Graphite2)
                 if (!roomy) summary(Modifier.padding(top = 8.dp), Alignment.Start)
             }

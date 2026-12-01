@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +58,7 @@ import com.taraang.app.ui.UiConfig
 import com.taraang.app.ui.components.ConfirmDialog
 import com.taraang.app.ui.components.LineRow
 import com.taraang.app.ui.components.NarrowGutter
+import com.taraang.app.ui.components.NavRow
 import com.taraang.app.ui.components.NoteBox
 import com.taraang.app.ui.components.PrimaryButton
 import com.taraang.app.ui.components.QuietButton
@@ -78,7 +80,7 @@ import com.taraang.app.ui.theme.White
 import com.taraang.app.ui.theme.koreanPhrase
 
 @Composable
-fun SettingsDestination(onBack: () -> Unit) {
+fun SettingsDestination(onBack: () -> Unit, onOpenHomeArea: () -> Unit = {}) {
     val vm = containerViewModel { c, h -> SettingsViewModel(c, h) }
     val state by vm.state.collectAsStateWithLifecycle()
     SettingsScreen(
@@ -93,6 +95,7 @@ fun SettingsDestination(onBack: () -> Unit) {
         onResetUrl = vm::resetUrl,
         onDeleteHistory = vm::deleteAllHistory,
         onDismissError = vm::dismissError,
+        onOpenHomeArea = onOpenHomeArea,
     )
 }
 
@@ -109,6 +112,7 @@ fun SettingsScreen(
     onResetUrl: () -> Unit,
     onDeleteHistory: () -> Unit,
     onDismissError: () -> Unit,
+    onOpenHomeArea: () -> Unit = {},
 ) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     ScreenScaffold(title = stringResource(R.string.settings_title), onBack = onBack) {
@@ -169,6 +173,12 @@ fun SettingsScreen(
             }
             val others: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(48.dp)) {
+                    // 내 단지(1단계 장소 연습). 등록 전에는 홈에 항목이 없으므로 여기가 들어가는 곳이다.
+                    NavRow(
+                        Icons.Outlined.Home,
+                        stringResource(if (state.homeAreaRegistered) R.string.settings_home_area_change else R.string.settings_home_area_register),
+                        onClick = onOpenHomeArea,
+                    )
                     Column {
                         SectionHeader(stringResource(R.string.settings_server_title))
                         if (state.urlEditable) {

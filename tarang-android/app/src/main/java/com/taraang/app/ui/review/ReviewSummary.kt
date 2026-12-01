@@ -5,6 +5,7 @@ import com.taraang.app.domain.model.DriveEventType
 import com.taraang.app.domain.model.DriveSummary
 import com.taraang.app.domain.model.FacilityKind
 import com.taraang.app.domain.model.FacilityPass
+import kotlin.math.roundToInt
 
 /**
  * 복기 화면 맨 위 요약을 만드는 화면 표시용 계산. 판정은 하지 않고, 이미 저장된 기록을 세고 지난번과 견줄 뿐이다.
@@ -128,6 +129,41 @@ object ReviewSummary {
             val before = summary.previous?.takeIf { compares }?.let { tally(it.facilityPasses, kind) }
             FacilityLine(kind, now.slowed, now.total, now.limitKmh, before)
         }
+    }
+
+    /**
+     * 장소 연습 복기(연습 장소·내 단지, ARCHITECTURE.md 5장)의 숫자: 연습 시간(분, 반올림), 최고 추정 속도(km/h, 반올림), 급제동 횟수.
+     * 모르는 값(끝나지 않은 세션·최고 속도 없는 옛 행)은 null.
+     */
+    data class PlaceNumbers(val minutes: Int?, val maxSpeedKmh: Int?, val hardBrakes: Int)
+
+    /** [before]는 같은 장소·같은 방식의 직전 정상 종료 연습("지난번과 비교"). 없으면 첫 연습. */
+    data class PlaceReview(val now: PlaceNumbers, val before: PlaceNumbers?, val headline: Headline)
+
+    fun placeNumbers(summary: DriveSummary): PlaceNumbers = PlaceNumbers(
+        minutes = summary.session.endedAtMs?.let { end -> ((end - summary.session.startedAtMs).coerceAtLeast(0) / 60_000.0).roundToInt() },
+        maxSpeedKmh = summary.session.maxSpeedKmh?.roundToInt(),
+        hardBrakes = summary.events.count { it.type == DriveEventType.HARD_BRAKE },
+    )
+
+    /**
+     * 결론: 최고 속도는 낮을수록, 급제동은 적을수록 나은 것으로 센다(장소 안은 천천히가 연습 목표). 연습 시간은 좋고 나쁨이 없다.
+     * 어느 한쪽 최고 속도를 모르면 그 항목은 견주지 않는다.
+     */
+    fun place(summary: DriveSummary): PlaceReview {
+        val now = placeNumbers(summary)
+        val before = summary.previous?.let(::placeNumbers) ?: return PlaceReview(now, null, Headline.FirstDrive)
+        val speed = if (now.maxSpeedKmh != null && before.maxSpeedKmh != null) now.maxSpeedKmh.compareTo(before.maxSpeedKmh) else 0
+        val brakes = now.hardBrakes.compareTo(before.hardBrakes)
+        val improved = listOf(speed, brakes).count { it < 0 }
+        val worse = listOf(speed, brakes).count { it > 0 }
+        val headline = when {
+            improved > 0 && worse > 0 -> Headline.Mixed(improved, worse)
+            improved > 0 -> Headline.Better(improved)
+            worse > 0 -> Headline.Worse(worse)
+            else -> Headline.Same
+        }
+        return PlaceReview(now, before, headline)
     }
 
     private fun countTrend(type: DriveEventType, now: Int, before: Int?): Trend = when {
