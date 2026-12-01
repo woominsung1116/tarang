@@ -35,7 +35,7 @@ class FacilityPassJudgeTest {
     private fun drive(
         judge: FacilityPassJudge,
         toM: Double,
-        speedAt: (Double) -> Double,
+        speedAt: (Double) -> Double?,
         navi: List<NaviBump> = emptyList(),
         fromM: Double = 0.0,
         startMs: Long = 0,
@@ -52,7 +52,7 @@ class FacilityPassJudgeTest {
             }
             val kmh = speedAt(m)
             judge.update(now, north(m), m, onCourseAt(m), kmh, cautions).forEach { out += now to it }
-            m += kmh / 3.6 * 0.25
+            m += (kmh ?: 30.0) / 3.6 * 0.25
             now += 250
             tick++
         }
@@ -175,5 +175,80 @@ class FacilityPassJudgeTest {
         val judge = FacilityPassJudge(listOf(bump(100.0)), config)
         val out = judge.update(0, north(80.0), 80.0, true, 30.0, emptyList()) + judge.update(250, north(140.0), 140.0, true, 30.0, emptyList())
         assertTrue(out.isEmpty())
+    }
+
+    // 독립 리뷰(H1·H2·M3·L4) 재현 시나리오. 수정 전에는 실패한다.
+
+    @Test
+    fun `H1 - distinct course facilities closer than the old dedup radius are all judged`() {
+        val twoBumps = drive(FacilityPassJudge(listOf(bump(100.0), bump(125.0)), config), 250.0, { 25.0 })
+        assertEquals(2, twoBumps.size)
+        val bumpThenRaised = drive(FacilityPassJudge(listOf(bump(100.0), bump(120.0, FacilityKind.RAISED_CROSSING)), config), 250.0, { 25.0 })
+        assertEquals(listOf(FacilityKind.SPEED_BUMP, FacilityKind.RAISED_CROSSING), bumpThenRaised.map { it.second.kind })
+    }
+
+    @Test
+    fun `H2 - a course bump and a different navi bump 20m later are both judged`() {
+        val judged = drive(FacilityPassJudge(listOf(bump(100.0)), config), 300.0, { 25.0 }, navi = listOf(NaviBump(120.0))).map { it.second }
+        assertEquals(listOf(FacilitySource.COURSE to 25.0, FacilitySource.NAVI to 25.0), judged.map { it.source to Math.round(it.speedKmh).toDouble() })
+    }
+
+    @Test
+    fun `H2 - when the paired navi bump ends without a speed the course result is kept`() {
+        // 내비가 같은 턱을 12m 뒤로 알린다(짝). 101m부터 속도가 끊겨 내비 쪽 구간(102~117m)은 속도가 없다.
+        val judged = drive(
+            FacilityPassJudge(listOf(bump(100.0)), config), 300.0, { m -> if (m > 101.0 && m < 130.0) null else 25.0 }, navi = listOf(NaviBump(112.0)),
+        ).map { it.second }
+        assertEquals(listOf(FacilitySource.COURSE), judged.map { it.source })
+    }
+
+    /** 위치가 1초에 한 번(4틱마다) 바뀐다. 속도는 위치가 바뀌는 틱에만 새로 잰다고 보고 일정하게 준다. */
+    private fun driveOneHz(judge: FacilityPassJudge, toM: Double, kmh: Double, navi: List<NaviBump> = emptyList()): List<FacilityPassDraft> {
+        val out = mutableListOf<FacilityPassDraft>()
+        var m = 0.0
+        var now = 0L
+        var tick = 0
+        var cautions = emptyList<Caution>()
+        while (m <= toM) {
+            if (tick % 4 == 0) {
+                if (tick > 0) m += kmh / 3.6
+                cautions = navi.filter { m in it.fromM..it.untilM }.map { Caution(CautionType.SPEED_BUMP, (it.atM - m).toInt(), it.id) }
+            }
+            out += judge.update(now, north(m), m, true, kmh, cautions)
+            now += 250
+            tick++
+        }
+        return out
+    }
+
+    @Test
+    fun `M3 - 1 Hz positions at 60 kmh still judge every bump`() {
+        // 60km/h면 1초에 16.7m라 위치는 100, 116.7, …, 300, 316.7, …에 찍힌다. 100은 구간 안, 나머지 넷은 판정 구간(15m)이 두 위치 사이에 낀다.
+        val bumps = listOf(100.0, 311.0, 511.0, 711.0, 911.0).map { bump(it) }
+        val judged = driveOneHz(FacilityPassJudge(bumps, config), 1_000.0, 60.0)
+        assertEquals(5, judged.size)
+        assertTrue(judged.none { it.slowed })
+        val navi = driveOneHz(FacilityPassJudge(emptyList(), config), 600.0, 60.0, navi = listOf(NaviBump(311.0, untilM = 600.0)))
+        assertEquals(1, navi.size)
+        assertFalse(navi.single().slowed)
+    }
+
+    @Test
+    fun `M3 - a 40m step over the window uses the two ticks around it, a 60m step is a gap`() {
+        val judge = FacilityPassJudge(listOf(bump(100.0)), config)
+        val out = judge.update(0, north(80.0), 80.0, true, 50.0, emptyList()) + judge.update(1_000, north(120.0), 120.0, true, 40.0, emptyList())
+        assertEquals(50.0, out.single().speedKmh, 0.0)
+        assertFalse(out.single().slowed)
+    }
+
+    @Test
+    fun `L4 - a navi bump paired with a raised crossing uses the crossing kind and threshold`() {
+        val judged = drive(
+            FacilityPassJudge(listOf(bump(200.0, FacilityKind.RAISED_CROSSING)), config), 400.0, { 25.0 }, navi = listOf(NaviBump(203.0)),
+        ).map { it.second }
+        assertEquals(1, judged.size)
+        assertEquals(FacilitySource.NAVI, judged.single().source)
+        assertEquals(FacilityKind.RAISED_CROSSING, judged.single().kind)
+        assertFalse(judged.single().slowed)
     }
 }

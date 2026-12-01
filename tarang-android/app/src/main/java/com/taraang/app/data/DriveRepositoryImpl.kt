@@ -76,9 +76,9 @@ class DriveRepositoryImpl(
         Unit
     }
 
-    /** 같은 판정이 다시 와도 한 줄만 남는다(유니크 인덱스 + IGNORE). 값이 이상하면(NaN·음수 속도) 쓰지 않는다. */
+    /** 같은 판정(세션·순번)이 다시 와도 한 줄만 남는다(유니크 인덱스 + IGNORE). 값이 이상하면(NaN·음수 속도·음수 순번) 쓰지 않는다. */
     override suspend fun appendFacilityPass(pass: FacilityPass): AppResult<Unit> {
-        if (!pass.speedKmh.isFinite() || pass.speedKmh < 0) return AppResult.Err(AppError.InvalidInput("시설 판정 속도 이상"))
+        if (!pass.speedKmh.isFinite() || pass.speedKmh < 0 || pass.seq < 0 || pass.limitKmh <= 0) return AppResult.Err(AppError.InvalidInput("시설 판정 값 이상"))
         return storage {
             facilityPassDao.insert(pass.toEntity())
             Unit

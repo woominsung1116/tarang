@@ -73,21 +73,22 @@ data class GoalEntity(
 
 /**
  * v4: 주행 중 지난 감속 시설과 판정(복기 "시설 앞 감속"). 이벤트(events)와 따로 두어 기존 기록 집계·지난 주행 목록에 섞이지 않게 한다.
- * 같은 판정을 두 번 써도 한 줄만 남게 한다(재시도·중복 호출에 멱등).
+ * (세션, 판정 순번)이 유일해 같은 판정을 두 번 써도 한 줄만 남고(재시도·중복 호출에 멱등), 한 틱의 두 판정은 둘 다 남는다.
+ * 위치는 복기가 쓰지 않아 저장하지 않는다(개인정보 최소화).
  */
 @Entity(
     tableName = "facility_passes",
     foreignKeys = [ForeignKey(entity = SessionEntity::class, parentColumns = ["id"], childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index("sessionId"), Index(value = ["sessionId", "kind", "timestampMs"], unique = true)],
+    indices = [Index("sessionId"), Index(value = ["sessionId", "seq"], unique = true)],
 )
 data class FacilityPassEntity(
     @PrimaryKey(autoGenerate = true) val rowId: Long = 0,
     val sessionId: String,
+    val seq: Int,
     val kind: String,
     val timestampMs: Long,
-    val lat: Double?,
-    val lon: Double?,
     val speedKmh: Double,
+    val limitKmh: Int,
     val slowed: Boolean,
     val source: String,
 )

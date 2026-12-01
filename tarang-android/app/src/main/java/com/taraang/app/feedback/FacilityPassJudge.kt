@@ -8,12 +8,18 @@ import com.taraang.app.domain.model.FacilitySource
 import com.taraang.app.domain.signal.Caution
 import com.taraang.app.domain.signal.CautionType
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
-/** 판정을 마친 시설 하나. 엔진이 세션 id·시각을 붙여 [com.taraang.app.domain.model.FacilityPass]로 넘긴다. */
+/**
+ * 판정을 마친 시설 하나. 엔진이 세션 id·시각을 붙여 [com.taraang.app.domain.model.FacilityPass]로 넘긴다.
+ * [seq]는 이 주행에서의 판정 순번(0부터), [limitKmh]는 판정에 쓴 기준, [position]은 판정기 안의 짝짓기에만 쓰고 저장하지 않는다.
+ */
 data class FacilityPassDraft(
+    val seq: Int,
     val kind: FacilityKind,
     val position: LatLng?,
     val speedKmh: Double,
+    val limitKmh: Int,
     val slowed: Boolean,
     val source: FacilitySource,
 )
@@ -22,38 +28,56 @@ data class FacilityPassDraft(
  * 시설 앞 감속 판정(복기 코칭, ARCHITECTURE.md 5장). 말하지 않고 기록만 만든다.
  *
  * 지나는 속도: 시설 지점 앞 [FeedbackConfig.facilityPassBeforeM]부터 뒤 [FeedbackConfig.facilityPassAfterM]까지 받은 추정 속도(평활)의 최고값.
- * 그 구간에서 속도를 하나도 못 받았으면(위치 끊김·진행 거리 건너뜀) 판정하지 않는다.
+ * 위치가 드물게 와서(1초 주기 등) 한 걸음에 이 구간을 통째로 건너뛰면 건너뛴 앞뒤 두 틱의 속도 최고값을 쓴다. 한 걸음이
+ * [FeedbackConfig.facilityMaxStepM]보다 길면 위치가 끊긴 것으로 보고 판정하지 않는다. 속도를 하나도 못 받아도 판정하지 않는다.
  *
  * 출처 둘:
  * - 내비 주의 지점 SPEED_BUMP(1순위): 위치가 없고 남은 거리만 오므로, 마지막 알림의 남은 거리에서 그 뒤 움직인 거리를 빼 시설까지 거리를 어림한다.
  *   주의 지점 목록은 콜백이 와야 바뀌므로(스냅샷이 남는다) 목록이 바뀐 틱만 새 알림으로 본다.
  * - 코스 `facilities`(공공데이터): 코스 위 진행 거리로 잰다. 코스에 올라 있을 때만(이탈 중에는 진행 거리가 멈춰 있다).
  *
- * 같은 시설은 한 번만 센다: 판정한 시설과 [FeedbackConfig.facilityDedupM]·[FeedbackConfig.facilityDedupMs] 안에서 겹치면 버리고, 코스 시설을 판정할 때
- * 같은 자리를 내비가 아직 재고 있으면 내비 쪽에 맡긴다. 과속방지턱과 고원식 횡단보도는 같은 종류로 본다(내비는 고원식도 과속방지턱으로 알릴 수 있다).
+ * 같은 시설 판단은 출처가 다를 때만, 일대일로 한다. 코스 항목끼리는 늘 다른 시설이다.
+ * - 짝: 코스 위에 있을 때 내비 지점의 어림 거리와 코스 과속방지턱·고원식 횡단보도의 남은 진행 거리가 [FeedbackConfig.facilityPairM] 안이면
+ *   가장 가까운 것 하나와 짝짓는다. 내비 지점 하나는 코스 항목 하나만 가진다.
+ * - 짝지은 코스 항목이 먼저 끝나면 그 결과를 보류한다. 짝 내비가 판정을 내면 그것이 대신하고(종류·기준은 코스 항목의 것), 내비 지점이
+ *   사라지거나 판정 없이 끝나면 보류한 코스 결과를 기록한다. 내비가 먼저 판정하면 코스 항목은 판정하지 않는다.
+ * - 짝을 못 지은 판정끼리(코스 이탈 중 알린 내비 등)는 출처가 다르고 위치가 [FeedbackConfig.facilityPairM]·시간이
+ *   [FeedbackConfig.facilityDedupMs] 안일 때 먼저 판정한 것 하나만 남긴다(역시 일대일).
  * 스레드 안전하지 않다. 엔진 틱에서만 부른다.
  */
 class FacilityPassJudge(facilities: List<Facility>, private val config: FeedbackConfig = FeedbackConfig()) {
 
     private class CourseTarget(val facility: Facility) {
         var maxKmh: Double? = null
+        var navi: NaviTarget? = null
+        var everPaired = false
+        var consumed = false
     }
 
     private class NaviTarget(val id: String, var remainAtObsM: Double, var odometerAtObsM: Double) {
         var maxKmh: Double? = null
         var crossedAt: LatLng? = null
         var seen = true
+        var prevEstM: Double? = null
+        var course: CourseTarget? = null
     }
 
-    private class Judged(val kind: FacilityKind, val position: LatLng?, val atMs: Long)
+    /** 짝 없이 판정한 것(출처가 다른 짝 없는 판정과 같은 시설인지 볼 때). */
+    private class Unpaired(val source: FacilitySource, val kind: FacilityKind, val position: LatLng?, val atMs: Long) {
+        var consumed = false
+    }
 
-    private val course = ArrayDeque(facilities.sortedBy { it.alongM }.map(::CourseTarget))
+    private val pending = ArrayDeque(facilities.sortedBy { it.alongM }.map(::CourseTarget))
+    private val held = ArrayList<CourseTarget>()
     private val navi = ArrayList<NaviTarget>()
     private val finishedNaviIds = HashSet<String>()
-    private val judged = ArrayList<Judged>()
+    private val unpaired = ArrayList<Unpaired>()
     private var odometerM = 0.0
     private var lastPosition: LatLng? = null
     private var lastCautions: List<Caution>? = null
+    private var lastCourseProgressM: Double? = null
+    private var lastSpeedKmh: Double? = null
+    private var nextSeq = 0
 
     /** [onCourse]: 코스 선 위에 있어 [progressM]이 지금 위치를 말하는가(이탈 확정·선 밖이면 false). */
     fun update(
@@ -64,75 +88,171 @@ class FacilityPassJudge(facilities: List<Facility>, private val config: Feedback
         speedKmh: Double?,
         cautions: List<Caution>,
     ): List<FacilityPassDraft> {
-        if (course.isEmpty() && navi.isEmpty() && cautions.none { it.type == CautionType.SPEED_BUMP }) return emptyList()
-        position?.let { p ->
-            lastPosition?.let { odometerM += Geo.distanceM(it, p) }
-            lastPosition = p
+        val courseProgress = progressM?.takeIf { onCourse }
+        if (pending.isEmpty() && held.isEmpty() && navi.isEmpty() && cautions.none { it.type == CautionType.SPEED_BUMP }) {
+            remember(position, courseProgress, speedKmh)
+            return emptyList()
         }
-        judged.removeAll { nowMs - it.atMs > config.facilityDedupMs }
+        position?.let { p -> lastPosition?.let { odometerM += Geo.distanceM(it, p) } }
+        unpaired.removeAll { nowMs - it.atMs > config.facilityDedupMs }
         val out = ArrayList<FacilityPassDraft>(1)
-        updateNavi(nowMs, position, speedKmh, cautions, out)
-        if (onCourse && progressM != null) updateCourse(nowMs, progressM, speedKmh, out)
+        updateNaviList(cautions, nowMs, out)
+        if (courseProgress != null) pair(courseProgress)
+        advanceNavi(nowMs, position, speedKmh, out)
+        if (courseProgress != null) advanceCourse(nowMs, courseProgress, speedKmh, out)
+        remember(position, courseProgress, speedKmh)
         return out
+    }
+
+    private fun remember(position: LatLng?, courseProgress: Double?, speedKmh: Double?) {
+        if (position != null) lastPosition = position
+        lastCourseProgressM = courseProgress
+        lastSpeedKmh = speedKmh
     }
 
     private fun estimateM(t: NaviTarget): Double = t.remainAtObsM - (odometerM - t.odometerAtObsM)
 
-    private fun updateNavi(nowMs: Long, position: LatLng?, speedKmh: Double?, cautions: List<Caution>, out: MutableList<FacilityPassDraft>) {
-        if (cautions != lastCautions) {
-            lastCautions = cautions
-            val bumps = cautions.filter { it.type == CautionType.SPEED_BUMP }
-            finishedNaviIds.retainAll(bumps.mapTo(HashSet()) { it.id })
-            navi.forEach { it.seen = false }
-            for (c in bumps) {
-                val target = navi.firstOrNull { t ->
-                    !t.seen && if (c.id.isNotEmpty()) t.id == c.id else t.id.isEmpty() && abs(estimateM(t) - c.remainM) <= config.facilityNaviMatchM
-                } ?: if (c.id.isNotEmpty() && c.id in finishedNaviIds) null else NaviTarget(c.id, c.remainM.toDouble(), odometerM).also(navi::add)
-                target?.apply {
-                    remainAtObsM = c.remainM.toDouble()
-                    odometerAtObsM = odometerM
-                    seen = true
-                }
+    private fun updateNaviList(cautions: List<Caution>, nowMs: Long, out: MutableList<FacilityPassDraft>) {
+        if (cautions == lastCautions) return
+        lastCautions = cautions
+        val bumps = cautions.filter { it.type == CautionType.SPEED_BUMP }
+        finishedNaviIds.retainAll(bumps.mapTo(HashSet()) { it.id })
+        navi.forEach { it.seen = false }
+        for (c in bumps) {
+            val target = navi.firstOrNull { t ->
+                !t.seen && if (c.id.isNotEmpty()) t.id == c.id else t.id.isEmpty() && abs(estimateM(t) - c.remainM) <= config.facilityNaviMatchM
+            } ?: if (c.id.isNotEmpty() && c.id in finishedNaviIds) null else NaviTarget(c.id, c.remainM.toDouble(), odometerM).also(navi::add)
+            target?.apply {
+                remainAtObsM = c.remainM.toDouble()
+                odometerAtObsM = odometerM
+                seen = true
             }
-            // 목록에서 빠졌는데 아직 멀었으면 지나지 않은 것(경로가 바뀜). 가까우면 지나는 중이라 어림으로 마저 잰다.
-            navi.removeAll { !it.seen && estimateM(it) > config.facilityNaviLostM }
         }
+        // 목록에서 빠졌는데 아직 멀었으면 지나지 않은 것(경로가 바뀜). 가까우면 지나는 중이라 어림으로 마저 잰다.
+        val iterator = navi.iterator()
+        while (iterator.hasNext()) {
+            val t = iterator.next()
+            if (t.seen || estimateM(t) <= config.facilityNaviLostM) continue
+            iterator.remove()
+            releaseCourse(t, nowMs, out)
+        }
+    }
+
+    /** 짝 없는 내비 지점마다 남은 진행 거리가 가장 가까운 짝 없는 코스 과속방지턱·고원식 하나와 짝짓는다. */
+    private fun pair(progressM: Double) {
+        for (t in navi) {
+            if (t.course != null) continue
+            val e = estimateM(t)
+            val c = pending.filter { isBumpLike(it.facility.kind) && it.navi == null && !it.consumed }
+                .minByOrNull { abs(it.facility.alongM - progressM - e) }
+                ?.takeIf { abs(it.facility.alongM - progressM - e) <= config.facilityPairM } ?: continue
+            t.course = c
+            c.navi = t
+            c.everPaired = true
+        }
+    }
+
+    private fun advanceNavi(nowMs: Long, position: LatLng?, speedKmh: Double?, out: MutableList<FacilityPassDraft>) {
         val iterator = navi.iterator()
         while (iterator.hasNext()) {
             val t = iterator.next()
             val e = estimateM(t)
-            if (speedKmh != null && e <= config.facilityPassBeforeM && e >= -config.facilityPassAfterM) t.maxKmh = maxOf(t.maxKmh ?: 0.0, speedKmh)
+            val prev = t.prevEstM
+            if (e <= config.facilityPassBeforeM && e >= -config.facilityPassAfterM) {
+                speedKmh?.let { t.maxKmh = maxOf(t.maxKmh ?: 0.0, it) }
+            } else if (prev != null && prev > config.facilityPassBeforeM && e < -config.facilityPassAfterM && prev - e <= config.facilityMaxStepM) {
+                listOfNotNull(lastSpeedKmh, speedKmh).maxOrNull()?.let { t.maxKmh = maxOf(t.maxKmh ?: 0.0, it) }
+            }
             if (t.crossedAt == null && e <= 0) t.crossedAt = position
+            t.prevEstM = e
             if (e >= -config.facilityPassAfterM) continue
             iterator.remove()
             if (t.id.isNotEmpty()) finishedNaviIds += t.id
-            t.maxKmh?.let { record(FacilityKind.SPEED_BUMP, t.crossedAt ?: position, it, FacilitySource.NAVI, nowMs, out) }
+            finishNavi(t, position, nowMs, out)
         }
     }
 
-    private fun updateCourse(nowMs: Long, progressM: Double, speedKmh: Double?, out: MutableList<FacilityPassDraft>) {
-        for (t in course) {
-            if (t.facility.alongM - config.facilityPassBeforeM > progressM) break
-            if (speedKmh != null && progressM <= t.facility.alongM + config.facilityPassAfterM) t.maxKmh = maxOf(t.maxKmh ?: 0.0, speedKmh)
+    private fun advanceCourse(nowMs: Long, progressM: Double, speedKmh: Double?, out: MutableList<FacilityPassDraft>) {
+        val prevP = lastCourseProgressM
+        for (t in pending) {
+            val start = t.facility.alongM - config.facilityPassBeforeM
+            if (start > progressM) break
+            if (progressM <= t.facility.alongM + config.facilityPassAfterM) {
+                speedKmh?.let { t.maxKmh = maxOf(t.maxKmh ?: 0.0, it) }
+            } else if (t.maxKmh == null && prevP != null && prevP < start && progressM - prevP <= config.facilityMaxStepM) {
+                val step = listOfNotNull(lastSpeedKmh, speedKmh).maxOrNull()
+                if (step != null) t.maxKmh = step
+            }
         }
-        while (course.isNotEmpty() && progressM > course.first().facility.alongM + config.facilityPassAfterM) {
-            val t = course.removeFirst()
-            val max = t.maxKmh ?: continue
-            val f = t.facility
-            // 같은 자리를 내비가 재고 있으면 내비 판정(1순위)에 맡긴다.
-            val aheadM = f.alongM - progressM
-            if (isBumpLike(f.kind) && navi.any { abs(estimateM(it) - aheadM) <= config.facilityDedupM }) continue
-            record(f.kind, f.position, max, FacilitySource.COURSE, nowMs, out)
+        while (pending.isNotEmpty() && progressM > pending.first().facility.alongM + config.facilityPassAfterM) {
+            finishCourse(pending.removeFirst(), nowMs, out)
         }
     }
 
-    private fun record(kind: FacilityKind, position: LatLng?, maxKmh: Double, source: FacilitySource, nowMs: Long, out: MutableList<FacilityPassDraft>) {
-        val duplicate = judged.any { j ->
-            sameKind(j.kind, kind) && (j.position == null || position == null || Geo.distanceM(j.position, position) <= config.facilityDedupM)
+    private fun finishCourse(t: CourseTarget, nowMs: Long, out: MutableList<FacilityPassDraft>) {
+        if (t.consumed) return
+        val partner = t.navi
+        if (t.maxKmh == null) {
+            // 속도를 못 받았다. 짝 내비가 있으면 그쪽이 혼자 판정한다.
+            partner?.course = null
+            return
         }
-        if (duplicate) return
-        judged += Judged(kind, position, nowMs)
-        out += FacilityPassDraft(kind, position, maxKmh, slowed = maxKmh <= slowKmh(kind), source = source)
+        if (partner != null && partner in navi) {
+            held += t
+            return
+        }
+        recordCourse(t, nowMs, out)
+    }
+
+    private fun recordCourse(t: CourseTarget, nowMs: Long, out: MutableList<FacilityPassDraft>) {
+        val max = t.maxKmh ?: return
+        val f = t.facility
+        if (!t.everPaired && consumeUnpaired(FacilitySource.NAVI, f.kind, f.position, nowMs)) return
+        if (!t.everPaired) unpaired += Unpaired(FacilitySource.COURSE, f.kind, f.position, nowMs)
+        out += draft(f.kind, f.position, max, FacilitySource.COURSE)
+    }
+
+    private fun finishNavi(t: NaviTarget, position: LatLng?, nowMs: Long, out: MutableList<FacilityPassDraft>) {
+        val max = t.maxKmh
+        if (max == null) {
+            releaseCourse(t, nowMs, out)
+            return
+        }
+        val c = t.course
+        val at = t.crossedAt ?: position
+        if (c != null) {
+            // 짝지은 코스 항목의 종류·기준으로 판정한다(내비는 고원식도 과속방지턱으로 알린다).
+            c.consumed = true
+            held.remove(c)
+            out += draft(c.facility.kind, at, max, FacilitySource.NAVI)
+            return
+        }
+        if (consumeUnpaired(FacilitySource.COURSE, FacilityKind.SPEED_BUMP, at, nowMs)) return
+        unpaired += Unpaired(FacilitySource.NAVI, FacilityKind.SPEED_BUMP, at, nowMs)
+        out += draft(FacilityKind.SPEED_BUMP, at, max, FacilitySource.NAVI)
+    }
+
+    /** 내비 지점이 판정 없이 끝났다(사라짐·속도 없음): 짝 코스 항목을 풀고, 결과를 보류 중이었으면 기록한다. */
+    private fun releaseCourse(t: NaviTarget, nowMs: Long, out: MutableList<FacilityPassDraft>) {
+        val c = t.course ?: return
+        t.course = null
+        c.navi = null
+        if (held.remove(c)) recordCourse(c, nowMs, out)
+    }
+
+    /** 출처가 [source]인 짝 없는 판정 중 같은 시설로 볼 것이 있으면 하나를 써서 없앤다(일대일). */
+    private fun consumeUnpaired(source: FacilitySource, kind: FacilityKind, position: LatLng?, nowMs: Long): Boolean {
+        val match = unpaired.firstOrNull { u ->
+            !u.consumed && u.source == source && nowMs - u.atMs <= config.facilityDedupMs && isBumpLike(u.kind) && isBumpLike(kind) &&
+                u.position != null && position != null && Geo.distanceM(u.position, position) <= config.facilityPairM
+        } ?: return false
+        match.consumed = true
+        return true
+    }
+
+    private fun draft(kind: FacilityKind, position: LatLng?, maxKmh: Double, source: FacilitySource): FacilityPassDraft {
+        val limit = slowKmh(kind)
+        return FacilityPassDraft(nextSeq++, kind, position, maxKmh, limit.roundToInt(), slowed = maxKmh <= limit, source = source)
     }
 
     private fun slowKmh(kind: FacilityKind): Double = when (kind) {
@@ -142,6 +262,5 @@ class FacilityPassJudge(facilities: List<Facility>, private val config: Feedback
 
     private companion object {
         fun isBumpLike(kind: FacilityKind): Boolean = kind == FacilityKind.SPEED_BUMP || kind == FacilityKind.RAISED_CROSSING
-        fun sameKind(a: FacilityKind, b: FacilityKind): Boolean = a == b || (isBumpLike(a) && isBumpLike(b))
     }
 }

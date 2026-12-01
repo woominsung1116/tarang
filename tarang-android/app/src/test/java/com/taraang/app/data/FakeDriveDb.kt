@@ -89,11 +89,11 @@ class FakeDriveDb {
 
     val facilityPassDao = object : FacilityPassDao {
         override suspend fun insert(pass: FacilityPassEntity): Long {
-            if (facilityPasses.any { it.sessionId == pass.sessionId && it.kind == pass.kind && it.timestampMs == pass.timestampMs }) return -1
+            if (facilityPasses.any { it.sessionId == pass.sessionId && it.seq == pass.seq }) return -1
             facilityPasses += pass.copy(rowId = facilityPasses.size + 1L)
             return facilityPasses.size.toLong()
         }
-        override suspend fun forSession(sessionId: String) = facilityPasses.filter { it.sessionId == sessionId }.sortedBy { it.timestampMs }
+        override suspend fun forSession(sessionId: String) = facilityPasses.filter { it.sessionId == sessionId }.sortedBy { it.seq }
         override suspend fun deleteAll() = facilityPasses.size.also { facilityPasses.clear() }
     }
 

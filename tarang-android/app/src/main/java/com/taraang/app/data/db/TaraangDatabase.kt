@@ -65,10 +65,10 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
 /** v3 → v4: 감속 시설 판정 표(facility_passes) 추가. 기존 표는 그대로다. SQL은 Room이 내보낸 4.json과 같다(MigrationSqlTest). */
 val MIGRATION_3_4_SQL = listOf(
     "CREATE TABLE IF NOT EXISTS `facility_passes` (`rowId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` TEXT NOT NULL, " +
-        "`kind` TEXT NOT NULL, `timestampMs` INTEGER NOT NULL, `lat` REAL, `lon` REAL, `speedKmh` REAL NOT NULL, `slowed` INTEGER NOT NULL, " +
-        "`source` TEXT NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "`seq` INTEGER NOT NULL, `kind` TEXT NOT NULL, `timestampMs` INTEGER NOT NULL, `speedKmh` REAL NOT NULL, `limitKmh` INTEGER NOT NULL, " +
+        "`slowed` INTEGER NOT NULL, `source` TEXT NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
     "CREATE INDEX IF NOT EXISTS `index_facility_passes_sessionId` ON `facility_passes` (`sessionId`)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS `index_facility_passes_sessionId_kind_timestampMs` ON `facility_passes` (`sessionId`, `kind`, `timestampMs`)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS `index_facility_passes_sessionId_seq` ON `facility_passes` (`sessionId`, `seq`)",
 )
 
 val MIGRATION_3_4 = object : Migration(3, 4) {

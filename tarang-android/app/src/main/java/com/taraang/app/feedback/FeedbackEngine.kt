@@ -212,7 +212,7 @@ class FeedbackEngine(
         // 시설 앞 감속(복기 코칭): 코스 위 진행 거리는 구간 제한속도와 같은 조건(코스 위에 있을 때)으로만 쓴다.
         val onCourse = !(offCourseDetector.offCourse || offCourseDetector.beyond)
         val facilityPasses = facilityJudge.update(nowMs, position, progressM, onCourse, speed, cautions)
-            .let { drafts -> if (drafts.isEmpty()) emptyList() else drafts.map { FacilityPass(sessionId, it.kind, nowMs, it.position, it.speedKmh, it.slowed, it.source) } }
+            .let { drafts -> if (drafts.isEmpty()) emptyList() else drafts.map { FacilityPass(sessionId, it.seq, it.kind, nowMs, it.speedKmh, it.limitKmh, it.slowed, it.source) } }
 
         val ctx = TickContext(
             nowMs = nowMs,

@@ -1,9 +1,10 @@
 """시설 앞 감속(복기 코칭) 두 구현 맞춤용 시험 자산을 만든다(ARCHITECTURE.md 5장 "시설 앞 감속").
 
 발표 하이라이트 로그(demo_pt_highlight.json)와 그 코스(번들 s1002, 시설 없음)를 바탕으로:
-- 코스에 시설 4곳을 넣는다: 과속방지턱 A(내비도 알림 → 한 번만, 내비 판정), 과속방지턱 B(코스만), 신호 없는 횡단보도 C(코스만),
-  고원식 횡단보도 D(코스만).
-- 로그 프레임에 내비 SPEED_BUMP 주의 지점을 넣는다: A 자리(id "bump-a") + 코스에 없는 E(id 없음).
+- 코스에 시설 8곳을 넣는다: 과속방지턱 A(내비도 알림 → 짝, 내비 판정 하나), 과속방지턱 B와 25m 뒤 B2(코스 항목끼리는 다른 시설 → 둘 다),
+  신호 없는 횡단보도 C, 고원식 횡단보도 D, 과속방지턱 F(20m 뒤 내비만 아는 G가 있음 → 둘 다), 고원식 횡단보도 R(내비 E가 과속방지턱으로 알림
+  → 짝, 내비 판정이지만 종류·기준은 고원식).
+- 로그 프레임에 내비 SPEED_BUMP 주의 지점을 넣는다: A 자리(id "bump-a"), G(id "bump-g"), R 자리의 E(id 없음).
   남은 거리는 그 프레임의 코스 위 진행 거리로 재고(정수 m), 300m 앞부터 지난 뒤 20m까지 목록에 둔다.
 
 결과는 시험 전용 자산(tarang-android/app/src/test/resources/facility/)에 쓴다. 앱 시연 목록·번들 코스는 바꾸지 않는다.
@@ -29,9 +30,10 @@ ASSETS = ROOT / "tarang-android" / "app" / "src" / "main" / "assets"
 OUT = ROOT / "tarang-android" / "app" / "src" / "test" / "resources" / "facility"
 COURSE_ID = "L1-35.2310-129.0840-s1002-f7d240c9"
 # 코스 위 진행 거리(m). 하이라이트의 속도 변화(과속 직선·회전 감속·보호구역)에 걸치도록 고른 자리다.
-FACILITIES = [("A", "speedBumps", 150.0, None), ("B", "speedBumps", 420.0, None), ("C", "unsignalizedCrossings", 640.0, None),
-              ("D", "unsignalizedCrossings", 880.0, True)]
-NAVI_BUMPS = [("bump-a", 152.0), ("", 1050.0)]
+FACILITIES = [("A", "speedBumps", 150.0, None), ("B", "speedBumps", 420.0, None), ("B2", "speedBumps", 445.0, None),
+              ("F", "speedBumps", 980.0, None), ("C", "unsignalizedCrossings", 640.0, None), ("D", "unsignalizedCrossings", 880.0, True),
+              ("R", "unsignalizedCrossings", 1100.0, True)]
+NAVI_BUMPS = [("bump-a", 152.0), ("bump-g", 1000.0), ("", 1103.0)]
 NAVI_AHEAD_M = 300
 NAVI_AFTER_M = 20
 
@@ -51,7 +53,7 @@ def main() -> None:
     course = next(c for c in bundle["courses"] if c["id"] == COURSE_ID)
     path = feedback_sim.CoursePath(course["path"])
     facilities: dict[str, list] = {}
-    for _, key, along, raised in FACILITIES:
+    for _, key, along, raised in sorted(FACILITIES, key=lambda f: f[2]):
         lat, lon = point_at(path, along)
         item = {"lat": lat, "lon": lon, "alongM": int(along)}
         if raised:
@@ -75,11 +77,11 @@ def main() -> None:
     replay = {**log, "title": "시험: 시설 앞 감속(내비·코스 시설)", "frames": frames}
 
     result = feedback_sim.run(course, frames)
-    passes = [[t, p.kind, p.source, p.slowed, round(p.speed_kmh, 1)] for t, p in result.facility_passes]
-    kinds = {(p[1], p[2]) for p in passes}
-    # 시나리오 약속: 내비·코스가 겹친 A는 내비로 한 번, 코스만 있는 시설과 내비만 있는 E가 모두 판정되고, 줄임·안 줄임이 섞인다.
-    promised = {("SPEED_BUMP", "NAVI"), ("SPEED_BUMP", "COURSE"), ("UNSIGNALIZED_CROSSING", "COURSE"), ("RAISED_CROSSING", "COURSE")}
-    if not promised <= kinds or len(passes) != 5 or len({p[3] for p in passes}) != 2:
+    passes = [[t, p.seq, p.kind, p.source, p.slowed, round(p.speed_kmh, 1), p.limit_kmh] for t, p in result.facility_passes]
+    # 시나리오 약속(진행 거리순): A 내비 / B·B2 코스 둘 / C / D / F 코스 + G 내비 / R은 내비 판정이지만 고원식 종류·기준. 줄임·안 줄임이 섞인다.
+    promised = [("SPEED_BUMP", "NAVI"), ("SPEED_BUMP", "COURSE"), ("SPEED_BUMP", "COURSE"), ("UNSIGNALIZED_CROSSING", "COURSE"),
+                ("RAISED_CROSSING", "COURSE"), ("SPEED_BUMP", "COURSE"), ("SPEED_BUMP", "NAVI"), ("RAISED_CROSSING", "NAVI")]
+    if [(p[2], p[3]) for p in passes] != promised or len({p[4] for p in passes}) != 2:
         sys.exit(f"시나리오 약속이 깨졌다: {passes}")
 
     OUT.mkdir(parents=True, exist_ok=True)

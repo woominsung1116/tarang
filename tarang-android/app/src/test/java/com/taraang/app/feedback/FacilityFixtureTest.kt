@@ -58,22 +58,25 @@ class FacilityFixtureTest {
     fun `app judges the shared facility scenario like the simulator`() {
         val expected = Json.parseToJsonElement(File(dir, "facility_replay.expected.json").readText()).jsonObject
         val course = (CourseJson.parse(File(dir, "facility_course.json").readText(), CourseSource.SERVER) as AppResult.Ok).value.courses.single()
-        assertEquals(4, course.facilities.size)
+        assertEquals(7, course.facilities.size)
         val (passes, spoken, events) = run(course)
         val want = expected.getValue("facilityPasses").jsonArray.map { it.jsonArray }
         assertEquals("판정 수 $passes", want.size, passes.size)
         want.zip(passes).forEach { (w, got) ->
             val (t, p) = got
-            assertEquals(w[1].jsonPrimitive.content, p.kind.name)
-            assertEquals(w[2].jsonPrimitive.content, p.source.name)
-            assertEquals("$w / $p", w[3].jsonPrimitive.boolean, p.slowed)
+            // [시각, 순번, 종류, 출처, 기준 이하, 속도, 기준]
+            assertEquals(w[1].jsonPrimitive.content.toInt(), p.seq)
+            assertEquals(w[2].jsonPrimitive.content, p.kind.name)
+            assertEquals(w[3].jsonPrimitive.content, p.source.name)
+            assertEquals("$w / $p", w[4].jsonPrimitive.boolean, p.slowed)
             assertTrue("$w 시각 / $t", kotlin.math.abs(w[0].jsonPrimitive.long - t) <= 500)
-            assertTrue("$w 속도 / ${p.speedKmh}", kotlin.math.abs(w[4].jsonPrimitive.double - p.speedKmh) <= 2.0)
+            assertTrue("$w 속도 / ${p.speedKmh}", kotlin.math.abs(w[5].jsonPrimitive.double - p.speedKmh) <= 2.0)
+            assertEquals(w[6].jsonPrimitive.content.toInt(), p.limitKmh)
         }
         // 시설 판정은 말하지 않고 다른 기록도 바꾸지 않는다.
         val (none, plainSpoken, plainEvents) = run(course.copy(facilities = emptyList()))
         assertEquals(spoken, plainSpoken)
         assertEquals(events, plainEvents)
-        assertEquals(2, none.size) // 내비 과속방지턱(A, E)만 남는다
+        assertEquals(3, none.size) // 내비 과속방지턱(A, G, E)만 남는다
     }
 }

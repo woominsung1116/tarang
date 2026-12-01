@@ -5,38 +5,75 @@
  "facilityPasses": [
   [
    24000,
+   0,
    "SPEED_BUMP",
    "NAVI",
    false,
-   36.6
+   36.6,
+   30
   ],
   [
    50000,
+   1,
    "SPEED_BUMP",
    "COURSE",
    true,
-   23.8
+   23.8,
+   30
+  ],
+  [
+   55000,
+   2,
+   "SPEED_BUMP",
+   "COURSE",
+   true,
+   19.7,
+   30
   ],
   [
    78500,
+   3,
    "UNSIGNALIZED_CROSSING",
    "COURSE",
    false,
-   35.7
+   35.7,
+   20
   ],
   [
    99500,
+   4,
    "RAISED_CROSSING",
    "COURSE",
    false,
-   48.0
+   48.0,
+   20
   ],
   [
-   120000,
+   109000,
+   5,
+   "SPEED_BUMP",
+   "COURSE",
+   false,
+   32.8,
+   30
+  ],
+  [
+   114000,
+   6,
    "SPEED_BUMP",
    "NAVI",
+   true,
+   15.7,
+   30
+  ],
+  [
+   124000,
+   7,
+   "RAISED_CROSSING",
+   "NAVI",
    false,
-   38.0
+   48.0,
+   20
   ]
  ],
  "events": {

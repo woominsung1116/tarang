@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 4,
-    "identityHash": "3faf7f65cc22d3add0ab35ec1380f41b",
+    "identityHash": "ac83c6fc0fc3008c208a5a7f54064262",
     "entities": [
       {
         "tableName": "sessions",
@@ -314,7 +314,7 @@
       },
       {
         "tableName": "facility_passes",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`rowId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` TEXT NOT NULL, `kind` TEXT NOT NULL, `timestampMs` INTEGER NOT NULL, `lat` REAL, `lon` REAL, `speedKmh` REAL NOT NULL, `slowed` INTEGER NOT NULL, `source` TEXT NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`rowId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` TEXT NOT NULL, `seq` INTEGER NOT NULL, `kind` TEXT NOT NULL, `timestampMs` INTEGER NOT NULL, `speedKmh` REAL NOT NULL, `limitKmh` INTEGER NOT NULL, `slowed` INTEGER NOT NULL, `source` TEXT NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "rowId",
@@ -326,6 +326,12 @@
             "fieldPath": "sessionId",
             "columnName": "sessionId",
             "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "seq",
+            "columnName": "seq",
+            "affinity": "INTEGER",
             "notNull": true
           },
           {
@@ -341,21 +347,15 @@
             "notNull": true
           },
           {
-            "fieldPath": "lat",
-            "columnName": "lat",
-            "affinity": "REAL",
-            "notNull": false
-          },
-          {
-            "fieldPath": "lon",
-            "columnName": "lon",
-            "affinity": "REAL",
-            "notNull": false
-          },
-          {
             "fieldPath": "speedKmh",
             "columnName": "speedKmh",
             "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "limitKmh",
+            "columnName": "limitKmh",
+            "affinity": "INTEGER",
             "notNull": true
           },
           {
@@ -388,15 +388,14 @@
             "createSql": "CREATE INDEX IF NOT EXISTS `index_facility_passes_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
           },
           {
-            "name": "index_facility_passes_sessionId_kind_timestampMs",
+            "name": "index_facility_passes_sessionId_seq",
             "unique": true,
             "columnNames": [
               "sessionId",
-              "kind",
-              "timestampMs"
+              "seq"
             ],
             "orders": [],
-            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_facility_passes_sessionId_kind_timestampMs` ON `${TABLE_NAME}` (`sessionId`, `kind`, `timestampMs`)"
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_facility_passes_sessionId_seq` ON `${TABLE_NAME}` (`sessionId`, `seq`)"
           }
         ],
         "foreignKeys": [
@@ -417,7 +416,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '3faf7f65cc22d3add0ab35ec1380f41b')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ac83c6fc0fc3008c208a5a7f54064262')"
     ]
   }
 }

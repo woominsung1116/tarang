@@ -111,10 +111,10 @@ object ReviewSummary {
     }
 
     /**
-     * 시설 앞 감속 한 줄: 이번 주행에서 지난 [kind] 시설 [total]곳 중 충분히 줄인 [slowed]곳. [before]는 지난번과 견줄 때만(지난번에도 그 시설을 지났을 때)
-     * (지난번 slowed, total). 판정은 주행 중에 끝났고 여기서는 센다.
+     * 시설 앞 감속 한 줄: 이번 주행에서 지난 [kind] 시설 [total]곳 중 기준 [limitKmh] 이하로 지난 [slowed]곳. [before]는 지난번과 견줄 때만
+     * (지난번에도 그 시설을 지났을 때) (지난번 slowed, total). 판정은 주행 중에 끝났고 여기서는 센다. 기준은 판정 때 기록한 값(종류마다 같다).
      */
-    data class FacilityLine(val kind: FacilityKind, val slowed: Int, val total: Int, val before: Pair<Int, Int>?)
+    data class FacilityLine(val kind: FacilityKind, val slowed: Int, val total: Int, val limitKmh: Int, val before: Pair<Int, Int>?)
 
     /** 이번 주행에 지난 시설 종류마다 한 줄([FacilityKind] 순서). 지난 시설이 없으면 빈 목록(시설이 없다고 말하지 않는다). */
     fun facilityLines(summary: DriveSummary, compares: Boolean): List<FacilityLine> {
@@ -124,7 +124,7 @@ object ReviewSummary {
             val (slowed, total) = tally(summary.facilityPasses, kind)
             if (total == 0) return@mapNotNull null
             val before = summary.previous?.takeIf { compares }?.let { tally(it.facilityPasses, kind) }?.takeIf { it.second > 0 }
-            FacilityLine(kind, slowed, total, before)
+            FacilityLine(kind, slowed, total, summary.facilityPasses.first { it.kind == kind }.limitKmh, before)
         }
     }
 

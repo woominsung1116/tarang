@@ -14,7 +14,7 @@ def test_simulator_matches_the_shared_facility_expectation():
     course = json.loads((FIXTURE / expected["course"]).read_text())["courses"][0]
     frames = json.loads((FIXTURE / expected["replay"]).read_text())["frames"]
     r = feedback_sim.run(course, frames)
-    assert [[t, p.kind, p.source, p.slowed, round(p.speed_kmh, 1)] for t, p in r.facility_passes] == expected["facilityPasses"]
+    assert [[t, p.seq, p.kind, p.source, p.slowed, round(p.speed_kmh, 1), p.limit_kmh] for t, p in r.facility_passes] == expected["facilityPasses"]
     # 시설 판정은 기록만 하고 말하지 않으며 다른 기록을 바꾸지 않는다(원본 하이라이트와 같은 발화·기록).
     base = json.loads((FIXTURE.parents[2] / "main" / "assets" / "replay" / "demo_pt_highlight.json").read_text())
     plain = feedback_sim.run({**course, "facilities": None}, base["frames"])

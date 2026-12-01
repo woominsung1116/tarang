@@ -133,9 +133,15 @@ data class FeedbackConfig(
     /** 코칭 가설값: 시설 지점 앞 이 거리부터 [facilityPassAfterM] 뒤까지의 추정 속도 최고값을 "지나는 속도"로 본다(평활 속도의 늦음을 덮는 짧은 창). */
     val facilityPassBeforeM: Double = 10.0,
     val facilityPassAfterM: Double = 5.0,
-    /** 내비가 알린 시설과 코스 시설을 같은 시설로 보는 거리·시간(같은 시설은 한 번만 센다). 같은 시설을 다시 지나는 순환 코스는 시간으로 가른다. */
-    val facilityDedupM: Double = 30.0,
+    /**
+     * 코칭 가설값: 내비가 알린 과속방지턱과 코스 시설을 같은 시설로 짝짓는 거리. 내비 남은 거리는 정수 m·어림이라 몇 m 틀리고, 공공데이터 좌표는
+     * 길가로 몇 m 벗어난다(서버 조회 반경 15m). 코스 항목끼리는 늘 다른 시설이라 이 값으로 합치지 않는다.
+     */
+    val facilityPairM: Double = 15.0,
+    /** 짝을 못 지은 내비·코스 판정을 같은 시설로 보는 시간 한도(위치는 [facilityPairM]). 같은 시설을 다시 지나는 순환 코스는 시간으로 가른다. */
     val facilityDedupMs: Long = 15_000,
+    /** 코칭 가설값: 위치 한 걸음이 이보다 길면 위치가 끊긴 것으로 보고 그 사이 시설은 판정하지 않는다(1초 위치·100km/h면 약 28m). */
+    val facilityMaxStepM: Double = 50.0,
     /** id 없는 내비 주의 지점을 이어 보는 남은 거리 차. */
     val facilityNaviMatchM: Double = 25.0,
     /** 내비 목록에서 빠진 시설이 이보다 멀리 남아 있었으면 지나지 않은 것(경로 변경)으로 보고 버린다. */

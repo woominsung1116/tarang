@@ -139,7 +139,7 @@ class ReviewSummaryTest {
     }
 
     private fun pass(kind: FacilityKind, slowed: Boolean) =
-        FacilityPass(summary.session.id, kind, 0L, null, if (slowed) 20.0 else 40.0, slowed, FacilitySource.COURSE)
+        FacilityPass(summary.session.id, 0, kind, 0L, if (slowed) 20.0 else 40.0, if (kind == FacilityKind.SPEED_BUMP) 30 else 20, slowed, FacilitySource.COURSE)
 
     @Test
     fun `facility lines count slowed passes per kind and compare only when the drives compare`() {
@@ -151,9 +151,9 @@ class ReviewSummaryTest {
         val s = summary.copy(facilityPasses = now, previous = summary.previous!!.copy(facilityPasses = before))
         assertEquals(
             listOf(
-                ReviewSummary.FacilityLine(FacilityKind.SPEED_BUMP, slowed = 2, total = 3, before = 1 to 2),
+                ReviewSummary.FacilityLine(FacilityKind.SPEED_BUMP, slowed = 2, total = 3, limitKmh = 30, before = 1 to 2),
                 // 지난번에 지나지 않은 종류는 견주지 않는다.
-                ReviewSummary.FacilityLine(FacilityKind.UNSIGNALIZED_CROSSING, slowed = 0, total = 1, before = null),
+                ReviewSummary.FacilityLine(FacilityKind.UNSIGNALIZED_CROSSING, slowed = 0, total = 1, limitKmh = 20, before = null),
             ),
             ReviewSummary.facilityLines(s, compares = true),
         )
@@ -170,10 +170,12 @@ class ReviewSummaryTest {
     }
 
     @Test
-    fun `facility sentences describe slowing only, never a pedestrian violation`() {
+    fun `facility sentences say only what was measured, never a pedestrian violation`() {
         val strings = java.io.File("src/main/res/values/strings.xml").readText()
-        val facility = Regex("""<string name="review_facility_[a-z]+">([^<]*)</string>""").findAll(strings).map { it.groupValues[1] }.toList()
-        assertEquals(4, facility.size)
-        assertTrue(facility.none { "보행자" in it || "위반" in it })
+        val facility = Regex("""<string name="review_facility_[a-z_]+">([^<]*)</string>""").findAll(strings).map { it.groupValues[1] }.toList()
+        assertEquals(6, facility.size)
+        assertTrue(facility.none { "보행자" in it || "위반" in it || "충분히" in it })
+        // 기준 속도를 말하는 문장은 모두 "시속 N" 형식이다(보호구역 안내와 같은 표기).
+        assertTrue(facility.filter { "시속" in it }.size == 5)
     }
 }

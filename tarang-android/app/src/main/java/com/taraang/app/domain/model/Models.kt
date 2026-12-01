@@ -76,15 +76,17 @@ data class Facility(val kind: FacilityKind, val position: LatLng, val alongM: Do
 enum class FacilitySource { NAVI, COURSE }
 
 /**
- * 시설 하나를 지난 기록(Room `facility_passes`). [speedKmh]는 시설 앞뒤 판정 구간에서 잰 추정 속도의 최고값,
- * [slowed]는 그때의 기준(FeedbackConfig)으로 충분히 줄였는지. 보행자 유무는 모르므로 감속 여부만 담는다.
+ * 시설 하나를 지난 기록(Room `facility_passes`). [seq]는 이 주행에서의 판정 순번(0부터, 같은 틱의 두 판정을 가른다).
+ * [speedKmh]는 시설 앞뒤 판정 구간에서 잰 추정 속도의 최고값, [limitKmh]는 판정에 쓴 기준(FeedbackConfig), [slowed]는 [speedKmh] ≤ [limitKmh].
+ * 보행자 유무는 모르므로 감속 여부만 담는다. 위치는 복기가 쓰지 않아 담지 않는다(개인정보 최소화).
  */
 data class FacilityPass(
     val sessionId: String,
+    val seq: Int,
     val kind: FacilityKind,
     val timestampMs: Long,
-    val position: LatLng?,
     val speedKmh: Double,
+    val limitKmh: Int,
     val slowed: Boolean,
     val source: FacilitySource,
 )

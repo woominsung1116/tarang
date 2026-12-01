@@ -65,8 +65,9 @@ FACILITY_BUMP_SLOW_KMH = 30.0
 FACILITY_CROSSING_SLOW_KMH = 20.0
 FACILITY_PASS_BEFORE_M = 10.0
 FACILITY_PASS_AFTER_M = 5.0
-FACILITY_DEDUP_M = 30.0
+FACILITY_PAIR_M = 15.0
 FACILITY_DEDUP_MS = 15_000
+FACILITY_MAX_STEP_M = 50.0
 FACILITY_NAVI_MATCH_M = 25.0
 FACILITY_NAVI_LOST_M = 50.0
 MAX_FACILITIES = 40  # CourseJson.MAX_FACILITIES
@@ -737,9 +738,11 @@ def facilities(course: dict) -> list[tuple[str, tuple, float]]:
 
 
 class FacilityPass(NamedTuple):
+    seq: int  # 이 주행에서의 판정 순번(0부터)
     kind: str
-    position: tuple | None
+    position: tuple | None  # 판정기 안의 짝짓기에만 쓴다(앱은 저장하지 않는다)
     speed_kmh: float
+    limit_kmh: int
     slowed: bool
     source: str  # NAVI | COURSE
 
@@ -749,91 +752,188 @@ def _bump_like(kind):
 
 
 class FacilityPassJudge:
-    """앱 FacilityPassJudge와 같은 규칙: 시설 앞 10m~뒤 5m의 추정 속도 최고값, 내비 SPEED_BUMP는 남은 거리 - 움직인 거리로 어림,
-    같은 시설(30m·15초 안, 과속방지턱 = 고원식)은 한 번, 코스 시설을 판정할 때 같은 자리를 내비가 재고 있으면 내비에 맡긴다."""
+    """앱 FacilityPassJudge와 같은 규칙.
+    - 지나는 속도: 시설 앞 10m~뒤 5m의 추정 속도 최고값. 한 걸음에 구간을 통째로 건너뛰면 그 앞뒤 두 틱의 속도 최고값,
+      한 걸음이 FACILITY_MAX_STEP_M보다 길면 판정하지 않는다.
+    - 내비 SPEED_BUMP는 남은 거리 - 움직인 거리로 어림. 목록이 바뀐 틱만 새 알림.
+    - 같은 시설 판단은 출처가 다를 때만, 일대일: 코스 위에서 내비 어림 거리와 코스 과속방지턱·고원식의 남은 거리가 FACILITY_PAIR_M 안이면
+      가장 가까운 하나와 짝. 짝지은 코스 결과는 보류했다가 짝 내비 판정이 오면 그것으로(종류·기준은 코스 항목의 것), 내비가 판정 없이
+      끝나거나 사라지면 코스 결과로 기록. 짝 없는 판정끼리는 출처가 다르고 FACILITY_PAIR_M·FACILITY_DEDUP_MS 안이면 먼저 것 하나만."""
 
     def __init__(self, facility_list):
-        self.course = [[f, None] for f in facility_list]  # [시설, 최고 속도]
-        self.navi = []  # dict(id, remain, odo, max, crossed, seen)
+        self.pending = [{"f": f, "max": None, "navi": None, "ever": False, "consumed": False} for f in sorted(facility_list, key=lambda f: f[2])]
+        self.held = []
+        self.navi = []
         self.finished_ids: set[str] = set()
-        self.judged = []  # (kind, pos, t)
+        self.unpaired = []  # dict(source, kind, pos, t, consumed)
         self.odo = 0.0
         self.last_pos = None
         self.last_cautions = None
+        self.last_course_progress = None
+        self.last_speed = None
+        self.seq = 0
 
     def _est(self, t):
         return t["remain"] - (self.odo - t["odo"])
 
     def update(self, now, pos, progress_m, on_course, speed, cautions):
-        if not self.course and not self.navi and not any(c["type"] == "SPEED_BUMP" for c in cautions):
+        course_progress = progress_m if on_course else None
+        if not self.pending and not self.held and not self.navi and not any(c["type"] == "SPEED_BUMP" for c in cautions):
+            self._remember(pos, course_progress, speed)
             return []
-        if pos is not None:
-            if self.last_pos is not None:
-                self.odo += dist(self.last_pos, pos)
-            self.last_pos = pos
-        self.judged = [j for j in self.judged if now - j[2] <= FACILITY_DEDUP_MS]
+        if pos is not None and self.last_pos is not None:
+            self.odo += dist(self.last_pos, pos)
+        self.unpaired = [u for u in self.unpaired if now - u["t"] <= FACILITY_DEDUP_MS]
         out = []
-        self._navi(now, pos, speed, cautions, out)
-        if on_course and progress_m is not None:
-            self._course(now, progress_m, speed, out)
+        self._navi_list(cautions, now, out)
+        if course_progress is not None:
+            self._pair(course_progress)
+        self._advance_navi(now, pos, speed, out)
+        if course_progress is not None:
+            self._advance_course(now, course_progress, speed, out)
+        self._remember(pos, course_progress, speed)
         return out
 
-    def _navi(self, now, pos, speed, cautions, out):
-        if cautions != self.last_cautions:
-            self.last_cautions = cautions
-            bumps = [c for c in cautions if c["type"] == "SPEED_BUMP"]
-            self.finished_ids &= {c.get("id", "") for c in bumps}
-            for t in self.navi:
-                t["seen"] = False
-            for c in bumps:
-                cid = c.get("id", "")
-                target = next((t for t in self.navi if not t["seen"] and (
-                    t["id"] == cid if cid else t["id"] == "" and abs(self._est(t) - c["remainM"]) <= FACILITY_NAVI_MATCH_M)), None)
-                if target is None and not (cid and cid in self.finished_ids):
-                    target = {"id": cid, "remain": float(c["remainM"]), "odo": self.odo, "max": None, "crossed": None, "seen": True}
-                    self.navi.append(target)
-                if target is not None:
-                    target.update(remain=float(c["remainM"]), odo=self.odo, seen=True)
-            self.navi = [t for t in self.navi if t["seen"] or self._est(t) <= FACILITY_NAVI_LOST_M]
+    def _remember(self, pos, course_progress, speed):
+        if pos is not None:
+            self.last_pos = pos
+        self.last_course_progress = course_progress
+        self.last_speed = speed
+
+    def _navi_list(self, cautions, now, out):
+        if cautions == self.last_cautions:
+            return
+        self.last_cautions = cautions
+        bumps = [c for c in cautions if c["type"] == "SPEED_BUMP"]
+        self.finished_ids &= {c.get("id", "") for c in bumps}
+        for t in self.navi:
+            t["seen"] = False
+        for c in bumps:
+            cid = c.get("id", "")
+            target = next((t for t in self.navi if not t["seen"] and (
+                t["id"] == cid if cid else t["id"] == "" and abs(self._est(t) - c["remainM"]) <= FACILITY_NAVI_MATCH_M)), None)
+            if target is None and not (cid and cid in self.finished_ids):
+                target = {"id": cid, "remain": float(c["remainM"]), "odo": self.odo, "max": None, "crossed": None, "seen": True,
+                          "prev": None, "course": None}
+                self.navi.append(target)
+            if target is not None:
+                target.update(remain=float(c["remainM"]), odo=self.odo, seen=True)
         keep = []
         for t in self.navi:
+            if t["seen"] or self._est(t) <= FACILITY_NAVI_LOST_M:
+                keep.append(t)
+            else:
+                self._release(t, now, out)
+        self.navi = keep
+
+    def _pair(self, progress):
+        for t in self.navi:
+            if t["course"] is not None:
+                continue
             e = self._est(t)
-            if speed is not None and -FACILITY_PASS_AFTER_M <= e <= FACILITY_PASS_BEFORE_M:
-                t["max"] = max(t["max"] or 0.0, speed)
+            cands = [c for c in self.pending if _bump_like(c["f"][0]) and c["navi"] is None and not c["consumed"]]
+            if not cands:
+                continue
+            c = min(cands, key=lambda c: abs(c["f"][2] - progress - e))
+            if abs(c["f"][2] - progress - e) <= FACILITY_PAIR_M:
+                t["course"], c["navi"], c["ever"] = c, t, True
+
+    def _advance_navi(self, now, pos, speed, out):
+        keep = []
+        for t in self.navi:
+            e, prev = self._est(t), t["prev"]
+            if -FACILITY_PASS_AFTER_M <= e <= FACILITY_PASS_BEFORE_M:
+                if speed is not None:
+                    t["max"] = max(t["max"] or 0.0, speed)
+            elif prev is not None and prev > FACILITY_PASS_BEFORE_M and e < -FACILITY_PASS_AFTER_M and prev - e <= FACILITY_MAX_STEP_M:
+                step = [v for v in (self.last_speed, speed) if v is not None]
+                if step:
+                    t["max"] = max(t["max"] or 0.0, max(step))
             if t["crossed"] is None and e <= 0:
                 t["crossed"] = pos
+            t["prev"] = e
             if e >= -FACILITY_PASS_AFTER_M:
                 keep.append(t)
                 continue
             if t["id"]:
                 self.finished_ids.add(t["id"])
-            if t["max"] is not None:
-                self._record("SPEED_BUMP", t["crossed"] or pos, t["max"], "NAVI", now, out)
+            self._finish_navi(t, pos, now, out)
         self.navi = keep
 
-    def _course(self, now, progress_m, speed, out):
-        for t in self.course:
-            if t[0][2] - FACILITY_PASS_BEFORE_M > progress_m:
+    def _advance_course(self, now, progress, speed, out):
+        prev_p = self.last_course_progress
+        for t in self.pending:
+            start = t["f"][2] - FACILITY_PASS_BEFORE_M
+            if start > progress:
                 break
-            if speed is not None and progress_m <= t[0][2] + FACILITY_PASS_AFTER_M:
-                t[1] = max(t[1] or 0.0, speed)
-        while self.course and progress_m > self.course[0][0][2] + FACILITY_PASS_AFTER_M:
-            (kind, fpos, along), mx = self.course.pop(0)
-            if mx is None:
-                continue
-            ahead = along - progress_m
-            if _bump_like(kind) and any(abs(self._est(t) - ahead) <= FACILITY_DEDUP_M for t in self.navi):
-                continue
-            self._record(kind, fpos, mx, "COURSE", now, out)
+            if progress <= t["f"][2] + FACILITY_PASS_AFTER_M:
+                if speed is not None:
+                    t["max"] = max(t["max"] or 0.0, speed)
+            elif t["max"] is None and prev_p is not None and prev_p < start and progress - prev_p <= FACILITY_MAX_STEP_M:
+                step = [v for v in (self.last_speed, speed) if v is not None]
+                if step:
+                    t["max"] = max(step)
+        while self.pending and progress > self.pending[0]["f"][2] + FACILITY_PASS_AFTER_M:
+            self._finish_course(self.pending.pop(0), now, out)
 
-    def _record(self, kind, pos, mx, source, now, out):
-        for jk, jp, _ in self.judged:
-            same = jk == kind or (_bump_like(jk) and _bump_like(kind))
-            if same and (jp is None or pos is None or dist(jp, pos) <= FACILITY_DEDUP_M):
-                return
-        self.judged.append((kind, pos, now))
+    def _finish_course(self, t, now, out):
+        if t["consumed"]:
+            return
+        partner = t["navi"]
+        if t["max"] is None:
+            if partner is not None:
+                partner["course"] = None
+            return
+        if partner is not None and any(n is partner for n in self.navi):
+            self.held.append(t)
+            return
+        self._record_course(t, now, out)
+
+    def _record_course(self, t, now, out):
+        kind, fpos, _ = t["f"]
+        if not t["ever"] and self._consume("NAVI", kind, fpos, now):
+            return
+        if not t["ever"]:
+            self.unpaired.append({"source": "COURSE", "kind": kind, "pos": fpos, "t": now, "consumed": False})
+        out.append(self._draft(kind, fpos, t["max"], "COURSE"))
+
+    def _finish_navi(self, t, pos, now, out):
+        if t["max"] is None:
+            self._release(t, now, out)
+            return
+        c, at = t["course"], t["crossed"] or pos
+        if c is not None:
+            c["consumed"] = True
+            self.held = [h for h in self.held if h is not c]
+            out.append(self._draft(c["f"][0], at, t["max"], "NAVI"))
+            return
+        if self._consume("COURSE", "SPEED_BUMP", at, now):
+            return
+        self.unpaired.append({"source": "NAVI", "kind": "SPEED_BUMP", "pos": at, "t": now, "consumed": False})
+        out.append(self._draft("SPEED_BUMP", at, t["max"], "NAVI"))
+
+    def _release(self, t, now, out):
+        c = t["course"]
+        if c is None:
+            return
+        t["course"], c["navi"] = None, None
+        if any(h is c for h in self.held):
+            self.held = [h for h in self.held if h is not c]
+            self._record_course(c, now, out)
+
+    def _consume(self, source, kind, pos, now):
+        for u in self.unpaired:
+            if (not u["consumed"] and u["source"] == source and now - u["t"] <= FACILITY_DEDUP_MS and _bump_like(u["kind"]) and _bump_like(kind)
+                    and u["pos"] is not None and pos is not None and dist(u["pos"], pos) <= FACILITY_PAIR_M):
+                u["consumed"] = True
+                return True
+        return False
+
+    def _draft(self, kind, pos, mx, source):
         limit = FACILITY_BUMP_SLOW_KMH if kind == "SPEED_BUMP" else FACILITY_CROSSING_SLOW_KMH
-        out.append(FacilityPass(kind, pos, mx, mx <= limit, source))
+        p = FacilityPass(self.seq, kind, pos, mx, round(limit), mx <= limit, source)
+        self.seq += 1
+        return p
 
 
 MAX_SPEED_LIMITS = 60  # CourseJson.speedLimitSpans와 같은 검증

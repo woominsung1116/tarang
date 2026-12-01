@@ -91,7 +91,7 @@ interface FacilityPassDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(pass: FacilityPassEntity): Long
 
-    @Query("SELECT * FROM facility_passes WHERE sessionId = :sessionId ORDER BY timestampMs, rowId")
+    @Query("SELECT * FROM facility_passes WHERE sessionId = :sessionId ORDER BY seq")
     suspend fun forSession(sessionId: String): List<FacilityPassEntity>
 
     @Query("DELETE FROM facility_passes")

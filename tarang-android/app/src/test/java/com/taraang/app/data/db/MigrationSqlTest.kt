@@ -138,15 +138,21 @@ class MigrationSqlTest {
             assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM goals WHERE courseJson IS NOT NULL"))
             assertEquals(0L, db.queryLong("SELECT COUNT(*) FROM facility_passes"))
             db.exec(
-                "INSERT INTO facility_passes (sessionId, kind, timestampMs, lat, lon, speedKmh, slowed, source) " +
-                    "VALUES ('s1', 'SPEED_BUMP', 200, 35.231, 129.084, 22.5, 1, 'NAVI')",
+                "INSERT INTO facility_passes (sessionId, seq, kind, timestampMs, speedKmh, limitKmh, slowed, source) " +
+                    "VALUES ('s1', 0, 'SPEED_BUMP', 200, 22.5, 30, 1, 'NAVI')",
             )
-            // 같은 판정은 한 줄(유니크 인덱스), 세션을 지우면 함께 사라진다(CASCADE).
+            // 같은 판정(세션·순번)은 한 줄, 같은 틱·같은 종류라도 순번이 다르면 둘 다 남는다. 세션을 지우면 함께 사라진다(CASCADE).
             db.exec(
-                "INSERT OR IGNORE INTO facility_passes (sessionId, kind, timestampMs, lat, lon, speedKmh, slowed, source) " +
-                    "VALUES ('s1', 'SPEED_BUMP', 200, 35.231, 129.084, 22.5, 1, 'NAVI')",
+                "INSERT OR IGNORE INTO facility_passes (sessionId, seq, kind, timestampMs, speedKmh, limitKmh, slowed, source) " +
+                    "VALUES ('s1', 0, 'SPEED_BUMP', 200, 22.5, 30, 1, 'NAVI')",
             )
-            assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM facility_passes"))
+            db.exec(
+                "INSERT OR IGNORE INTO facility_passes (sessionId, seq, kind, timestampMs, speedKmh, limitKmh, slowed, source) " +
+                    "VALUES ('s1', 1, 'SPEED_BUMP', 200, 35.0, 30, 0, 'COURSE')",
+            )
+            assertEquals(2L, db.queryLong("SELECT COUNT(*) FROM facility_passes"))
+            // 위치 열이 없다(복기가 쓰지 않아 저장하지 않는다).
+            assertTrue(db.columns("facility_passes").none { it.contains("lat") || it.contains("lon") })
             db.exec("DELETE FROM sessions WHERE id = 's1'")
             assertEquals(0L, db.queryLong("SELECT COUNT(*) FROM facility_passes"))
 

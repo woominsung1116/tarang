@@ -53,11 +53,11 @@ internal fun EventEntity.toDomainOrNull(): DriveEvent? {
 
 internal fun FacilityPass.toEntity() = FacilityPassEntity(
     sessionId = sessionId,
+    seq = seq,
     kind = kind.name,
     timestampMs = timestampMs,
-    lat = position?.lat,
-    lon = position?.lon,
     speedKmh = speedKmh,
+    limitKmh = limitKmh,
     slowed = slowed,
     source = source.name,
 )
@@ -66,8 +66,7 @@ internal fun FacilityPass.toEntity() = FacilityPassEntity(
 internal fun FacilityPassEntity.toDomainOrNull(): FacilityPass? {
     val kind = enumValues<FacilityKind>().firstOrNull { it.name == kind } ?: return null
     val source = enumValues<FacilitySource>().firstOrNull { it.name == source } ?: return null
-    val position = if (lat != null && lon != null) LatLng(lat, lon) else null
-    return FacilityPass(sessionId, kind, timestampMs, position, speedKmh, slowed, source)
+    return FacilityPass(sessionId, seq, kind, timestampMs, speedKmh, limitKmh, slowed, source)
 }
 
 internal fun SegmentFeeling.toEntity() = FeelingEntity(sessionId, maneuverIndex, feeling.name)

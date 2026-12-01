@@ -241,11 +241,14 @@ private fun FacilityLines(lines: List<ReviewSummary.FacilityLine>) {
         lines.forEach { line ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val kind = line.kind.label
+                // 잰 사실만 말한다: 몇 곳을 기준 속도 이하로 지났는지. 1곳이면 따로 쓴다.
                 Text(
-                    when (line.slowed) {
-                        line.total -> stringResource(R.string.review_facility_all, kind, line.total)
-                        0 -> stringResource(R.string.review_facility_none, kind)
-                        else -> stringResource(R.string.review_facility_some, kind, line.total, line.slowed)
+                    when {
+                        line.total == 1 && line.slowed == 1 -> stringResource(R.string.review_facility_one_slow, kind, line.limitKmh)
+                        line.total == 1 -> stringResource(R.string.review_facility_one_fast, kind, line.limitKmh)
+                        line.slowed == line.total -> stringResource(R.string.review_facility_all, kind, line.total, line.limitKmh)
+                        line.slowed == 0 -> stringResource(R.string.review_facility_none, kind, line.total, line.limitKmh)
+                        else -> stringResource(R.string.review_facility_some, kind, line.total, line.slowed, line.limitKmh)
                     },
                     style = MaterialTheme.typography.bodyLarge.koreanPhrase,
                     color = Graphite,

@@ -164,17 +164,17 @@ class DriveRepositoryImplTest {
         )
     }
 
-    private fun pass(sessionId: String, slowed: Boolean, at: Long, kind: FacilityKind = FacilityKind.SPEED_BUMP) =
-        FacilityPass(sessionId, kind, at, LatLng(35.231, 129.084), if (slowed) 22.0 else 41.0, slowed, FacilitySource.COURSE)
+    private fun pass(sessionId: String, slowed: Boolean, at: Long, kind: FacilityKind = FacilityKind.SPEED_BUMP, seq: Int = at.toInt()) =
+        FacilityPass(sessionId, seq, kind, at, if (slowed) 22.0 else 41.0, 30, slowed, FacilitySource.COURSE)
 
     @Test
     fun `facility passes are stored once and shown with the previous drive of the same course and mode`() = runBlocking {
         db.currentCourse = testCourse().copy(id = "L1-x")
         val r = db.repo()
         val first = (r.startSession("L1-x", SignalMode.LIVE) as AppResult.Ok).value
-        r.appendFacilityPass(pass(first.id, slowed = false, at = 10))
-        r.appendFacilityPass(pass(first.id, slowed = false, at = 10)) // 같은 판정 다시: 한 줄
-        r.appendFacilityPass(pass(first.id, slowed = true, at = 20))
+        r.appendFacilityPass(pass(first.id, slowed = false, at = 10, seq = 0))
+        r.appendFacilityPass(pass(first.id, slowed = false, at = 10, seq = 0)) // 같은 판정 다시: 한 줄
+        r.appendFacilityPass(pass(first.id, slowed = true, at = 10, seq = 1)) // 같은 틱·같은 종류의 다른 판정: 남는다
         db.now += 10 * minutes
         r.finishSession(first.id)
         val demo = (r.startSession("L1-x", SignalMode.REPLAY) as AppResult.Ok).value
@@ -197,6 +197,7 @@ class DriveRepositoryImplTest {
         val r = db.repo()
         val s = (r.startSession("L1-x", SignalMode.LIVE) as AppResult.Ok).value
         assertTrue(r.appendFacilityPass(pass(s.id, true, 1).copy(speedKmh = Double.NaN)) is AppResult.Err)
+        assertTrue(r.appendFacilityPass(pass(s.id, true, 1).copy(seq = -1)) is AppResult.Err)
         r.appendFacilityPass(pass(s.id, true, 2))
         r.finishSession(s.id)
         assertEquals(1, db.facilityPasses.size)
@@ -208,7 +209,7 @@ class DriveRepositoryImplTest {
     fun `unknown facility kinds in stored rows are skipped`() = runBlocking {
         val r = db.repo()
         val s = (r.startSession("L1-x", SignalMode.LIVE) as AppResult.Ok).value
-        db.facilityPasses += com.taraang.app.data.db.FacilityPassEntity(1, s.id, "ROUNDABOUT_HUMP", 1, null, null, 10.0, true, "COURSE")
+        db.facilityPasses += com.taraang.app.data.db.FacilityPassEntity(1, s.id, 9, "ROUNDABOUT_HUMP", 1, 10.0, 30, true, "COURSE")
         r.appendFacilityPass(pass(s.id, true, 2))
         assertEquals(1, (r.summary(s.id) as AppResult.Ok).value.facilityPasses.size)
     }
