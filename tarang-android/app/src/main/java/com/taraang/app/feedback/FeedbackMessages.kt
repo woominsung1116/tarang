@@ -94,8 +94,8 @@ object FeedbackMessages {
     const val PARKING_DONE = "끝까지 왔어요."
     const val PARKING_DONE_CENTER = "핸들 가운데로 두세요."
 
-    /** 장소 연습 세션에서 장소를 벗어났다. 종료는 운전자가 정한다. */
-    const val PLACE_LEFT = "장소 밖으로 나온 것 같아요. 연습을 마치려면 주행 종료를 눌러 주세요."
+    /** 장소 연습 세션에서 장소를 벗어났다(음성은 짧게, 종료 안내는 화면 drive_notice_left_place). 종료는 운전자가 정한다. */
+    const val PLACE_LEFT = "장소 밖으로 나온 것 같아요."
     const val TURN_SIGNAL = "깜빡이를 켜 주세요."
     const val HARD_BRAKE_REPEAT = "브레이크를 조금 일찍, 부드럽게 밟아 보세요."
 

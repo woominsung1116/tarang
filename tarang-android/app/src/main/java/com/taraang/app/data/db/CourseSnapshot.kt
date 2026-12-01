@@ -41,7 +41,7 @@ internal object CourseSnapshot {
 
     /** 장소 연습 세션의 장소. 종류 이름을 모르면(다음 버전) 장소 없는 코스로 읽지 않고 스냅샷 전체를 버린다(경로 없는 코스가 되므로). */
     @Serializable
-    private data class AreaJson(val center: Point, val radiusM: Double, val kind: String)
+    private data class AreaJson(val center: Point, val radiusM: Double, val kind: String, val underground: Boolean = false)
 
     /** 주차 연습 설정. 모르는 종류·방향 이름이면 스냅샷 전체를 버린다(장소 코스로 잘못 읽지 않게). */
     @Serializable
@@ -93,7 +93,7 @@ internal object CourseSnapshot {
             dataNotes = course.dataNotes,
             attributions = course.attributions,
             facilities = course.facilities.map { FacilityJson(it.kind.name, it.position.toPoint(), it.alongM) },
-            area = course.area?.let { AreaJson(it.center.toPoint(), it.radiusM, it.kind.name) },
+            area = course.area?.let { AreaJson(it.center.toPoint(), it.radiusM, it.kind.name, it.underground) },
             parking = course.parking?.let { ParkingJson(it.maneuver.name, it.side.name) },
         ),
     )
@@ -119,7 +119,7 @@ internal object CourseSnapshot {
             dataNotes = c.dataNotes,
             attributions = c.attributions,
             facilities = c.facilities.mapNotNull { f -> enumOrNull<FacilityKind>(f.kind)?.let { Facility(it, f.at.toLatLng(), f.alongM) } },
-            area = c.area?.let { a -> PracticeArea(a.center.toLatLng(), a.radiusM, requireNotNull(enumOrNull<PracticeAreaKind>(a.kind))) },
+            area = c.area?.let { a -> PracticeArea(a.center.toLatLng(), a.radiusM, requireNotNull(enumOrNull<PracticeAreaKind>(a.kind)), a.underground) },
             parking = c.parking?.let { p ->
                 ParkingSetup(requireNotNull(enumOrNull<ParkingManeuver>(p.maneuver)), requireNotNull(enumOrNull<ParkingSide>(p.side)))
             },

@@ -23,7 +23,7 @@ def test_simulator_matches_the_shared_place_expectation():
     assert [[t, c] for t, c in r.spoken] == expected["spoken"]
     assert [[t, o] for t, o in r.outside] == expected["outside"]
     # 경로가 없어 회전·코스 이탈 기록이 없다. 급제동은 그대로 센다.
-    assert {e.type for e in r.events} <= {"SPEEDING", "HARD_BRAKE"}
+    assert {e.type for e in r.events} <= {"PLACE_SPEEDING", "HARD_BRAKE"}  # 권장 상한 초과는 제한속도 초과(SPEEDING)가 아니다
     assert r.guidance == [(t, "place_left") for t, c in r.spoken if c == "ROUTE_GUIDANCE"]
 
 
@@ -40,24 +40,41 @@ def test_home_complex_uses_the_higher_cap():
     lot = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area=expected["area"])
     home = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area={**expected["area"], "kind": "HOME_COMPLEX"})
     # 단지 기준은 20+3=23: 시속 18·20 구간은 아래이고, 25 구간은 6초라 평활 속도가 23을 5초 넘지 못해 과속이 없다.
-    assert lot.event_types().count("SPEEDING") > home.event_types().count("SPEEDING") == 0
+    assert lot.event_types().count("PLACE_SPEEDING") > home.event_types().count("PLACE_SPEEDING") == 0
     assert home.outside == lot.outside
 
 
-def test_leaving_is_suggested_once_per_exit():
-    """밖에 5초 머물면 한 번 말하고, 돌아왔다가 다시 나가면 또 말한다. 종료는 하지 않는다(finished_at 없음)."""
-    area = {"lat": 35.23, "lon": 129.08, "radiusM": 50.0, "kind": "PARKING_LOT"}
+def _in_out_frames(xs, area_r=50.0):
     m = 1 / (111_320.0 * 0.8168)  # 북위 35.23도 경도 1m
 
     def frame(t, east_m):
         return {"t": t, "lat": 35.23, "lon": 129.08 + east_m * m, "heading": 90.0, "speedLimitKmh": None, "turnSignal": "OFF",
                 "brake": False, "warnings": [], "nextTurn": None, "caution": []}
 
-    xs = [0] * 4 + [80] * 30 + [0] * 10 + [80] * 30  # 0.5초 간격: 안 → 밖 15초 → 안 5초 → 밖 15초
-    r = feedback_sim.run(COURSE, [frame(i * 500, x) for i, x in enumerate(xs)], guidance_input="COURSE_LINE", area=area)
-    assert [c for _, c in r.spoken].count("ROUTE_GUIDANCE") == 2
-    assert [o for _, o in r.outside] == [True, False, True]
+    area = {"lat": 35.23, "lon": 129.08, "radiusM": area_r, "kind": "PARKING_LOT"}
+    return area, [frame(i * 500, x) for i, x in enumerate(xs)]
+
+
+def test_leaving_is_said_at_most_twice_a_minute_apart():
+    """장소 밖 음성은 세션당 2번까지, 60초 간격. 화면 상태(outside)는 나갈 때마다 바뀐다. 종료는 하지 않는다(finished_at 없음)."""
+    # 0.5초 간격: 안 2초 → (밖 15초 → 안 5초) 여섯 번 = 약 2분 반
+    xs = [0] * 4 + ([80] * 30 + [0] * 10) * 6
+    area, frames = _in_out_frames(xs)
+    r = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area=area)
+    said = [t for t, c in r.spoken if c == "ROUTE_GUIDANCE"]
+    assert len(said) == feedback_sim.PLACE_LEAVE_VOICE_MAX == 2
+    assert said[1] - said[0] >= feedback_sim.PLACE_LEAVE_VOICE_COOLDOWN_MS == 60_000
+    assert [o for _, o in r.outside] == [True, False] * 6
     assert r.finished_at is None
+
+
+def test_underground_lot_does_not_say_leaving():
+    """지하 주차장은 위치가 튀어 장소 밖 음성을 끈다(화면 상태는 그대로)."""
+    xs = [0] * 4 + [80] * 30 + [0] * 10
+    area, frames = _in_out_frames(xs)
+    r = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area={**area, "underground": True})
+    assert "ROUTE_GUIDANCE" not in r.spoken_types()
+    assert [o for _, o in r.outside] == [True, False]
 
 
 def test_place_constants_match_the_app_config():
@@ -70,6 +87,8 @@ def test_place_constants_match_the_app_config():
     assert values["placeComplexSpeedCapKmh"] == feedback_sim.PLACE_COMPLEX_CAP_KMH
     assert values["placeLeaveSustainMs"] == feedback_sim.PLACE_LEAVE_SUSTAIN_MS
     assert values["placeSpeedSlackKmh"] == feedback_sim.PLACE_SPEED_SLACK_KMH
+    assert values["placeLeaveVoiceMax"] == feedback_sim.PLACE_LEAVE_VOICE_MAX
+    assert values["placeLeaveVoiceCooldownMs"] == feedback_sim.PLACE_LEAVE_VOICE_COOLDOWN_MS
 
 
 # --- 주차 연습(앱 ParkingCoach, ARCHITECTURE.md 5장 "주차 연습") ---
@@ -156,7 +175,7 @@ def test_place_speed_advice_is_said_once_per_session():
     expected, frames = _load()
     r = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area=expected["area"])
     assert r.spoken_types().count("SPEED_LIMIT_SUSTAINED") == 1
-    assert r.event_types().count("SPEEDING") >= 2
+    assert r.event_types().count("PLACE_SPEEDING") >= 2
 
 
 # --- 손으로 쓴 불변식(기대 파일 값과 별개): 두 구현에 같은 설계 결함이 있으면 기대 파일 맞춤만으로는 못 잡는다 ---

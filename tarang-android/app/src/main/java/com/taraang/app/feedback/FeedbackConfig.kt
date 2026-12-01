@@ -159,6 +159,9 @@ data class FeedbackConfig(
     val placeSpeedSlackKmh: Double = 3.0,
     /** 장소 밖에 이만큼 머물면 종료를 제안한다(위치 튐에 바로 말하지 않게, 코스 이탈 확정과 같은 값). */
     val placeLeaveSustainMs: Long = 5_000,
+    /** "장소 밖" 음성은 세션당 이만큼까지, [placeLeaveVoiceCooldownMs] 간격으로(드나들 때마다 되풀이하지 않게). 화면 표시는 늘 한다. */
+    val placeLeaveVoiceMax: Int = 2,
+    val placeLeaveVoiceCooldownMs: Long = 60_000,
 
     // 주차 연습(ARCHITECTURE.md 5장 "주차 연습", 조사 문서 PARKING_PRACTICE_20261201 5.1·5.4). 모두 실차 보정 전 시작값(코칭 가설값).
     /** 조향 한계를 모를 때 쓰는 앞바퀴 최대각(아이오닉 5 록투록 2.67회·조향비 14.26:1로 계산한 값). */

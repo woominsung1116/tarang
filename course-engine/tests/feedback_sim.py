@@ -75,6 +75,8 @@ MAX_FACILITIES = 40  # CourseJson.MAX_FACILITIES
 PLACE_LOT_CAP_KMH = 10  # 주차장 권장 상한(코칭 가설값, FACT_CHECK 10)
 PLACE_COMPLEX_CAP_KMH = 20  # 아파트 단지 권장 상한(주택건설기준 등에 관한 규정 제26조 설계속도 20)
 PLACE_LEAVE_SUSTAIN_MS = 5_000  # 장소 밖에 이만큼 머물면 종료를 제안한다
+PLACE_LEAVE_VOICE_MAX = 2  # "장소 밖" 음성은 세션당 이만큼까지
+PLACE_LEAVE_VOICE_COOLDOWN_MS = 60_000  # 그리고 이 간격으로
 PLACE_SPEED_SLACK_KMH = 3.0  # 권장 상한 + 이 여유가 기준. 안내는 세션당 한 번
 PLACE_CAP = {"PARKING_LOT": PLACE_LOT_CAP_KMH, "HOME_COMPLEX": PLACE_COMPLEX_CAP_KMH}
 # 길 안내(FeedbackConfig guidance*, ARCHITECTURE.md 5장 "길 안내"). run(guidance=True)일 때만 돈다.
@@ -1542,7 +1544,9 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     nextTurn이 있는 프레임(= TBT 콜백)이 NAVI_TURN_FRESH_MS 안에 있을 때 내비. 그 밖에는 코스 회전 지점.
     guidance_input: 시작 방식(앱 GuidanceInput). "NAVI"(코스를 내비에 넘김, 재생 로그도 이것)면 위 규칙, "COURSE_LINE"(내비에 보내지 않음)이면
     내비 nextTurn·route를 길 안내·판정 입력으로 쓰지 않고 주의 지점은 지금 구역 안(remainM ≤ 0)만 쓴다. 제한속도는 지금 도로 값이라 그대로 쓴다.
-    area: 장소 연습 세션(앱 Course.area) {"lat","lon","radiusM","kind": "PARKING_LOT"|"HOME_COMPLEX"}. 코스 path·maneuvers는 비어 있다.
+    area: 장소 연습 세션(앱 Course.area) {"lat","lon","radiusM","kind": "PARKING_LOT"|"HOME_COMPLEX", "underground"(선택, 지하면 장소 밖 음성 끔)}.
+    코스 path·maneuvers는 비어 있다. 권장 상한 초과는 PLACE_SPEEDING으로 기록하고, 장소 밖 음성은 세션당 PLACE_LEAVE_VOICE_MAX번·
+    PLACE_LEAVE_VOICE_COOLDOWN_MS 간격까지다.
     길 안내를 끄고, 내비 제한속도 대신 장소 권장 상한 자체(+여유 없음)로 과속을 보고, 장소 밖에 PLACE_LEAVE_SUSTAIN_MS 머물면
     ROUTE_GUIDANCE로 한 번 종료를 제안한다(다시 들어오면 풀린다).
     parking: 주차 연습(앱 Course.parking, area가 있을 때만) {"maneuver", "side", "previous"(지난 주차 연습 수, 기본 0),
@@ -1558,6 +1562,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     outside_since = None
     outside_area = False
     leave_spoken = False
+    leave_voice_count, leave_voice_at = 0, None
     place_speed_spoken = False
     coach = (ParkingCoach(parking["maneuver"], parking["side"], parking.get("previous", 0),
                           parking.get("reverseCorrections", PARKING_REVERSE_CORRECTIONS_DEFAULT))
@@ -1753,7 +1758,10 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
                     outside_area = True
             if outside_area != was_outside:
                 res.outside.append((now, outside_area))
-            if outside_area and not leave_spoken:
+            # 음성은 세션당 상한·간격 안에서만, 지하 주차장은 끈다(앱 FeedbackEngine과 같다). 화면 상태(outside)는 늘 바뀐다
+            voice_ok = (not area.get("underground", False) and leave_voice_count < PLACE_LEAVE_VOICE_MAX
+                        and (leave_voice_at is None or now - leave_voice_at >= PLACE_LEAVE_VOICE_COOLDOWN_MS))
+            if outside_area and not leave_spoken and voice_ok:
                 cands.append("ROUTE_GUIDANCE")
         # NEW_WARNING
         active = set(f["warnings"])
@@ -1785,7 +1793,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
         threshold = place_cap + PLACE_SPEED_SLACK_KMH if place_cap is not None else (limit + OVER_LIMIT_KMH if limit else None)
         if speed_over.update(speed, threshold, now):
             speed_spoken = False
-            emit("SPEEDING")
+            emit("PLACE_SPEEDING" if place_cap is not None else "SPEEDING")  # 장소 권장 상한은 법정 제한속도가 아니다(앱 DriveEventType.PLACE_SPEEDING)
         if speed_over.in_episode and not speed_spoken and not (place_cap is not None and place_speed_spoken):
             cands.append("SPEED_LIMIT_SUSTAINED")
         # TURN_SIGNAL_MISSING + 기록 판정(TurnSignalJudge)
@@ -1849,6 +1857,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
         if c in GUIDANCE:
             if area is not None:  # 장소 세션은 길 안내가 꺼져 있어 길 안내 후보는 종료 제안뿐이다
                 leave_spoken = True
+                leave_voice_count, leave_voice_at = leave_voice_count + 1, now
                 res.guidance.append((now, "place_left"))
             else:
                 res.guidance.append((now, guide.on_spoken(now)))

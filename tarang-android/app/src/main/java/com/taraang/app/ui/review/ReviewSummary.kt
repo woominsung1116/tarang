@@ -23,6 +23,7 @@ object ReviewSummary {
     private val FEWER_IS_BETTER = setOf(
         DriveEventType.TURN_SIGNAL_MISSED,
         DriveEventType.SPEEDING,
+        DriveEventType.PLACE_SPEEDING,
         DriveEventType.SCHOOL_ZONE_SPEEDING,
         DriveEventType.HARD_BRAKE,
         DriveEventType.OFF_COURSE,

@@ -43,7 +43,13 @@ enum class PracticeAreaKind { PARKING_LOT, HOME_COMPLEX }
  * 코스(경로) 없이 그 안에서 자유롭게 저속 연습하는 장소(ARCHITECTURE.md 5장 "장소 연습 세션").
  * [center]에서 [radiusM]을 벗어나면 엔진이 종료를 제안한다(종료는 하지 않는다).
  */
-data class PracticeArea(val center: LatLng, val radiusM: Double, val kind: PracticeAreaKind) {
+data class PracticeArea(
+    val center: LatLng,
+    val radiusM: Double,
+    val kind: PracticeAreaKind,
+    /** 지하 주차장. 위치가 튀어 "장소 밖" 판정을 믿을 수 없으므로 엔진이 그 음성을 끈다(화면 표시는 그대로). */
+    val underground: Boolean = false,
+) {
     fun contains(position: LatLng): Boolean = Geo.distanceM(center, position) <= radiusM
 }
 
@@ -94,7 +100,7 @@ fun PracticePlace.toPracticeCourse(): Course = practiceCourse(
     title = name,
     center = position,
     destination = entrance ?: position,
-    area = PracticeArea(position, PRACTICE_PLACE_RADIUS_M, PracticeAreaKind.PARKING_LOT),
+    area = PracticeArea(position, PRACTICE_PLACE_RADIUS_M, PracticeAreaKind.PARKING_LOT, underground = kind == PlaceKind.UNDERGROUND_LOT),
     attributions = attributions,
 )
 

@@ -122,7 +122,7 @@ class PlaceSessionFixtureTest {
     @Test
     fun `home complex cap is twenty`() {
         val r = run(course.copy(area = area.copy(kind = PracticeAreaKind.HOME_COMPLEX)))
-        assertEquals(0, r.events.count { it.second == "SPEEDING" }) // 기준 20+3: 시속 25 구간 6초로는 5초 지속을 넘지 못한다
+        assertEquals(0, r.events.count { it.second == "PLACE_SPEEDING" }) // 기준 20+3: 시속 25 구간 6초로는 5초 지속을 넘지 못한다
         assertEquals(setOf(ShownSpeedLimit(20, estimated = true)), r.shown)
     }
 
@@ -140,5 +140,54 @@ class PlaceSessionFixtureTest {
         assertEquals(LatLng(35.2305, 129.0805), c.destination)
         assertEquals(PracticeAreaKind.PARKING_LOT, c.area?.kind)
         assertEquals(place.position, place.copy(entrance = null).toPracticeCourse().destination)
+    }
+
+    // --- 독립 리뷰 M5·M6 ---
+
+    @Test
+    fun `a place records the recommended cap as its own event, not road speeding`() {
+        val r = run(course)
+        assertTrue(r.events.toString(), r.events.any { it.second == "PLACE_SPEEDING" })
+        assertTrue(r.events.none { it.second == "SPEEDING" })
+        assertEquals("권장 속도 초과", com.taraang.app.domain.model.DriveEventType.PLACE_SPEEDING.label)
+    }
+
+    /** 장소 안 2초 → (밖 15초 → 안 5초)를 [cycles]번. 0.5초 간격 위치. 말한 (시각, 문장)과 장소 밖 상태 바뀜 수를 돌려준다. */
+    private fun inOut(area: PracticeArea, cycles: Int): Pair<List<Pair<Long, String>>, Int> {
+        val mPerDegLon = com.taraang.app.core.Geo.distanceM(area.center, LatLng(area.center.lat, area.center.lon + 1.0))
+        val xs = List(4) { 0.0 } + List(cycles) { List(30) { 80.0 } + List(10) { 0.0 } }.flatten()
+        val engine = FeedbackEngine("s", course.copy(area = area), FeedbackSettings(), guidanceInput = GuidanceInput.COURSE_LINE)
+        val all = SignalAvailability(SignalKey.entries.associateWith { SignalStatus.AVAILABLE })
+        val said = mutableListOf<Pair<Long, String>>()
+        var changes = 0
+        var was = false
+        var now = 0L
+        while (now < xs.size * 500L) {
+            val p = LatLng(area.center.lat, area.center.lon + xs[(now / 500).toInt()] / mPerDegLon)
+            val r = engine.tick(com.taraang.app.domain.signal.VehicleSnapshot(timestampMs = now), com.taraang.app.domain.signal.NaviSnapshot(timestampMs = now, position = p), all, now)
+            r.message?.let { if (it.type == FeedbackType.ROUTE_GUIDANCE) said += now to it.text }
+            if (r.outsideArea != was) changes++
+            was = r.outsideArea
+            now += 250
+        }
+        return said to changes
+    }
+
+    @Test
+    fun `leaving is said at most twice a minute apart, short, and the screen keeps the end hint`() {
+        val (said, changes) = inOut(area.copy(radiusM = 50.0), cycles = 6)
+        assertEquals(listOf(FeedbackMessages.PLACE_LEFT, FeedbackMessages.PLACE_LEFT), said.map { it.second })
+        assertTrue(said.toString(), said[1].first - said[0].first >= FeedbackConfig().placeLeaveVoiceCooldownMs)
+        assertEquals(12, changes) // 화면 상태는 나갈 때마다 바뀐다
+        assertEquals("장소 밖으로 나온 것 같아요.", FeedbackMessages.PLACE_LEFT)
+    }
+
+    @Test
+    fun `an underground lot does not say leaving`() {
+        val (said, changes) = inOut(area.copy(radiusM = 50.0, underground = true), cycles = 1)
+        assertEquals(emptyList<Pair<Long, String>>(), said)
+        assertEquals(2, changes)
+        val place = PracticePlace("u1", "지하", PlaceKind.UNDERGROUND_LOT, area.center, null, null, null, null, null, 100, null)
+        assertTrue(place.toPracticeCourse().area!!.underground)
     }
 }

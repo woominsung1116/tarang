@@ -41,6 +41,7 @@ object HistoryRows {
         DriveEventType.NEW_WARNING,
         DriveEventType.SCHOOL_ZONE_SPEEDING,
         DriveEventType.SPEEDING,
+        DriveEventType.PLACE_SPEEDING,
         DriveEventType.HARD_BRAKE,
         DriveEventType.OFF_COURSE,
     )

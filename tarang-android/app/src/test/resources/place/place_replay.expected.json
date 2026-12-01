@@ -9,11 +9,11 @@
  "events": [
   [
    9500,
-   "SPEEDING"
+   "PLACE_SPEEDING"
   ],
   [
    26000,
-   "SPEEDING"
+   "PLACE_SPEEDING"
   ],
   [
    26500,
@@ -21,11 +21,11 @@
   ],
   [
    34000,
-   "SPEEDING"
+   "PLACE_SPEEDING"
   ],
   [
    61500,
-   "SPEEDING"
+   "PLACE_SPEEDING"
   ]
  ],
  "spoken": [

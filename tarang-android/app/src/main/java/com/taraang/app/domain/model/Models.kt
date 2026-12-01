@@ -265,6 +265,8 @@ enum class DriveEventType(val label: String) {
     TURN_SIGNAL_OK("회전 전 방향지시등"),
     TURN_SIGNAL_MISSED("방향지시등 미사용"),
     SPEEDING("제한속도 초과"),
+    /** 장소 연습 세션의 권장 상한 초과. 법정 제한속도가 아니라 코칭 가설값이라 [SPEEDING]과 나눈다. */
+    PLACE_SPEEDING("권장 속도 초과"),
     SCHOOL_ZONE_SPEEDING("어린이보호구역 속도 초과"),
     HARD_BRAKE("급제동"),
     NEW_WARNING("새 차량 경고"),

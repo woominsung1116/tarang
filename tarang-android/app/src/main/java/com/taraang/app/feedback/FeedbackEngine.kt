@@ -115,6 +115,8 @@ class FeedbackEngine(
     private var outsideSince: Long? = null
     private var outsideArea = false
     private var leaveSpoken = false
+    private var leaveVoiceCount = 0
+    private var leaveVoiceAtMs: Long? = null
 
     // 길 안내(설정 guidanceVoice). 꺼져 있으면 아래는 쓰이지 않고 판정은 예전과 같다.
     // 장소 연습 세션은 길 안내가 없다(경로가 없다).
@@ -285,7 +287,10 @@ class FeedbackEngine(
             }
         }
         updateArea(position, nowMs)
-        if (outsideArea && !leaveSpoken) {
+        // "장소 밖" 음성: 나갈 때마다 한 번이되 세션당 상한·간격 안에서만, 지하 주차장은 끈다(위치가 튀어 믿을 수 없다). 화면은 outsideArea로 늘 보인다.
+        val leaveVoiceOk = area?.underground != true && leaveVoiceCount < config.placeLeaveVoiceMax &&
+            leaveVoiceAtMs.let { it == null || nowMs - it >= config.placeLeaveVoiceCooldownMs }
+        if (outsideArea && !leaveSpoken && leaveVoiceOk) {
             candidates += FeedbackCandidate(FeedbackType.ROUTE_GUIDANCE, FeedbackMessages.PLACE_LEFT)
             candidateRules += LEAVE_MARKER
         }
@@ -307,7 +312,11 @@ class FeedbackEngine(
             val rule = candidateRules[candidates.indexOfFirst { it === chosen }]
             when {
                 rule === GUIDE_MARKER -> guide.onSpoken(nowMs)
-                rule === LEAVE_MARKER -> leaveSpoken = true
+                rule === LEAVE_MARKER -> {
+                    leaveSpoken = true
+                    leaveVoiceCount++
+                    leaveVoiceAtMs = nowMs
+                }
                 rule === PARKING_MARKER -> parkingCoach?.onSpoken()
                 else -> rule.onSpoken(ctx)
             }

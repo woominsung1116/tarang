@@ -128,8 +128,9 @@ class SpeedLimitRule(private val config: FeedbackConfig) : FeedbackRule {
         val threshold = cap?.let { it + config.placeSpeedSlackKmh } ?: limit?.let { it + config.speedOverLimitKmh }
         if (over.update(ctx.speedKmh, threshold, ctx.nowMs)) {
             spokenInEpisode = false
-            val basis = if (cap != null) "장소 권장 ${cap}km/h" else "제한 ${limit}km/h"
-            events += RuleEvent(DriveEventType.SPEEDING, "$basis, 추정 ${ctx.speedKmh?.toInt()}km/h")
+            // 장소 권장 상한은 법정 제한속도가 아니라 따로 기록한다(목록에 "제한속도 초과"로 뜨지 않게).
+            events += if (cap != null) RuleEvent(DriveEventType.PLACE_SPEEDING, "장소 권장 ${cap}km/h, 추정 ${ctx.speedKmh?.toInt()}km/h")
+            else RuleEvent(DriveEventType.SPEEDING, "제한 ${limit}km/h, 추정 ${ctx.speedKmh?.toInt()}km/h")
         }
         if (!over.inEpisode || spokenInEpisode || (cap != null && placeSpoken)) return null
         return FeedbackCandidate(type, if (cap != null) FeedbackMessages.placeSpeed(cap) else FeedbackMessages.SPEED_LIMIT)
