@@ -195,8 +195,8 @@ class MigrationSqlTest {
             db.exec("UPDATE sessions SET maxSpeedKmh = 18.5 WHERE id = 's1'")
             // 주차 결과는 세션당 한 줄이고 세션을 지우면 함께 지워진다(CASCADE).
             db.exec(
-                "INSERT INTO parking_results (sessionId, maneuver, side, completed, shuttles, durationMs, reverseStops, stoppedSteers, wrongWay, endStraight) " +
-                    "VALUES ('s1', 'REVERSE_BAY', 'RIGHT', 1, 2, 65000, 3, 1, 0, 1)",
+                "INSERT INTO parking_results (sessionId, maneuver, side, completed, shuttles, durationMs, reverseStops, stoppedSteers, wrongWay, endStraight, signalLost) " +
+                    "VALUES ('s1', 'REVERSE_BAY', 'RIGHT', 1, 2, 65000, 3, 1, 0, 1, 0)",
             )
             assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM parking_results WHERE sessionId = 's1' AND endStraight = 1"))
             assertEquals(1L, db.queryLong("SELECT COUNT(*) FROM sessions WHERE maxSpeedKmh = 18.5"))

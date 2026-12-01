@@ -47,11 +47,10 @@ class ParkingFixtureTest {
     private val course = HomeArea(area.center, 100, 0).toPracticeCourse("시험").copy(id = "P-fixture", area = area).withParking(setup)
 
     /** 시뮬레이터 열쇠 → 앱 문장(FeedbackMessages가 단일 출처). */
-    private fun text(key: List<String>): String = when (key[0]) {
+    private fun text(key: List<String>, setup: ParkingSetup = this.setup): String = when (key[0]) {
         "step" -> FeedbackMessages.parkingStep(setup.maneuver, ParkingStep.valueOf(key[1]), setup.side)!!
         "intro" -> FeedbackMessages.PARKING_INTRO_REVERSE
         "wrong" -> FeedbackMessages.parkingWrongWay(ParkingSide.valueOf(key[1]))
-        "stop" -> FeedbackMessages.PARKING_STOP
         "center" -> FeedbackMessages.PARKING_CENTER
         "wheels" -> FeedbackMessages.PARKING_WHEELS_STRAIGHT
         "retry" -> FeedbackMessages.parkingRetry(setup.maneuver)
@@ -122,5 +121,43 @@ class ParkingFixtureTest {
         // 주차 설정이 없는 장소 연습은 결과가 없다.
         assertNull(FeedbackEngine("s", course.copy(parking = null), FeedbackSettings()).parkingResult())
         assertTrue(expected.getValue("result").jsonObject.getValue("endStraight") != JsonNull)
+    }
+
+    @Test
+    fun `app handles the shared boundary scenes like the simulator`() {
+        val data = Json.parseToJsonElement(File(dir, "place_parking_scenes.expected.json").readText()).jsonObject
+        val scenes = data.getValue("scenes").jsonArray.map { it.jsonObject }
+        assertEquals(7, scenes.size)
+        for (sc in scenes) {
+            val name = sc.getValue("name").jsonPrimitive.content
+            val p = sc.getValue("parking").jsonObject
+            val setup = ParkingSetup(ParkingManeuver.valueOf(p.getValue("maneuver").jsonPrimitive.content), ParkingSide.valueOf(p.getValue("side").jsonPrimitive.content))
+            val logText = """{"courseId":"x","steeringMaxDeg":${sc.getValue("steeringMaxDeg")},"frames":${sc.getValue("frames")}}"""
+            val log = (ReplayLogParser.parse(logText) as AppResult.Ok).value
+            val c = HomeArea(area.center, 100, 0).toPracticeCourse("시험").copy(id = "P-fixture", area = area).withParking(setup)
+            val engine = FeedbackEngine("fixture", c, FeedbackSettings(), guidanceInput = GuidanceInput.COURSE_LINE)
+            val said = mutableListOf<Pair<Long, String>>()
+            var i = 0
+            var now = 0L
+            val end = log.frames.last().offsetMs + 250
+            while (now <= end) {
+                while (i + 1 < log.frames.size && log.frames[i + 1].offsetMs <= now) i++
+                val f = log.frames[i]
+                engine.tick(f.vehicle.copy(timestampMs = f.offsetMs), f.naviAt(f.offsetMs), all, now).message
+                    ?.takeIf { it.type == FeedbackType.PARKING_GUIDANCE }?.let { said += now to it.text }
+                now += 250
+            }
+            val want = sc.getValue("said").jsonArray.map { e -> e.jsonArray.let { it[0].jsonPrimitive.long to text(it.drop(1).map { k -> k.jsonPrimitive.content }, setup) } }
+            assertEquals("$name: $said", want.map { it.second }, said.map { it.second })
+            want.zip(said).forEach { (w, g) -> assertTrue("$name $w / $g", abs(w.first - g.first) <= 500) }
+            val r = engine.parkingResult()!!
+            val w = sc.getValue("result").jsonObject
+            assertEquals(name, w.getValue("completed").jsonPrimitive.boolean, r.completed)
+            assertEquals(name, w.getValue("shuttles").jsonPrimitive.int, r.shuttles)
+            assertEquals(name, w.getValue("reverseStops").jsonPrimitive.int, r.reverseStops)
+            assertEquals(name, w.getValue("stoppedSteers").jsonPrimitive.int, r.stoppedSteers)
+            assertEquals(name, w.getValue("wrongWay").jsonPrimitive.int, r.wrongWay)
+            assertEquals(name, w.getValue("signalLost").jsonPrimitive.boolean, r.signalLost)
+        }
     }
 }

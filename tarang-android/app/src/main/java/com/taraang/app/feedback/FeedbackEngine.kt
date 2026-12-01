@@ -267,9 +267,18 @@ class FeedbackEngine(
             candidates += guideCandidate
             candidateRules += GUIDE_MARKER
         }
-        // 주차 안내: 기어·조향·브레이크가 모두 들어올 때만 판단한다(하나라도 없으면 단계를 알 수 없다). 길 안내 다음, 코칭 규칙 앞.
-        if (parkingCoach != null && PARKING_SIGNALS.all(availability::isAvailable)) {
-            parkingCoach.update(nowMs, vehicle.gear, vehicle.steeringDeg, vehicle.brakePressed, vehicle.steeringMaxDeg)?.let {
+        // 주차 안내: 틱마다 부르고, 쓸 수 없는 신호는 모름(null)으로 넘긴다. 코치는 셋 다 있을 때만 판단하고 시작 뒤 끊기면 기록한다.
+        // 차속은 있을 때만 멈춤 판정에 쓴다. 길 안내 다음, 코칭 규칙 앞(시뮬레이터 run(parking=)과 같다).
+        if (parkingCoach != null) {
+            fun <T> ifAvailable(key: SignalKey, value: T?): T? = value.takeIf { availability.isAvailable(key) }
+            parkingCoach.update(
+                nowMs,
+                ifAvailable(SignalKey.GEAR, vehicle.gear),
+                ifAvailable(SignalKey.STEERING, vehicle.steeringDeg),
+                ifAvailable(SignalKey.BRAKE, vehicle.brakePressed),
+                vehicle.steeringMaxDeg,
+                ifAvailable(SignalKey.SPEED, vehicle.speedMps),
+            )?.let {
                 candidates += FeedbackCandidate(FeedbackType.PARKING_GUIDANCE, it)
                 candidateRules += PARKING_MARKER
             }
@@ -532,9 +541,6 @@ class FeedbackEngine(
         const val COURSE_END_M = 30.0
 
         /** 후보 목록에서 길 안내 후보 자리를 표시한다(규칙이 아니다). */
-        /** 주차 안내 입력: 셋 다 있어야 단계를 판단한다. */
-        val PARKING_SIGNALS = listOf(SignalKey.GEAR, SignalKey.STEERING, SignalKey.BRAKE)
-
         val PARKING_MARKER = object : FeedbackRule {
             override val type = FeedbackType.PARKING_GUIDANCE
             override val requires = emptySet<SignalKey>()

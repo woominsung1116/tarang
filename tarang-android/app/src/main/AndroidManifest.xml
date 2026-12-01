@@ -25,6 +25,8 @@
     <uses-permission android:name="pleos.car.permission.CAR_SAFETY" />
     <!-- 주차 연습: 변속 레버(안드로이드 표준 GEAR_SELECTION, normal 권한). 앞바퀴 조향각은 위 CAR_DRIVE로 받는다. -->
     <uses-permission android:name="android.car.permission.CAR_POWERTRAIN" />
+    <!-- 주차 연습: 차속(PERF_VEHICLE_SPEED, dangerous: 주차 연습을 시작할 때 실행 중에 묻는다). 없으면 기어·브레이크로 멈춤을 어림한다. -->
+    <uses-permission android:name="android.car.permission.CAR_SPEED" />
     <!-- Pleos NaviHelper: 정보 조회 / 경유지 경로 요청 -->
     <uses-permission android:name="pleos.car.permission.NAVI_ROUTE" />
     <uses-permission android:name="pleos.car.permission.NAVI_ROUTE_SEARCH" />
@@ -47,6 +49,9 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.Taraang">
+        <!-- 차량 속성(기어·차속). 차량 라이브러리가 없는 기기에서도 설치되게 선택으로 둔다(없으면 그 신호만 미지원). -->
+        <uses-library android:name="android.car" android:required="false" />
+
 
         <activity
             android:name=".MainActivity"

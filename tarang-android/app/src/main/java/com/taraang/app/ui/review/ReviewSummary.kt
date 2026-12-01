@@ -166,18 +166,24 @@ object ReviewSummary {
         return PlaceReview(now, before, headline)
     }
 
-    /** 주차 연습 복기 지표(조사 문서 5.3). 모두 적을수록 나은 쪽이다(시간은 초, 반올림). */
-    enum class ParkingMetric { SHUTTLES, TIME, REVERSE_STOPS, STOPPED_STEERS }
+    /**
+     * 주차 연습 복기 지표(조사 문서 5.3). 다시 넣은 전후진·시간·멈춘 채 핸들은 적을수록 나은 쪽이다. 후진 중 정지(브레이크 다시 밟기)는
+     * 나눠 밟기가 권하는 동작이라 좋고 나쁨이 없어 결론으로 고르지 않는다(값과 지난번 값만 보인다).
+     */
+    enum class ParkingMetric(val judged: Boolean = true) { SHUTTLES, TIME, REVERSE_STOPS(judged = false), STOPPED_STEERS }
 
-    /** 한 지표의 이번 값과 지난번 값(지난번이 없거나 모르면 null). */
+    /** 한 지표의 이번 값과 지난번 값(지난번이 없거나 견주지 않으면 null). */
     data class ParkingCell(val metric: ParkingMetric, val now: Int?, val before: Int?)
 
-    /** [change]: 지난번과 가장 크게 달라진 지표 하나(복기 문장은 하나만). 같거나 견줄 수 없으면 null. */
-    data class ParkingReview(val cells: List<ParkingCell>, val hasBefore: Boolean, val change: ParkingCell?, val endStraight: Boolean?)
+    /**
+     * [change]: 지난번과 가장 크게 달라진 지표 하나(복기 문장은 하나만). 둘 다 마지막 단계까지 왔고 신호가 끊기지 않았을 때만.
+     * [signalLost]: 이번 기록은 신호가 끊겨 일부만 잰 것(표시하고 지난번과 견주지 않는다). 지난번이 끊긴 기록이어도 견주지 않는다.
+     */
+    data class ParkingReview(val cells: List<ParkingCell>, val hasBefore: Boolean, val change: ParkingCell?, val endStraight: Boolean?, val signalLost: Boolean)
 
     fun parking(summary: DriveSummary): ParkingReview? {
         val now = summary.parking ?: return null
-        val before = summary.previous?.parking
+        val before = summary.previous?.parking?.takeIf { !it.signalLost && !now.signalLost }
         fun values(r: com.taraang.app.domain.model.ParkingResult) = mapOf(
             ParkingMetric.SHUTTLES to r.shuttles,
             ParkingMetric.TIME to r.durationMs?.let { (it / 1000.0).roundToInt() },
@@ -188,9 +194,13 @@ object ReviewSummary {
         val b = before?.let(::values)
         val cells = ParkingMetric.entries.map { ParkingCell(it, n[it], b?.get(it)) }
         // 가장 크게 달라진 것: 지난번 대비 변화 비율(지난번 0이면 변화량), 같으면 지표 순서가 앞선 것.
-        val change = cells.filter { it.now != null && it.before != null && it.now != it.before }
-            .maxByOrNull { c -> kotlin.math.abs(c.now!! - c.before!!).toDouble() / maxOf(c.before, 1) }
-        return ParkingReview(cells, before != null, change, now.endStraight)
+        val change = if (before != null && now.completed && before.completed) {
+            cells.filter { it.metric.judged && it.now != null && it.before != null && it.now != it.before }
+                .maxByOrNull { c -> kotlin.math.abs(c.now!! - c.before!!).toDouble() / maxOf(c.before, 1) }
+        } else {
+            null
+        }
+        return ParkingReview(cells, before != null, change, now.endStraight, now.signalLost)
     }
 
     private fun countTrend(type: DriveEventType, now: Int, before: Int?): Trend = when {

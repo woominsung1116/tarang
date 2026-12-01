@@ -107,7 +107,8 @@ class PlaceSessionFixtureTest {
         assertSameTimed("장소 밖", expected.getValue("outside").jsonArray.map { it.jsonArray[0].jsonPrimitive.long to it.jsonArray[1].jsonPrimitive.boolean }, r.outside)
         // 화면 표지는 장소 권장 상한(옅게), 내비 도로 제한속도 50이 아니다.
         assertEquals(setOf(ShownSpeedLimit(10, estimated = true)), r.shown)
-        assertEquals(listOf(FeedbackMessages.placeSpeed(10), FeedbackMessages.PLACE_LEFT, FeedbackMessages.placeSpeed(10)), r.texts)
+        // 권장 상한 안내는 세션당 한 번(기록은 구간마다).
+        assertEquals(listOf(FeedbackMessages.placeSpeed(10), FeedbackMessages.PLACE_LEFT), r.texts)
     }
 
     @Test
@@ -121,7 +122,7 @@ class PlaceSessionFixtureTest {
     @Test
     fun `home complex cap is twenty`() {
         val r = run(course.copy(area = area.copy(kind = PracticeAreaKind.HOME_COMPLEX)))
-        assertEquals(1, r.events.count { it.second == "SPEEDING" })
+        assertEquals(0, r.events.count { it.second == "SPEEDING" }) // 기준 20+3: 시속 25 구간 6초로는 5초 지속을 넘지 못한다
         assertEquals(setOf(ShownSpeedLimit(20, estimated = true)), r.shown)
     }
 

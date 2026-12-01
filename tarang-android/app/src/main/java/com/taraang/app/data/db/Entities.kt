@@ -131,4 +131,5 @@ data class ParkingResultEntity(
     val stoppedSteers: Int,
     val wrongWay: Int,
     val endStraight: Boolean?,
+    val signalLost: Boolean = false,
 )

@@ -18,6 +18,10 @@ android {
         versionName = "0.1.0"
         // 지도 엔진(MapLibre) 네이티브 코드가 ABI마다 약 11MB라 차량·에뮬레이터 ABI(arm64)만 담는다.
         ndk { abiFilters += listOf("arm64-v8a") }
+        // 주차 연습(개발 스위치): 실차에서 기어·차속·음성 덕킹을 확인하기 전까지 기본 꺼짐(화면에 버튼이 없다).
+        // 개발 빌드에서 켜려면 ./gradlew -Ptarang.parkingPractice=true assembleDebug.
+        val parkingPractice = (project.findProperty("tarang.parkingPractice") as String?)?.toBoolean() ?: false
+        buildConfigField("boolean", "PARKING_PRACTICE", parkingPractice.toString())
     }
 
     // 공모전 제출용 release APK는 실행 가능해야 하므로 debug 키로 서명한다. 실제 배포 시 교체.

@@ -24,12 +24,12 @@
    "APPROACH"
   ],
   [
-   8000,
+   8500,
    "step",
    "PULL_FORWARD"
   ],
   [
-   14000,
+   14500,
    "step",
    "REVERSE_TURN"
   ],
@@ -43,7 +43,7 @@
    "RIGHT"
   ],
   [
-   24000,
+   24500,
    "step",
    "ALIGN"
   ],
@@ -52,7 +52,7 @@
    "wheels"
   ],
   [
-   31000,
+   31500,
    "step",
    "STRAIGHT_BACK"
   ],
@@ -71,11 +71,11 @@
    "PARKING_GUIDANCE"
   ],
   [
-   8000,
+   8500,
    "PARKING_GUIDANCE"
   ],
   [
-   14000,
+   14500,
    "PARKING_GUIDANCE"
   ],
   [
@@ -87,7 +87,7 @@
    "PARKING_GUIDANCE"
   ],
   [
-   24000,
+   24500,
    "PARKING_GUIDANCE"
   ],
   [
@@ -95,7 +95,7 @@
    "PARKING_GUIDANCE"
   ],
   [
-   31000,
+   31500,
    "PARKING_GUIDANCE"
   ],
   [
@@ -108,11 +108,12 @@
   "maneuver": "REVERSE_BAY",
   "side": "RIGHT",
   "completed": true,
-  "shuttles": 1,
+  "shuttles": 0,
   "durationMs": 32000,
   "reverseStops": 3,
   "stoppedSteers": 1,
   "wrongWay": 1,
-  "endStraight": true
+  "endStraight": true,
+  "signalLost": false
  }
 }

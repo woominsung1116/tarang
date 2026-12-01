@@ -20,6 +20,10 @@
    "HARD_BRAKE"
   ],
   [
+   34000,
+   "SPEEDING"
+  ],
+  [
    61500,
    "SPEEDING"
   ]
@@ -32,10 +36,6 @@
   [
    39500,
    "ROUTE_GUIDANCE"
-  ],
-  [
-   69500,
-   "SPEED_LIMIT_SUSTAINED"
   ]
  ],
  "outside": [

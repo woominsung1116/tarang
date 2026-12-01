@@ -87,7 +87,23 @@ fun PlaceDetailDestination(onBack: () -> Unit, onDriveStarted: () -> Unit, onEdi
             }
         }
     }
-    PlaceDetailScreen(state, onBack, { vm.startPractice() }, vm::sendEntranceToNavi, vm::dismissError, onEditHomeArea, onStartParking = vm::startPractice)
+    // 주차 연습은 차속 권한(CAR_SPEED, dangerous)을 시작할 때 묻는다. 거절해도 기어·브레이크로 어림해 시작한다.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var pendingParking by remember { mutableStateOf<ParkingSetup?>(null) }
+    val askSpeed = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { _ -> pendingParking?.let(vm::startPractice); pendingParking = null }
+    val startParking: (ParkingSetup) -> Unit = { setup ->
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, CAR_SPEED_PERMISSION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            vm.startPractice(setup)
+        } else {
+            pendingParking = setup
+            runCatching { askSpeed.launch(CAR_SPEED_PERMISSION) }.onFailure { pendingParking = null; vm.startPractice(setup) }
+        }
+    }
+    PlaceDetailScreen(state, onBack, { vm.startPractice() }, vm::sendEntranceToNavi, vm::dismissError, onEditHomeArea, onStartParking = startParking)
 }
 
 /**
@@ -163,8 +179,9 @@ private fun ParkingDialog(starting: Boolean, onStart: (ParkingSetup) -> Unit, on
                 Text(
                     stringResource(
                         when {
-                            kind == ParkingManeuver.PARALLEL || kind == ParkingManeuver.EXIT_PARALLEL -> R.string.parking_side_curb
-                            kind.exit -> R.string.parking_side_turn
+                            // 출차는 "나갈 쪽"을 묻는다(뒤로 출차의 핸들 방향은 코치가 반대로 말한다).
+                            kind.exit -> R.string.parking_side_exit
+                            kind == ParkingManeuver.PARALLEL -> R.string.parking_side_curb
                             else -> R.string.parking_side_bay
                         },
                     ),
@@ -281,13 +298,15 @@ private fun StartPanel(state: PlaceDetailUiState, onStart: () -> Unit, onSendToN
         if (state.night) NoteBox(listOf(stringResource(R.string.night_notice)), icon = Icons.Outlined.DarkMode)
         Text(stringResource(R.string.place_hint), style = MaterialTheme.typography.bodySmall.koreanPhrase, color = Graphite2)
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            SecondaryButton(
-                stringResource(R.string.parking_open),
-                onOpenParking,
-                Modifier.weight(1f),
-                enabled = !state.starting && !state.sendingToNavi,
-                size = ButtonSize.Large,
-            )
+            if (state.parkingEnabled) {
+                SecondaryButton(
+                    stringResource(R.string.parking_open),
+                    onOpenParking,
+                    Modifier.weight(1f),
+                    enabled = !state.starting && !state.sendingToNavi,
+                    size = ButtonSize.Large,
+                )
+            }
             if (state.canSendToNavi) {
                 SecondaryButton(
                     stringResource(R.string.place_send_entrance),
@@ -339,3 +358,6 @@ fun PlaceRow(place: PracticePlace, onClick: () -> Unit, modifier: Modifier = Mod
         RowChevron()
     }
 }
+
+/** 차속 권한(안드로이드 차량, dangerous). */
+private const val CAR_SPEED_PERMISSION = "android.car.permission.CAR_SPEED"

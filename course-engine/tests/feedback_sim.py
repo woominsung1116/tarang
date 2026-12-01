@@ -75,6 +75,7 @@ MAX_FACILITIES = 40  # CourseJson.MAX_FACILITIES
 PLACE_LOT_CAP_KMH = 10  # 주차장 권장 상한(코칭 가설값, FACT_CHECK 10)
 PLACE_COMPLEX_CAP_KMH = 20  # 아파트 단지 권장 상한(주택건설기준 등에 관한 규정 제26조 설계속도 20)
 PLACE_LEAVE_SUSTAIN_MS = 5_000  # 장소 밖에 이만큼 머물면 종료를 제안한다
+PLACE_SPEED_SLACK_KMH = 3.0  # 권장 상한 + 이 여유가 기준. 안내는 세션당 한 번
 PLACE_CAP = {"PARKING_LOT": PLACE_LOT_CAP_KMH, "HOME_COMPLEX": PLACE_COMPLEX_CAP_KMH}
 # 길 안내(FeedbackConfig guidance*, ARCHITECTURE.md 5장 "길 안내"). run(guidance=True)일 때만 돈다.
 GUIDE_NEAR_LEAD_S = 6.5  # 깜빡이 안내 거리(NAG_M) + 속도 × 이 시간: 알림음 자리·사전 무음 0.4초 + 임박 문장 실측 약 3.8초(31자) + 숨 고르기 약 2.3초
@@ -1038,10 +1039,11 @@ PARKING_TURNED_RATIO = 0.5
 PARKING_SIDE_DEG = 3.0
 PARKING_MOVING_MS = 500
 PARKING_STOPPED_MS = 800
+PARKING_STILL_MPS = 0.3  # 차속이 이보다 작으면 서 있다
+PARKING_SETTLED_FALLBACK_MS = 1_500  # 차속을 모를 때 단계 경계: 브레이크를 이만큼 밟고 핸들 가만
 PARKING_STOP_STEER_DEG = 5.0
 PARKING_STOP_STEER_WINDOW_MS = 500
 PARKING_WRONG_WAY_MS = 700
-PARKING_STOP_AFTER_WRONG_MS = 2_000
 PARKING_OFF_CENTER_DEG = 4.0
 PARKING_OFF_CENTER_MS = 1_000
 PARKING_ALIGN_FROM_DEG = 10.0
@@ -1049,6 +1051,8 @@ PARKING_INTRO_SESSIONS = 3
 PARKING_MAX_REPEATS = 3
 PARKING_CORRECTION_STALE_MS = 1_500
 PARKING_MIN_PLAUSIBLE_MAX_DEG = 10.0
+PARKING_MAX_PLAUSIBLE_MAX_DEG = 60.0  # 조향 한계는 10~60°만 믿는다(밖이면 기본값)
+PARKING_MAX_STEERING_DEG = 90.0  # 앞바퀴 각도가 이보다 크면 모름
 GEAR_CODES = {"P": "PARK", "R": "REVERSE", "N": "NEUTRAL", "D": "DRIVE"}
 SIDE_SIGN = {"LEFT": -1, "RIGHT": 1}
 OPPOSITE = {"LEFT": "RIGHT", "RIGHT": "LEFT"}
@@ -1067,7 +1071,8 @@ STEP_SENTENCES = {
 
 class ParkingCoach:
     """앱 ParkingCoach와 같은 상태기계. 말할 것은 열쇠로 낸다: ("step", 단계), ("retry",), ("intro",), ("wrong", 쪽), ("stop",),
-    ("center",), ("wheels",), ("done",), ("done_center",). 앱 FeedbackMessages가 이 열쇠마다 문장 하나를 둔다."""
+    ("center",), ("wheels",), ("done",), ("done_center",). 앱 FeedbackMessages가 이 열쇠마다 문장 하나를 둔다.
+    출차의 side는 "나갈 쪽"이다(뒤로 출차는 핸들을 반대로 돌린다). speed: 차속(m/s)이 있으면 멈춤·움직임을 그것으로 본다."""
 
     def __init__(self, maneuver: str, side: str, previous_sessions: int = 0):
         self.m = maneuver
@@ -1080,8 +1085,14 @@ class ParkingCoach:
         self.last_brake = None
         self.released_since = None
         self.pressed_since = None
+        self.still_since = None
         self.stopped = False
+        self.settled = False
         self.moving = False
+        self.signal_lost = False
+        self.first_drive_gear = None
+        self.hold_steer = deque()
+        self.offered = None
         self._reset_step()
         self.intro_said = False
         self.first_drive_at = None
@@ -1104,22 +1115,42 @@ class ParkingCoach:
         self.wrong_since = None
         self.wrong_counted = False
         self.wrong_said_at = None
-        self.stop_said = False
         self.off_center_since = None
         self.center_said = False
 
-    def update(self, now, gear, steer, brake, steer_max):
-        if gear is None or steer is None or brake is None or (isinstance(steer, float) and math.isnan(steer)):
+    def update(self, now, gear, steer, brake, steer_max, speed=None):
+        a = steer if steer is not None and math.isfinite(steer) and abs(steer) <= PARKING_MAX_STEERING_DEG else None
+        if gear is None or a is None or brake is None:
+            if self.started and self.step != "DONE":
+                self.signal_lost = True
             return self._candidate(now)
-        a = steer
-        a_max = steer_max if steer_max is not None and math.isfinite(steer_max) and steer_max >= PARKING_MIN_PLAUSIBLE_MAX_DEG else PARKING_STEER_MAX_DEFAULT_DEG
+        ok_max = steer_max is not None and math.isfinite(steer_max) and PARKING_MIN_PLAUSIBLE_MAX_DEG <= steer_max <= PARKING_MAX_PLAUSIBLE_MAX_DEG
+        a_max = steer_max if ok_max else PARKING_STEER_MAX_DEFAULT_DEG
         drive = gear in ("REVERSE", "DRIVE")
-        self.released_since = (self.released_since if self.released_since is not None else now) if drive and not brake else None
+        v = abs(speed) if speed is not None and math.isfinite(speed) else None
         self.pressed_since = (self.pressed_since if self.pressed_since is not None else now) if brake else None
-        self.moving = self.released_since is not None and now - self.released_since >= PARKING_MOVING_MS
-        now_stopped = (not drive) or (self.pressed_since is not None and now - self.pressed_since >= PARKING_STOPPED_MS)
-        stop_edge = now_stopped and not self.stopped
-        self.stopped = now_stopped
+        if brake:
+            self.hold_steer.append((now, a))
+        else:
+            self.hold_steer.clear()
+        while self.hold_steer and now - self.hold_steer[0][0] > PARKING_SETTLED_FALLBACK_MS:
+            self.hold_steer.popleft()
+        if v is not None:
+            rolling = drive and v >= PARKING_STILL_MPS
+            self.released_since = (self.released_since if self.released_since is not None else now) if rolling else None
+            self.still_since = (self.still_since if self.still_since is not None else now) if not rolling else None
+            self.moving = self.released_since is not None and now - self.released_since >= PARKING_MOVING_MS
+            self.stopped = (not drive) or (self.still_since is not None and now - self.still_since >= PARKING_STOPPED_MS)
+            now_settled = self.stopped
+        else:
+            self.released_since = (self.released_since if self.released_since is not None else now) if drive and not brake else None
+            self.still_since = None
+            self.moving = self.released_since is not None and now - self.released_since >= PARKING_MOVING_MS
+            self.stopped = (not drive) or (self.pressed_since is not None and now - self.pressed_since >= PARKING_STOPPED_MS)
+            steady = bool(self.hold_steer) and max(x for _, x in self.hold_steer) - min(x for _, x in self.hold_steer) < PARKING_STOP_STEER_DEG
+            now_settled = (not drive) or (self.pressed_since is not None and now - self.pressed_since >= PARKING_SETTLED_FALLBACK_MS and steady)
+        stop_edge = now_settled and not self.settled
+        self.settled = now_settled
         gear_changed = self.started and gear != self.last_gear
         self.last_tick_at = now
         if self.step != "DONE":
@@ -1139,16 +1170,32 @@ class ParkingCoach:
         return self._candidate(now)
 
     def on_spoken(self):
-        if self.pending:
-            self.pending.popleft()
+        if self.offered is not None:
+            try:
+                self.pending.remove(self.offered)
+            except ValueError:
+                pass
+        self.offered = None
 
     def result(self):
         dur = None
         if self.first_drive_at is not None:
             end = self.end_at if self.end_at is not None else (self.last_tick_at if self.last_tick_at is not None else self.first_drive_at)
             dur = max(0, end - self.first_drive_at)
-        return {"maneuver": self.m, "side": self.side, "completed": self.completed, "shuttles": self.shuttles, "durationMs": dur,
-                "reverseStops": self.reverse_stops, "stoppedSteers": self.stopped_steers, "wrongWay": self.wrong_way, "endStraight": self.end_straight}
+        return {"maneuver": self.m, "side": self.side, "completed": self.completed, "shuttles": max(0, self.shuttles - self._planned_shuttles()),
+                "durationMs": dur, "reverseStops": self.reverse_stops, "stoppedSteers": self.stopped_steers, "wrongWay": self.wrong_way,
+                "endStraight": self.end_straight, "signalLost": self.signal_lost}
+
+    def _planned_shuttles(self):
+        """앱 plannedShuttles: 이 연습에 원래 필요한 전후진 전환 수."""
+        if self.m in ("REVERSE_BAY", "PARALLEL"):
+            return 1 if self.first_drive_gear == "DRIVE" else 0
+        if self.m in ("EXIT_REVERSE", "EXIT_PARALLEL"):
+            return 1
+        return 0
+
+    def _exit_steer(self):
+        return OPPOSITE[self.side] if self.m == "EXIT_REVERSE" else self.side
 
     # --- 단계 ---
     def _start(self, gear, now):
@@ -1195,7 +1242,7 @@ class ParkingCoach:
         if self.moving:
             if self.step == "APPROACH" and self.m == "FORWARD_BAY" and self._toward(self.side, a, PARKING_FULL_RATIO * a_max):
                 self._enter("ENTER", False, now)
-            elif self.step == "STRAIGHT_OUT" and self.m != "EXIT_PARALLEL" and self._toward(self.side, a, turned_deg):
+            elif self.step == "STRAIGHT_OUT" and self.m != "EXIT_PARALLEL" and self._toward(self._exit_steer(), a, turned_deg):
                 self._enter("TURN_OUT", False, now)
             elif self.step == "TURN_OUT" and self._exit_done(gear, center):
                 self._exit_finished(now)
@@ -1341,10 +1388,6 @@ class ParkingCoach:
                 if self.wrong_said_at is None:
                     self.wrong_said_at = now
                     self.pending.append((("wrong", target), False, now))
-            if (self.wrong_said_at is not None and self.intro_phase and not self.stop_said and self.wrong_counted
-                    and now - self.wrong_said_at >= PARKING_STOP_AFTER_WRONG_MS):
-                self.stop_said = True
-                self.pending.append((("stop",), False, now))
         else:
             self.wrong_since = None
             self.wrong_counted = False
@@ -1364,7 +1407,7 @@ class ParkingCoach:
         if m == "PARALLEL":
             return self.side if st == "ENTER" else (OPPOSITE[self.side] if st == "COUNTER" else None)
         if m == "EXIT_REVERSE":
-            return self.side if st == "TURN_OUT" else None
+            return self._exit_steer() if st == "TURN_OUT" else None
         return None
 
     def _turn_target(self):
@@ -1374,7 +1417,7 @@ class ParkingCoach:
         if m == "EXIT_FORWARD" and st == "TURN_OUT":
             return self.side
         if m == "EXIT_PARALLEL" and st == "TURN_OUT":
-            return OPPOSITE[self.side]
+            return self.side
         return None
 
     def _center_steps(self):
@@ -1398,6 +1441,7 @@ class ParkingCoach:
         if drive:
             if self.first_drive_at is None:
                 self.first_drive_at = now
+                self.first_drive_gear = gear
             if self.last_drive_gear is not None and self.last_drive_gear != gear:
                 self.shuttles += 1
             self.last_drive_gear = gear
@@ -1416,20 +1460,16 @@ class ParkingCoach:
             self.stop_steer_counted = False
 
     def _candidate(self, now):
-        while self.pending:
-            key, step_sentence, at = self.pending[0]
+        """앱 candidate: 지난 것을 버리고, 맨 앞 단계 문장이 기다리는 중이면 그 뒤의 유효한 교정을 먼저 준다."""
+        def stale(p):
+            _, step_sentence, at = p
             if step_sentence:
-                valid = self.stopped or self.step == "DONE"
-                if not valid and self.moving:
-                    self.pending.popleft()
-                    continue
-            else:
-                valid = now - at <= PARKING_CORRECTION_STALE_MS
-                if not valid:
-                    self.pending.popleft()
-                    continue
-            return key if valid else None
-        return None
+                return self.moving and not self.stopped and self.step != "DONE"
+            return now - at > PARKING_CORRECTION_STALE_MS
+        self.pending = deque(p for p in self.pending if not stale(p))
+        ready = next((p for p in self.pending if (not p[1]) or self.stopped or self.step == "DONE"), None)
+        self.offered = ready
+        return ready[0] if ready is not None else None
 
 GUIDANCE_DEFAULT = True  # 앱 FeedbackSettings.GUIDANCE_VOICE_DEFAULT
 # 보호구역 과속 기록을 보호구역 지점(입구)에 붙이는 진행 거리 한도(FeedbackConfig.schoolZoneAttachM).
@@ -1460,6 +1500,7 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
     outside_since = None
     outside_area = False
     leave_spoken = False
+    place_speed_spoken = False
     coach = ParkingCoach(parking["maneuver"], parking["side"], parking.get("previous", 0)) if parking is not None and area is not None else None
     enabled = enabled | {"NEW_WARNING"}
     res = Result()
@@ -1628,9 +1669,17 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
             if g is not None:
                 cands.append(g)
         # 주차 안내: 기어·조향·브레이크가 모두 있을 때만(길 안내 다음, 장소 밖 안내·코칭 규칙 앞)
+        # 앱 FeedbackEngine과 같이 프레임마다 부르고, 없는 값은 모름(None)으로 넘긴다(코치가 셋 다 있을 때만 판단하고 끊기면 기록)
         parking_key = None
-        if coach is not None and f.get("gear") is not None and f.get("steeringDeg") is not None and f.get("brake") is not None:
-            parking_key = coach.update(now, GEAR_CODES.get(f["gear"]), float(f["steeringDeg"]), f["brake"] is True, steering_max)
+        if coach is not None:
+            steer_raw = f.get("steeringDeg")
+            speed_raw = f.get("speedMps")
+            parking_key = coach.update(
+                now, GEAR_CODES.get(f.get("gear")) if f.get("gear") is not None else None,
+                float(steer_raw) if steer_raw is not None else None,
+                f.get("brake") if isinstance(f.get("brake"), bool) else None,
+                steering_max, float(speed_raw) if speed_raw is not None else None,
+            )
             if parking_key is not None:
                 cands.append("PARKING_GUIDANCE")
         # 장소 연습 세션: 장소 밖에 PLACE_LEAVE_SUSTAIN_MS 넘게 있으면 한 번 종료를 제안한다(길 안내 다음, 규칙 앞)
@@ -1671,13 +1720,13 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
                 emit("SCHOOL_ZONE_SPEEDING")
             if school_over.in_episode and not school_spoken:
                 cands.append("SCHOOL_ZONE_SPEED")
-        # SPEED_LIMIT_SUSTAINED: 장소 연습 세션은 권장 상한 자체가 기준
+        # SPEED_LIMIT_SUSTAINED: 장소 연습 세션은 권장 상한 + 여유가 기준, 안내는 세션당 한 번(기록은 구간마다)
         limit = navi_limit or observed_limit
-        threshold = float(place_cap) if place_cap is not None else (limit + OVER_LIMIT_KMH if limit else None)
+        threshold = place_cap + PLACE_SPEED_SLACK_KMH if place_cap is not None else (limit + OVER_LIMIT_KMH if limit else None)
         if speed_over.update(speed, threshold, now):
             speed_spoken = False
             emit("SPEEDING")
-        if speed_over.in_episode and not speed_spoken:
+        if speed_over.in_episode and not speed_spoken and not (place_cap is not None and place_speed_spoken):
             cands.append("SPEED_LIMIT_SUSTAINED")
         # TURN_SIGNAL_MISSING + 기록 판정(TurnSignalJudge)
         signal = f["turnSignal"]
@@ -1752,6 +1801,8 @@ def run(course: dict, frames: list[dict], enabled: frozenset[str] = DEFAULT_ENAB
             school_spoken = True
         elif c == "SPEED_LIMIT_SUSTAINED":
             speed_spoken = True
+            if place_cap is not None:
+                place_speed_spoken = True
         elif c == "TURN_SIGNAL_MISSING":
             nagged_id = turn.id
         elif c == "KNOWN_SPOT_PREVIEW":

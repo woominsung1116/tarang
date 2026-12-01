@@ -73,6 +73,7 @@ class ReplaySignalSource(
                     // 기어·조향은 로그에 있을 때만(옛 시연 로그는 모른다: 주차 안내가 돌지 않는다).
                     it == SignalKey.GEAR && !log.hasGear -> SignalStatus.UNSUPPORTED
                     it == SignalKey.STEERING && !log.hasSteering -> SignalStatus.UNSUPPORTED
+                    it == SignalKey.SPEED && !log.hasSpeed -> SignalStatus.UNSUPPORTED
                     else -> SignalStatus.AVAILABLE
                 }
             },

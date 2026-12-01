@@ -17,7 +17,7 @@ import com.taraang.app.domain.model.toPracticeCourse
 import com.taraang.app.domain.model.withParking
 import com.taraang.app.domain.signal.Gear
 import com.taraang.app.ui.review.ReviewSummary
-import com.taraang.app.vehicle.CarGearSource
+import com.taraang.app.vehicle.CarPropertySignals
 import com.taraang.app.vehicle.ReplayLogParser
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -35,14 +35,14 @@ class ParkingWiringTest {
 
     @Test
     fun `android gear values map to the app gear, unknown is null`() {
-        assertEquals(Gear.NEUTRAL, CarGearSource.gearOf(1))
-        assertEquals(Gear.REVERSE, CarGearSource.gearOf(2))
-        assertEquals(Gear.PARK, CarGearSource.gearOf(4))
-        assertEquals(Gear.DRIVE, CarGearSource.gearOf(8))
-        assertEquals(Gear.DRIVE, CarGearSource.gearOf(16)) // 수동 1단
-        assertEquals(Gear.DRIVE, CarGearSource.gearOf(4096))
-        assertNull(CarGearSource.gearOf(0))
-        assertNull(CarGearSource.gearOf(3))
+        assertEquals(Gear.NEUTRAL, CarPropertySignals.gearOf(1))
+        assertEquals(Gear.REVERSE, CarPropertySignals.gearOf(2))
+        assertEquals(Gear.PARK, CarPropertySignals.gearOf(4))
+        assertEquals(Gear.DRIVE, CarPropertySignals.gearOf(8))
+        assertEquals(Gear.DRIVE, CarPropertySignals.gearOf(16)) // 수동 1단
+        assertEquals(Gear.DRIVE, CarPropertySignals.gearOf(4096))
+        assertNull(CarPropertySignals.gearOf(0))
+        assertNull(CarPropertySignals.gearOf(3))
     }
 
     @Test
@@ -125,5 +125,22 @@ class ParkingWiringTest {
         assertEquals(false, ReviewSummary.parking(summary(before.copy(endStraight = false)))!!.endStraight)
         // 주차 연습이 아니면 없다.
         assertNull(ReviewSummary.parking(summary(before).copy(parking = null)))
+    }
+
+    @Test
+    fun `biggest change only when both drives finished cleanly, brake taps are never the headline`() {
+        val before = ParkingResult("a", setup.maneuver, setup.side, true, 4, 90_000, 5, 2, 1, true)
+        // 후진 중 정지(나눠 밟기)는 좋고 나쁨이 없어 가장 크게 바뀌어도 결론이 되지 않는다.
+        val onlyBrakes = ReviewSummary.parking(summary(before.copy(reverseStops = 1), previous = summary(before)))!!
+        assertNull(onlyBrakes.change)
+        // 이번이나 지난번이 마지막 단계까지 오지 않았으면 결론을 내지 않는다.
+        assertNull(ReviewSummary.parking(summary(before.copy(completed = false, shuttles = 1), previous = summary(before)))!!.change)
+        assertNull(ReviewSummary.parking(summary(before.copy(shuttles = 1), previous = summary(before.copy(completed = false))))!!.change)
+        // 신호가 끊긴 기록은 표시하고 비교에서 뺀다(지난번 값도 보이지 않는다).
+        val lost = ReviewSummary.parking(summary(before.copy(shuttles = 1, signalLost = true), previous = summary(before)))!!
+        assertTrue(lost.signalLost)
+        assertFalse(lost.hasBefore)
+        assertNull(lost.change)
+        assertFalse(ReviewSummary.parking(summary(before.copy(shuttles = 1), previous = summary(before.copy(signalLost = true))))!!.hasBefore)
     }
 }

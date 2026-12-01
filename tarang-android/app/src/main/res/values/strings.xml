@@ -293,7 +293,7 @@
     <string name="home_area_edit">단지 다시 정하기</string>
     <string name="settings_home_area_register">내 단지 등록</string>
     <string name="settings_home_area_change">내 단지 바꾸기</string>
-    <string name="drive_notice_left_place">연습 장소를 벗어났어요. 연습을 마치려면 주행 종료를 눌러 주세요.</string>
+    <string name="drive_notice_left_place">장소 밖으로 나온 것 같아요. 연습을 마치려면 주행 종료를 눌러 주세요.</string>
     <string name="review_place_time">연습 시간</string>
     <string name="review_place_max_speed">최고 속도</string>
     <string name="review_place_minutes">%1$d분</string>
@@ -307,9 +307,10 @@
     <string name="parking_kind_exit">출차</string>
     <string name="parking_side_bay">칸 방향</string>
     <string name="parking_side_curb">연석 방향</string>
-    <string name="parking_side_turn">꺾을 방향</string>
+    <string name="parking_side_exit">나갈 방향</string>
     <string name="parking_start">시작</string>
-    <string name="review_parking_shuttles">전후진 전환</string>
+    <string name="review_parking_shuttles">다시 넣은 전후진</string>
+    <string name="review_parking_signal_lost">신호가 끊겨 일부만 기록했어요. 지난번과 비교하지 않았어요.</string>
     <string name="review_parking_time">걸린 시간</string>
     <string name="review_parking_reverse_stops">후진 중 정지</string>
     <string name="review_parking_stopped_steers">멈춘 채 핸들</string>

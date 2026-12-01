@@ -39,8 +39,8 @@ def test_home_complex_uses_the_higher_cap():
     expected, frames = _load()
     lot = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area=expected["area"])
     home = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area={**expected["area"], "kind": "HOME_COMPLEX"})
-    # 시속 18·20 구간은 단지 상한(20) 아래라 25 구간 한 번만 남는다.
-    assert lot.event_types().count("SPEEDING") > home.event_types().count("SPEEDING") == 1
+    # 단지 기준은 20+3=23: 시속 18·20 구간은 아래이고, 25 구간은 6초라 평활 속도가 23을 5초 넘지 못해 과속이 없다.
+    assert lot.event_types().count("SPEEDING") > home.event_types().count("SPEEDING") == 0
     assert home.outside == lot.outside
 
 
@@ -69,6 +69,7 @@ def test_place_constants_match_the_app_config():
     assert values["placeLotSpeedCapKmh"] == feedback_sim.PLACE_LOT_CAP_KMH
     assert values["placeComplexSpeedCapKmh"] == feedback_sim.PLACE_COMPLEX_CAP_KMH
     assert values["placeLeaveSustainMs"] == feedback_sim.PLACE_LEAVE_SUSTAIN_MS
+    assert values["placeSpeedSlackKmh"] == feedback_sim.PLACE_SPEED_SLACK_KMH
 
 
 # --- 주차 연습(앱 ParkingCoach, ARCHITECTURE.md 5장 "주차 연습") ---
@@ -121,10 +122,38 @@ def test_parking_constants_match_the_app_config():
         "parkingFullRatio": "PARKING_FULL_RATIO", "parkingTurnedRatio": "PARKING_TURNED_RATIO", "parkingSideDeg": "PARKING_SIDE_DEG",
         "parkingMovingMs": "PARKING_MOVING_MS", "parkingStoppedMs": "PARKING_STOPPED_MS", "parkingStopSteerDeg": "PARKING_STOP_STEER_DEG",
         "parkingStopSteerWindowMs": "PARKING_STOP_STEER_WINDOW_MS", "parkingWrongWayMs": "PARKING_WRONG_WAY_MS",
-        "parkingStopAfterWrongMs": "PARKING_STOP_AFTER_WRONG_MS", "parkingOffCenterDeg": "PARKING_OFF_CENTER_DEG",
+        "parkingStillMps": "PARKING_STILL_MPS", "parkingSettledFallbackMs": "PARKING_SETTLED_FALLBACK_MS", "parkingOffCenterDeg": "PARKING_OFF_CENTER_DEG",
         "parkingOffCenterMs": "PARKING_OFF_CENTER_MS", "parkingAlignFromDeg": "PARKING_ALIGN_FROM_DEG",
         "parkingIntroSessions": "PARKING_INTRO_SESSIONS", "parkingMaxRepeats": "PARKING_MAX_REPEATS",
         "parkingCorrectionStaleMs": "PARKING_CORRECTION_STALE_MS",
     }
     for kt, py in pairs.items():
         assert values[kt] == float(getattr(feedback_sim, py)), (kt, py)
+
+
+def test_simulator_matches_the_shared_parking_scenes():
+    """점검에서 나온 경계 장면(나눠 밟기·원페달·오토홀드·신호 끊김·뒤로 출차·범위 밖 한계)을 앱 ParkingFixtureTest와 함께 본다."""
+    data = json.loads((FIXTURE / "place_parking_scenes.expected.json").read_text())
+    for sc in data["scenes"]:
+        p = sc["parking"]
+        course = {"id": f"P-fixture~park-{p['maneuver']}-{p['side']}", "level": 1, "distanceM": 0, "path": [], "maneuvers": []}
+        m = sc["steeringMaxDeg"]
+        r = feedback_sim.run(course, sc["frames"], guidance_input="COURSE_LINE", area=data["area"], parking=p,
+                             steering_max=m if 10.0 <= m <= 60.0 else None)
+        assert [[t, *k] for t, k in r.parking] == sc["said"], sc["name"]
+        assert r.parking_result == sc["result"], sc["name"]
+    by = {sc["name"]: sc for sc in data["scenes"]}
+    # 차속이 있으면 나눠 밟기(1초)는 멈춤이 아니고, 없으면 1.5초 이상 밟아야 단계를 넘긴다.
+    assert [k for _, *k in by["split_brake_with_speed"]["said"]][-1] == ["step", "ALIGN"]
+    # 오토홀드(브레이크 뗐지만 속도 0)에서는 반대로 돌려도 교정하지 않고, 실제로 구르면 교정한다.
+    assert [t for t, *k in by["auto_hold"]["said"] if k[0] == "wrong"] == [8500]
+    assert by["signal_gaps"]["result"]["signalLost"] is True
+    assert ["step", "TURN_OUT"] in [k for _, *k in by["exit_reverse_right"]["said"]]
+    assert all(k[0] != "stop" for sc in data["scenes"] for _, *k in sc["said"])
+
+
+def test_place_speed_advice_is_said_once_per_session():
+    expected, frames = _load()
+    r = feedback_sim.run(COURSE, frames, guidance_input="COURSE_LINE", area=expected["area"])
+    assert r.spoken_types().count("SPEED_LIMIT_SUSTAINED") == 1
+    assert r.event_types().count("SPEEDING") >= 2

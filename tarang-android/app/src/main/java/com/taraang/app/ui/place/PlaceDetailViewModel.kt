@@ -40,6 +40,8 @@ data class PlaceDetailUiState(
     val starting: Boolean = false,
     val sendingToNavi: Boolean = false,
     val errorMessage: String? = null,
+    /** 주차 연습 버튼을 보일지(개발 스위치 BuildConfig.PARKING_PRACTICE, 기본 꺼짐). */
+    val parkingEnabled: Boolean = false,
 ) {
     /** 입구를 차량 내비로 보낼 수 있는지. 내 단지는 지금 있는 곳이라 두지 않는다. */
     val canSendToNavi: Boolean get() = place != null && course != null
@@ -58,8 +60,10 @@ class PlaceDetailViewModel(
     private val placeId: String,
     /** 내 단지 세션 코스 이름(화면 문구). 기록·복기에 이 이름으로 남는다. */
     private val homeAreaTitle: String,
+    /** 주차 연습 개발 스위치. 시험은 켜서 본다. */
+    private val parkingEnabled: Boolean = com.taraang.app.BuildConfig.PARKING_PRACTICE,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(PlaceDetailUiState())
+    private val _state = MutableStateFlow(PlaceDetailUiState(parkingEnabled = parkingEnabled))
     val state: StateFlow<PlaceDetailUiState> = _state.asStateFlow()
 
     private val _events = Channel<PlaceDetailEvent>(Channel.BUFFERED)
@@ -91,6 +95,7 @@ class PlaceDetailViewModel(
      */
     fun startPractice(parking: ParkingSetup? = null) {
         val current = _state.value
+        if (parking != null && !parkingEnabled) return
         val course = current.course?.let { c -> parking?.let(c::withParking) ?: c } ?: return
         if (current.starting || current.sendingToNavi) return
         _state.update { it.copy(starting = true, errorMessage = null) }

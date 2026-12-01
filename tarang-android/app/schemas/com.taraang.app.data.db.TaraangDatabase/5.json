@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 5,
-    "identityHash": "08d54c10b52351a78ce8a739e01a50c3",
+    "identityHash": "4f12a02b08a8fcf39c211d8f61287775",
     "entities": [
       {
         "tableName": "sessions",
@@ -464,7 +464,7 @@
       },
       {
         "tableName": "parking_results",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `maneuver` TEXT NOT NULL, `side` TEXT NOT NULL, `completed` INTEGER NOT NULL, `shuttles` INTEGER NOT NULL, `durationMs` INTEGER, `reverseStops` INTEGER NOT NULL, `stoppedSteers` INTEGER NOT NULL, `wrongWay` INTEGER NOT NULL, `endStraight` INTEGER, PRIMARY KEY(`sessionId`), FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `maneuver` TEXT NOT NULL, `side` TEXT NOT NULL, `completed` INTEGER NOT NULL, `shuttles` INTEGER NOT NULL, `durationMs` INTEGER, `reverseStops` INTEGER NOT NULL, `stoppedSteers` INTEGER NOT NULL, `wrongWay` INTEGER NOT NULL, `endStraight` INTEGER, `signalLost` INTEGER NOT NULL, PRIMARY KEY(`sessionId`), FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "sessionId",
@@ -525,6 +525,12 @@
             "columnName": "endStraight",
             "affinity": "INTEGER",
             "notNull": false
+          },
+          {
+            "fieldPath": "signalLost",
+            "columnName": "signalLost",
+            "affinity": "INTEGER",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -552,7 +558,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '08d54c10b52351a78ce8a739e01a50c3')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '4f12a02b08a8fcf39c211d8f61287775')"
     ]
   }
 }

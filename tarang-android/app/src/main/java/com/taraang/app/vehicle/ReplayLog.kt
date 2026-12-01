@@ -47,6 +47,8 @@ internal data class ReplayFrameDto(
     val gear: String? = null,
     /** 선택(4.3, 주차 연습): 앞바퀴 조향각(도, 왼쪽 음수). 없으면 모름. */
     val steeringDeg: Double? = null,
+    /** 선택(4.3, 주차 연습): 차속(m/s, 뒤로 음수). 없으면 모름(기어·브레이크로 어림한다). */
+    val speedMps: Double? = null,
 )
 
 @Serializable
@@ -70,6 +72,7 @@ data class ReplayLog(
     val frames: List<ReplayFrame>,
     val hasGear: Boolean = false,
     val hasSteering: Boolean = false,
+    val hasSpeed: Boolean = false,
 )
 
 object ReplayLogParser {
@@ -81,11 +84,13 @@ object ReplayLogParser {
             val dto = json.decodeFromString(ReplayLogDto.serializer(), text)
             val frames = dto.frames.filter { it.t >= 0 }.sortedBy { it.t }.map { it.toFrame() }
             require(frames.isNotEmpty()) { "프레임 없음" }
-            val steerMax = dto.steeringMaxDeg?.takeIf { it.isFinite() && it > 0 }
+            // 조향 한계는 10~60°만 믿는다(앱 ParkingCoach와 같은 범위). 밖이면 모름 → 엔진 기본값.
+            val steerMax = dto.steeringMaxDeg?.takeIf { it.isFinite() && it in 10.0..60.0 }
             ReplayLog(
                 dto.courseId, dto.title, frames.map { f -> f.copy(vehicle = f.vehicle.copy(steeringMaxDeg = steerMax)) },
                 hasGear = frames.any { it.vehicle.gear != null },
                 hasSteering = frames.any { it.vehicle.steeringDeg != null },
+                hasSpeed = frames.any { it.vehicle.speedMps != null },
             )
         }
 
@@ -100,6 +105,7 @@ object ReplayLogParser {
                 gear = gear?.let(::gearOf),
                 // 앞바퀴는 ±90°를 넘지 않는다. 그 밖·NaN은 모름.
                 steeringDeg = steeringDeg?.takeIf { it.isFinite() && kotlin.math.abs(it) <= MAX_STEERING_DEG },
+                speedMps = speedMps?.takeIf { it.isFinite() && kotlin.math.abs(it) <= MAX_SPEED_MPS },
             ),
             navi = NaviSnapshot(
                 position = position,
@@ -124,4 +130,5 @@ object ReplayLogParser {
     }
 
     private const val MAX_STEERING_DEG = 90.0
+    private const val MAX_SPEED_MPS = 60.0
 }

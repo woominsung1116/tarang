@@ -155,6 +155,8 @@ data class FeedbackConfig(
     val placeLotSpeedCapKmh: Int = 10,
     /** 아파트 단지 안 권장 상한. 「주택건설기준 등에 관한 규정」 제26조: 단지 안 도로는 설계속도 시속 20km 이하가 되게 한다(FACT_CHECK 10). */
     val placeComplexSpeedCapKmh: Int = 20,
+    /** 권장 상한에 더하는 여유(위치 1초 주기 속도 추정의 흔들림으로 상한 근처에서 말하지 않게, 코칭 가설값). 지속 시간은 [speedSustainMs]. */
+    val placeSpeedSlackKmh: Double = 3.0,
     /** 장소 밖에 이만큼 머물면 종료를 제안한다(위치 튐에 바로 말하지 않게, 코스 이탈 확정과 같은 값). */
     val placeLeaveSustainMs: Long = 5_000,
 
@@ -169,22 +171,25 @@ data class FeedbackConfig(
     val parkingTurnedRatio: Double = 0.5,
     /** 목표와 "반대": 반대쪽으로 3° 넘게. 목표 "쪽으로 돌림"도 같은 크기. */
     val parkingSideDeg: Double = 3.0,
-    /** 움직이는 중: R·D에서 브레이크를 뗀 채 이만큼(속도 신호가 없어 기어·브레이크로 대신한다, 조사 문서 3.2). */
+    /** 움직이는 중: 차속이 [parkingStillMps] 넘게(차속을 모르면 R·D에서 브레이크를 뗀 채) 이만큼 이어짐(조사 문서 3.2). */
     val parkingMovingMs: Long = 500,
-    /** 멈춤: 브레이크를 이만큼 밟고 있거나 P·N. 단계 경계는 이 멈춤이 시작되는 순간이다. */
+    /** 멈춤: 차속이 [parkingStillMps] 아래로(차속을 모르면 브레이크를 밟은 채) 이만큼 이어지거나 P·N. 차속이 있으면 단계 경계도 이것. */
     val parkingStoppedMs: Long = 800,
+    /** 차속이 이보다 작으면 서 있는 것으로 본다(m/s, 약 1km/h). */
+    val parkingStillMps: Double = 0.3,
+    /** 차속을 모를 때 단계 경계: 브레이크를 이만큼 밟고 그 사이 핸들이 [parkingStopSteerDeg]보다 덜 움직였다(나눠 밟기 약 1초를 멈춤으로 보지 않게). */
+    val parkingSettledFallbackMs: Long = 1_500,
     /** 멈춘 채 핸들 조작: 이 시간 창 안에 조향이 이만큼 바뀜(복기에서만 센다). */
     val parkingStopSteerDeg: Double = 5.0,
     val parkingStopSteerWindowMs: Long = 500,
-    /** 후진 반대 방향 교정: 반대인 채 이만큼 움직이면 "반대예요", 그 뒤 이만큼 더 고쳐지지 않으면 "멈추세요". */
+    /** 후진 반대 방향 교정: 반대인 채 이만큼 움직이면 "반대예요" 한 번(RSPA를 알 수 없어 "멈추세요"는 하지 않는다). */
     val parkingWrongWayMs: Long = 700,
-    val parkingStopAfterWrongMs: Long = 2_000,
     /** 곧게 가야 하는 단계에서 바퀴가 이만큼 넘게 이만큼 돌아가 있으면 "핸들 가운데로". */
     val parkingOffCenterDeg: Double = 4.0,
     val parkingOffCenterMs: Long = 1_000,
     /** "바퀴 정렬" 알림: 이만큼 넘게 돌렸던 바퀴가 가운데로 들어온 순간. */
     val parkingAlignFromDeg: Double = 10.0,
-    /** 처음 몇 번의 주차 연습만 후진 소개·두 번째 교정("멈추세요")·가운데 교정을 말한다. 그 뒤로는 줄인다. */
+    /** 처음 몇 번의 주차 연습만 후진 소개·가운데 교정을 말한다. 그 뒤로는 줄인다. */
     val parkingIntroSessions: Int = 3,
     /** 같은 단계 문장을 되풀이하는 상한(NHTSA 812 360 "repeated no more than three times"). */
     val parkingMaxRepeats: Int = 3,

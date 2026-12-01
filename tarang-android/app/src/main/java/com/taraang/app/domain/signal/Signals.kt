@@ -47,6 +47,8 @@ data class VehicleSnapshot(
     val steeringDeg: Double? = null,
     /** 이 차의 앞바퀴 조향각 한계(도, 양수: capability의 min·max 절댓값 중 큰 것). 모르면 null(엔진이 기본값을 쓴다). */
     val steeringMaxDeg: Double? = null,
+    /** 차속(m/s, 안드로이드 PERF_VEHICLE_SPEED: 앞 양수·뒤 음수). 권한(CAR_SPEED)이 없거나 모르면 null. 주차 연습의 멈춤 판정만 쓴다. */
+    val speedMps: Double? = null,
 )
 
 enum class TurnKind { LEFT, RIGHT, UTURN, STRAIGHT, ROUNDABOUT, ARRIVE, OTHER }
@@ -79,7 +81,7 @@ data class NaviSnapshot(
     val cautions: List<Caution> = emptyList(),
 )
 
-enum class SignalKey { TURN_SIGNAL, BRAKE, WARNINGS, LOW_BEAM, POSITION, SPEED_LIMIT, NEXT_TURN, CAUTIONS, GEAR, STEERING }
+enum class SignalKey { TURN_SIGNAL, BRAKE, WARNINGS, LOW_BEAM, POSITION, SPEED_LIMIT, NEXT_TURN, CAUTIONS, GEAR, STEERING, SPEED }
 
 enum class SignalStatus { UNKNOWN, AVAILABLE, UNSUPPORTED, PERMISSION_DENIED, ERROR }
 

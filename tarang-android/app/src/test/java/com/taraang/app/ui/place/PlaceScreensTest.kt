@@ -121,8 +121,15 @@ class PlaceScreensTest {
         val controller = ScriptedDriveController()
         val container = TestContainer(courseRepository = courses, driveController = controller)
         HomeViewModel(container, requestedLevel = 1)
-        val vm = PlaceDetailViewModel(container, "pp-1", "내 단지")
-        vm.startPractice(com.taraang.app.domain.model.ParkingSetup(com.taraang.app.domain.model.ParkingManeuver.REVERSE_BAY, com.taraang.app.domain.model.ParkingSide.LEFT))
+        val setup = com.taraang.app.domain.model.ParkingSetup(com.taraang.app.domain.model.ParkingManeuver.REVERSE_BAY, com.taraang.app.domain.model.ParkingSide.LEFT)
+        // 개발 스위치가 꺼져 있으면(기본) 버튼이 없고 시작도 하지 않는다.
+        val off = PlaceDetailViewModel(container, "pp-1", "내 단지")
+        assertFalse(off.state.value.parkingEnabled)
+        off.startPractice(setup)
+        assertTrue(controller.starts.isEmpty())
+        val vm = PlaceDetailViewModel(container, "pp-1", "내 단지", parkingEnabled = true)
+        assertTrue(vm.state.value.parkingEnabled)
+        vm.startPractice(setup)
         assertEquals("P-pp-1~park-REVERSE_BAY-LEFT", controller.starts.single().first)
         assertEquals(SignalMode.LIVE, controller.starts.single().second)
     }

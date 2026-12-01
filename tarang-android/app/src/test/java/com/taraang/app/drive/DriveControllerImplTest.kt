@@ -233,10 +233,10 @@ class DriveControllerImplTest {
         runCurrent()
         val result = repo.parkingResults.single()
         assertTrue(result.completed)
-        assertEquals(1, result.shuttles)
+        assertEquals(0, result.shuttles) // D → R 한 번은 후진 직각주차에 필요한 전환
         assertEquals(listOf(repo.started.single().id), repo.finished)
         val texts = speaker.spoken.filter { it.first.type == FeedbackType.PARKING_GUIDANCE }.map { it.first.text }
-        assertEquals("칸 옆 한 걸음, 천천히 가세요.", texts.first())
+        assertEquals("칸 옆으로 천천히 가세요.", texts.first())
         assertTrue(texts.contains("뒤가 갈 쪽으로 핸들을 돌려요."))
     }
 

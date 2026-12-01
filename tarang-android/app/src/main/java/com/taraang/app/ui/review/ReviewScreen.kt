@@ -302,11 +302,13 @@ private fun parkingValue(metric: ReviewSummary.ParkingMetric, value: Int?): Stri
     else -> stringResource(R.string.count_times, value)
 }
 
-/** 결론 한 줄: 첫 기록이면 그 안내, 아니면 가장 크게 달라진 지표 하나("전후진 전환 4회 → 2회"), 같으면 그 말. */
+/** 결론 한 줄: 신호가 끊겼으면 그 사실, 첫 기록이면 그 안내, 아니면 가장 크게 달라진 지표 하나("전후진 전환 4회 → 2회"), 같으면 그 말. */
 @Composable
 private fun parkingHeadline(review: ReviewSummary.ParkingReview): String {
     val change = review.change
     return when {
+        // 신호가 끊긴 기록은 그 사실이 결론이다(지난번과 견주지 않는다).
+        review.signalLost -> stringResource(R.string.review_parking_signal_lost)
         !review.hasBefore -> stringResource(R.string.review_parking_first)
         change != null -> stringResource(
             R.string.review_parking_change, parkingLabel(change.metric), parkingValue(change.metric, change.before), parkingValue(change.metric, change.now),

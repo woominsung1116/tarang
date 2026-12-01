@@ -101,7 +101,7 @@ class PleosSignalSource(
                     launch { setUpLowBeam(vehicle) }
                     launch { setUpSteering(vehicle) }
                 }
-                launch { setUpGear() }
+                launch { setUpCarProperties() }
                 launch { setUpNavi() }
                 launch { setUpFusedLocation() }
             }
@@ -231,15 +231,23 @@ class PleosSignalSource(
         subscribe(SignalKey.STEERING, { api.registerSteeringWheelAngle(listener) }, { api.unregisterSteeringWheelAngle(listener) })
     }
 
-    /** 변속 레버: 안드로이드 표준 GEAR_SELECTION([CarGearSource]). Pleos 기어 API는 숨김·폐기 예정이라 쓰지 않는다. */
-    private fun setUpGear() {
-        val source = CarGearSource(appContext, logger)
-        val status = source.start(
-            onGear = { gear -> updateVehicle { it.copy(gear = gear) } },
-            onFailed = { failed -> setStatus(SignalKey.GEAR, failed) },
+    /**
+     * 변속 레버·차속: 안드로이드 표준 차량 속성([CarPropertySignals]). Pleos 기어 API는 숨김·폐기 예정이라 쓰지 않고, Pleos Vehicle SDK에는 차속이 없다.
+     * 차속은 실행 중 권한(CAR_SPEED)이 있어야 오고, 없으면 미지원·권한 없음으로 두어 주차 연습이 기어·브레이크로 어림한다.
+     */
+    private fun setUpCarProperties() {
+        val source = CarPropertySignals(appContext, logger)
+        val gear = source.startGear(
+            onGear = { g -> updateVehicle { it.copy(gear = g) } },
+            onStatus = { failed -> setStatus(SignalKey.GEAR, failed) },
         )
-        setStatus(SignalKey.GEAR, status)
-        if (status == SignalStatus.AVAILABLE) unregisters += source::stop
+        setStatus(SignalKey.GEAR, gear)
+        val speed = source.startSpeed(
+            onSpeed = { v -> updateVehicle { it.copy(speedMps = v) } },
+            onStatus = { failed -> setStatus(SignalKey.SPEED, failed) },
+        )
+        setStatus(SignalKey.SPEED, speed)
+        unregisters += source::stop
     }
 
     private suspend fun setUpNavi() {

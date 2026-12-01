@@ -37,9 +37,9 @@ const val PARKING_ID_INFIX = "~park-"
 
 /**
  * 주차 연습 한 번의 복기 숫자(Room `parking_results`, 조사 문서 5.3). P단 복기와 "지난번과 비교"가 쓴다.
- * - [shuttles]: 전후진 전환(R↔D) 횟수.
+ * - [shuttles]: 이 연습에 필요한 전환을 뺀 전후진 전환(R↔D) 횟수("다시 넣은" 횟수, DVSA "unnecessary shunting").
  * - [durationMs]: 첫 R·D부터 마칠 때(P, 출차는 마지막 단계 끝)까지. 한 번도 움직이지 않았으면 null.
- * - [reverseStops]: 후진(R) 중 브레이크를 다시 밟은 횟수.
+ * - [reverseStops]: 후진(R) 중 브레이크를 다시 밟은 횟수. 나눠 밟기는 권하는 동작이라 좋고 나쁨이 없는 지표다(복기가 견주지 않는다).
  * - [stoppedSteers]: 멈춘 채 R·D에서 핸들을 돌린 횟수.
  * - [wrongWay]: 후진 중 목표와 반대로 돌린 채 움직인 횟수(실시간 교정이 걸린 수).
  * - [completed]: 마지막 단계까지 왔다. [endStraight]: P에서 바퀴가 가운데였나(출차·미완료는 null).
@@ -55,4 +55,6 @@ data class ParkingResult(
     val stoppedSteers: Int,
     val wrongWay: Int,
     val endStraight: Boolean?,
+    /** 시작한 뒤 기어·조향·브레이크 신호가 끊긴 적이 있다. 숫자가 일부만 잰 것이라 복기에 표시하고 지난번 비교에서 뺀다. */
+    val signalLost: Boolean = false,
 )

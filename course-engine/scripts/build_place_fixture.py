@@ -15,6 +15,8 @@
 - place_parking_replay.json: 위치는 그대로(속도 0)이고 기어·앞바퀴 각도·브레이크만 바뀐다. 접근 → 멈춤 → 멈춘 채 왼쪽으로 핸들 →
   왼쪽 끝까지 앞으로 → 후진에서 반대(왼쪽)로 돌린 채 움직임 → 오른쪽 끝까지 → 정렬 → 곧게 → P.
 - place_parking_replay.expected.json: feedback_sim이 낸 주차 안내 [시각 ms, 열쇠…]와 복기 숫자.
+- place_parking_scenes.expected.json: 점검에서 나온 경계 장면(나눠 밟기 차속 유무, 원페달, 오토홀드, 신호 끊김·잘못된 각도,
+  뒤로 출차 "나갈 쪽", 범위 밖 조향 한계). 장면마다 프레임·설정·주차 안내·복기 숫자를 담는다.
 
 사용: uv run python scripts/build_place_fixture.py
 """
@@ -116,6 +118,64 @@ def build_parking() -> dict:
     return expected
 
 
+# 점검 반영 장면(ARCHITECTURE.md 5장 "주차 연습"): 한 파일에 여러 장면. 구간 = (길이 초, 기어, 앞바퀴 각도, 브레이크, 차속 m/s 또는 None).
+# None 기어·각도는 그 프레임에 값이 없음(신호 끊김), 각도 120은 잘못된 값(모름으로 본다).
+SCENES = {
+    "split_brake_with_speed": ("REVERSE_BAY", "RIGHT", 34.0, [
+        (2, "P", 0, True, 0.0), (2, "R", 30, True, 0.0), (2, "R", 30, False, -0.6), (1, "R", 30, True, -0.5), (2, "R", 30, False, -0.6),
+        (2, "R", 30, True, 0.0)]),
+    "split_brake_without_speed": ("REVERSE_BAY", "RIGHT", 34.0, [
+        (2, "P", 0, True, None), (2, "R", 30, True, None), (2, "R", 30, False, None), (1, "R", 30, True, None), (2, "R", 30, False, None),
+        (2, "R", 30, True, None)]),
+    "one_pedal": ("REVERSE_BAY", "RIGHT", 34.0, [
+        (2, "P", 0, True, 0.0), (2, "R", 30, True, 0.0), (2, "R", 30, False, -0.6), (2, "R", 30, False, 0.0), (1, "R", 30, False, -0.4),
+        (2, "R", 0, False, -0.4), (2, "R", 0, False, 0.0)]),
+    "auto_hold": ("REVERSE_BAY", "RIGHT", 34.0, [
+        (2, "P", 0, True, 0.0), (2, "R", 30, True, 0.0), (3, "R", -20, False, 0.0), (2, "R", -20, False, -0.5)]),
+    "signal_gaps": ("REVERSE_BAY", "RIGHT", 34.0, [
+        (2, "P", 0, True, None), (2, "D", 0, True, None), (1, None, 0, False, None), (1, "D", 120, False, None), (2, "D", 0, True, None)]),
+    "exit_reverse_right": ("EXIT_REVERSE", "RIGHT", 34.0, [
+        (2, "P", 0, True, None), (2, "R", 0, True, None), (2, "R", 0, False, None), (2, "R", 0, True, None), (2, "R", -30, False, None),
+        (2, "R", -30, True, None), (2, "D", -30, True, None)]),
+    "steer_limit_out_of_range": ("FORWARD_BAY", "RIGHT", 70.0, [
+        (2, "P", 0, True, None), (2, "D", 0, True, None), (2, "D", 0, False, None), (2, "D", 0, True, None), (2, "D", 31, False, None),
+        (2, "D", 0, False, None), (2, "D", 0, True, None), (2, "P", 0, True, None)]),
+}
+
+
+def scene_frames(segments) -> list[dict]:
+    out, t = [], 0
+    for sec, gear, steer, brake, speed in segments:
+        end = t + int(sec * 1000)
+        while t < end:
+            f = {"t": t, "lat": CENTER[0], "lon": CENTER[1], "heading": 90.0, "speedLimitKmh": None, "turnSignal": "OFF",
+                 "brake": brake, "warnings": [], "nextTurn": None, "caution": [], "steeringDeg": steer}
+            if gear is not None:
+                f["gear"] = gear
+            if speed is not None:
+                f["speedMps"] = speed
+            out.append(f)
+            t += TICK_MS
+    return out
+
+
+def build_scenes() -> dict:
+    scenes = []
+    for name, (maneuver, side, steer_max, segments) in SCENES.items():
+        fs = scene_frames(segments)
+        parking = {"maneuver": maneuver, "side": side, "previous": 0}
+        course = {"id": f"P-fixture~park-{maneuver}-{side}", "level": 1, "distanceM": 0, "path": [], "maneuvers": []}
+        valid_max = steer_max if 10.0 <= steer_max <= 60.0 else None  # 앱 ReplayLog와 같이 범위 밖 한계는 모름
+        r = feedback_sim.run(course, fs, guidance_input="COURSE_LINE", area=AREA, parking=parking, steering_max=valid_max)
+        scenes.append({"name": name, "parking": parking, "steeringMaxDeg": steer_max, "frames": fs,
+                       "said": [[t, *key] for t, key in r.parking], "result": r.parking_result})
+    out = {"area": AREA, "scenes": scenes}
+    (OUT / "place_parking_scenes.expected.json").write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n")
+    return {s["name"]: [s["said"], s["result"]] for s in scenes}
+
+
 if __name__ == "__main__":
     main()
     print(json.dumps({k: v for k, v in build_parking().items() if k in ("said", "result")}, ensure_ascii=False))
+    for name, v in build_scenes().items():
+        print(name, json.dumps(v, ensure_ascii=False))

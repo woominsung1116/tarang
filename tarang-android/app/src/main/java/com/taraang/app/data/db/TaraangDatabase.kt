@@ -90,7 +90,7 @@ val MIGRATION_4_5_SQL = listOf(
         "`radiusM` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))",
     "CREATE TABLE IF NOT EXISTS `parking_results` (`sessionId` TEXT NOT NULL, `maneuver` TEXT NOT NULL, `side` TEXT NOT NULL, " +
         "`completed` INTEGER NOT NULL, `shuttles` INTEGER NOT NULL, `durationMs` INTEGER, `reverseStops` INTEGER NOT NULL, " +
-        "`stoppedSteers` INTEGER NOT NULL, `wrongWay` INTEGER NOT NULL, `endStraight` INTEGER, PRIMARY KEY(`sessionId`), " +
+        "`stoppedSteers` INTEGER NOT NULL, `wrongWay` INTEGER NOT NULL, `endStraight` INTEGER, `signalLost` INTEGER NOT NULL, PRIMARY KEY(`sessionId`), " +
         "FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
 )
 

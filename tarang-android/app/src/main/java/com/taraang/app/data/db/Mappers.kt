@@ -121,12 +121,12 @@ internal fun HomeAreaEntity.toDomain() = HomeArea(LatLng(centerLat, centerLon), 
 internal fun HomeArea.toEntity() = HomeAreaEntity(centerLat = center.lat, centerLon = center.lon, radiusM = radiusM, createdAtMs = createdAtMs)
 
 internal fun ParkingResult.toEntity() = ParkingResultEntity(
-    sessionId, maneuver.name, side.name, completed, shuttles, durationMs, reverseStops, stoppedSteers, wrongWay, endStraight,
+    sessionId, maneuver.name, side.name, completed, shuttles, durationMs, reverseStops, stoppedSteers, wrongWay, endStraight, signalLost,
 )
 
 /** 모르는 종류·방향 이름(다음 버전)은 버린다. */
 internal fun ParkingResultEntity.toDomainOrNull(): ParkingResult? {
     val m = enumValues<ParkingManeuver>().firstOrNull { it.name == maneuver } ?: return null
     val s = enumValues<ParkingSide>().firstOrNull { it.name == side } ?: return null
-    return ParkingResult(sessionId, m, s, completed, shuttles, durationMs, reverseStops, stoppedSteers, wrongWay, endStraight)
+    return ParkingResult(sessionId, m, s, completed, shuttles, durationMs, reverseStops, stoppedSteers, wrongWay, endStraight, signalLost)
 }
