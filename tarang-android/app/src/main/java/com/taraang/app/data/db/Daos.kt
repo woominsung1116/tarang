@@ -140,6 +140,13 @@ interface ParkingResultDao {
     @Query("SELECT COUNT(*) FROM parking_results")
     suspend fun count(): Int
 
+    /** 처음 몇 번만 하는 안내가 세는 연습: 끝까지 마치고 신호가 끊기지 않은 것. */
+    @Query("SELECT COUNT(*) FROM parking_results WHERE completed = 1 AND signalLost = 0")
+    suspend fun countClean(): Int
+
+    @Query("SELECT p.* FROM parking_results p JOIN sessions s ON s.id = p.sessionId ORDER BY s.startedAtMs DESC LIMIT 1")
+    suspend fun latest(): ParkingResultEntity?
+
     @Query("DELETE FROM parking_results")
     suspend fun deleteAll(): Int
 }

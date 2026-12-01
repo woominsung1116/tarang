@@ -105,6 +105,8 @@ class FakeDriveDb {
         }
         override suspend fun forSession(sessionId: String) = parkingResults[sessionId]
         override suspend fun count() = parkingResults.size
+        override suspend fun countClean() = parkingResults.values.count { it.completed && !it.signalLost }
+        override suspend fun latest() = parkingResults.values.lastOrNull()
         override suspend fun deleteAll() = parkingResults.size.also { parkingResults.clear() }
     }
 

@@ -42,6 +42,8 @@ data class PlaceDetailUiState(
     val errorMessage: String? = null,
     /** 주차 연습 버튼을 보일지(개발 스위치 BuildConfig.PARKING_PRACTICE, 기본 꺼짐). */
     val parkingEnabled: Boolean = false,
+    /** 가장 최근 주차 연습이 이 차의 주차 신호를 받지 못했다. 고르기 창에 한 줄로 알린다. */
+    val parkingNoSignalBefore: Boolean = false,
 ) {
     /** 입구를 차량 내비로 보낼 수 있는지. 내 단지는 지금 있는 곳이라 두지 않는다. */
     val canSendToNavi: Boolean get() = place != null && course != null
@@ -83,7 +85,9 @@ class PlaceDetailViewModel(
             }
             val course = place?.toPracticeCourse() ?: area?.toPracticeCourse(homeAreaTitle)
             val night = course != null && Daylight.isDark(course.origin, container.clock.nowMs())
-            _state.update { it.copy(loading = false, course = course, place = place, homeArea = area, night = night) }
+            val noSignalBefore = parkingEnabled &&
+                container.logger.guard(TAG, "last parking read") { container.driveRepository.lastParkingResult() }.getOrNull()?.noSignal == true
+            _state.update { it.copy(loading = false, course = course, place = place, homeArea = area, night = night, parkingNoSignalBefore = noSignalBefore) }
         }
     }
 

@@ -132,6 +132,31 @@ class PlaceScreensTest {
         vm.startPractice(setup)
         assertEquals("P-pp-1~park-REVERSE_BAY-LEFT", controller.starts.single().first)
         assertEquals(SignalMode.LIVE, controller.starts.single().second)
+        assertFalse(vm.state.value.parkingNoSignalBefore)
+    }
+
+    @Test
+    fun `the parking picker tells when the last practice got no parking signals`() = kotlinx.coroutines.runBlocking {
+        val db = com.taraang.app.data.FakeDriveDb()
+        val repo = db.repo()
+        val s = (repo.startSession(com.taraang.app.feedback.testCourse(), SignalMode.LIVE) as AppResult.Ok).value
+        val none = com.taraang.app.domain.model.ParkingResult(
+            s.id, com.taraang.app.domain.model.ParkingManeuver.REVERSE_BAY, com.taraang.app.domain.model.ParkingSide.LEFT,
+            false, 0, null, 0, 0, 0, null, signalLost = true,
+        )
+        repo.saveParkingResult(none)
+        val container = TestContainer(courseRepository = courses, driveController = ScriptedDriveController(), driveRepository = repo)
+        HomeViewModel(container, requestedLevel = 1)
+        assertTrue(PlaceDetailViewModel(container, "pp-1", "내 단지", parkingEnabled = true).state.value.parkingNoSignalBefore)
+        // 스위치가 꺼져 있으면 읽지 않는다.
+        assertFalse(PlaceDetailViewModel(container, "pp-1", "내 단지").state.value.parkingNoSignalBefore)
+    }
+
+    @Test
+    fun `the chosen parking setup survives process death while the permission is asked`() {
+        val setup = com.taraang.app.domain.model.ParkingSetup(com.taraang.app.domain.model.ParkingManeuver.EXIT_PARALLEL, com.taraang.app.domain.model.ParkingSide.LEFT)
+        assertEquals(setup, decodeParkingSetup(encodeParkingSetup(setup)))
+        assertEquals(null, decodeParkingSetup("??"))
     }
 
     @Test

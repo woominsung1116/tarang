@@ -1215,7 +1215,8 @@ class ParkingCoach:
             dur = max(0, end - self.first_drive_at)
         return {"maneuver": self.m, "side": self.side, "completed": self.completed, "shuttles": max(0, self.shuttles - self._planned_shuttles()),
                 "durationMs": dur, "reverseStops": self.reverse_stops, "stoppedSteers": self.stopped_steers, "wrongWay": self.wrong_way,
-                "endStraight": self.end_straight, "signalLost": self.signal_lost}
+                "endStraight": self.end_straight,
+                "signalLost": self.signal_lost or not self.started}  # 처음부터 셋이 다 오지 않았으면 잰 것이 없다
 
     def _planned_shuttles(self):
         """앱 plannedShuttles: 이 연습에 원래 필요한 전후진 전환 수."""

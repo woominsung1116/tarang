@@ -190,7 +190,8 @@ class ParkingCoach(
         stoppedSteers = stoppedSteers,
         wrongWay = wrongWay,
         endStraight = endStraight,
-        signalLost = signalLost,
+        // 처음부터 셋이 다 오지 않아 시작하지 못했으면 잰 것이 없다: 신호 없음으로 표시한다("첫 기록"·0회가 되지 않게).
+        signalLost = signalLost || !started,
     )
 
     /**

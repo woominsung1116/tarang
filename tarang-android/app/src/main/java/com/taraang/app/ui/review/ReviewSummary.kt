@@ -180,7 +180,20 @@ object ReviewSummary {
      * [change]: 지난번과 가장 크게 달라진 지표 하나(복기 문장은 하나만). 둘 다 마지막 단계까지 왔고 신호가 끊기지 않았을 때만.
      * [signalLost]: 이번 기록은 신호가 끊겨 일부만 잰 것(표시하고 지난번과 견주지 않는다). 지난번이 끊긴 기록이어도 견주지 않는다.
      */
-    data class ParkingReview(val cells: List<ParkingCell>, val hasBefore: Boolean, val change: ParkingCell?, val endStraight: Boolean?, val signalLost: Boolean)
+    data class ParkingReview(
+        val cells: List<ParkingCell>,
+        val hasBefore: Boolean,
+        val change: ParkingCell?,
+        val endStraight: Boolean?,
+        val signalLost: Boolean,
+        val headline: ParkingHeadline,
+    )
+
+    /**
+     * 주차 복기 결론 한 줄. 잰 것만 말한다: 신호를 못 받았으면 그 사실, 끊겼으면 일부만 쟀다는 것, 끝까지 못 갔으면 그것,
+     * 첫 기록, 가장 크게 달라진 지표, 같은 결과 순.
+     */
+    enum class ParkingHeadline { NO_SIGNAL, SIGNAL_LOST, NOT_COMPLETED, FIRST, CHANGE, SAME }
 
     fun parking(summary: DriveSummary): ParkingReview? {
         val now = summary.parking ?: return null
@@ -201,7 +214,15 @@ object ReviewSummary {
         } else {
             null
         }
-        return ParkingReview(cells, before != null, change, now.endStraight, now.signalLost)
+        val headline = when {
+            now.noSignal -> ParkingHeadline.NO_SIGNAL
+            now.signalLost -> ParkingHeadline.SIGNAL_LOST
+            !now.completed -> ParkingHeadline.NOT_COMPLETED
+            before == null -> ParkingHeadline.FIRST
+            change != null -> ParkingHeadline.CHANGE
+            else -> ParkingHeadline.SAME
+        }
+        return ParkingReview(cells, before != null, change, now.endStraight, now.signalLost, headline)
     }
 
     private fun countTrend(type: DriveEventType, now: Int, before: Int?): Trend = when {

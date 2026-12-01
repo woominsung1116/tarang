@@ -171,4 +171,44 @@ class ParkingWiringTest {
         assertEquals(0, wrongWay(speedAge = 0))
         assertEquals(1, wrongWay(speedAge = FeedbackConfig().parkingSpeedStaleMs + 500))
     }
+
+    // --- 독립 리뷰 M3·L3 ---
+
+    @Test
+    fun `parking review headline says what was measured, never same for an unfinished or unmeasured drive`() {
+        val done = ParkingResult("a", setup.maneuver, setup.side, true, 4, 90_000, 5, 2, 1, true)
+        fun headline(now: ParkingResult, before: ParkingResult? = null) =
+            ReviewSummary.parking(summary(now, previous = before?.let { summary(it) }))!!.headline
+        assertEquals(ReviewSummary.ParkingHeadline.FIRST, headline(done))
+        assertEquals(ReviewSummary.ParkingHeadline.CHANGE, headline(done.copy(shuttles = 2), done))
+        assertEquals(ReviewSummary.ParkingHeadline.SAME, headline(done, done))
+        // (a) 끝까지 못 갔으면 "같은 결과"가 아니라 그 사실.
+        assertEquals(ReviewSummary.ParkingHeadline.NOT_COMPLETED, headline(done.copy(completed = false), done))
+        assertEquals(ReviewSummary.ParkingHeadline.NOT_COMPLETED, headline(done.copy(completed = false)))
+        // (b) 신호를 처음부터 못 받았다(잰 것이 없다) / 중간에 끊겼다.
+        val none = ParkingResult("a", setup.maneuver, setup.side, false, 0, null, 0, 0, 0, null, signalLost = true)
+        assertEquals(ReviewSummary.ParkingHeadline.NO_SIGNAL, headline(none, done))
+        assertEquals(ReviewSummary.ParkingHeadline.SIGNAL_LOST, headline(done.copy(signalLost = true), done))
+        assertTrue(none.noSignal)
+        assertFalse(done.copy(signalLost = true).noSignal)
+    }
+
+    @Test
+    fun `only finished clean practices count toward the first few, and the last result is readable`() = runBlocking {
+        val db = FakeDriveDb()
+        val r = db.repo()
+        assertNull(r.lastParkingResult())
+        val course = place.withParking(setup)
+        suspend fun save(completed: Boolean, signalLost: Boolean): ParkingResult {
+            val s = (r.startSession(course, SignalMode.LIVE) as AppResult.Ok).value
+            val result = ParkingResult(s.id, setup.maneuver, setup.side, completed, 0, 1_000, 0, 0, 0, true, signalLost)
+            assertTrue(r.saveParkingResult(result) is AppResult.Ok)
+            return result
+        }
+        save(completed = true, signalLost = false)
+        save(completed = false, signalLost = false)
+        val last = save(completed = true, signalLost = true)
+        assertEquals(1, r.parkingPracticeCount())
+        assertEquals(last, r.lastParkingResult())
+    }
 }

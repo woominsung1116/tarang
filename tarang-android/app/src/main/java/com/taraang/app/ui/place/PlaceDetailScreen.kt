@@ -89,7 +89,8 @@ fun PlaceDetailDestination(onBack: () -> Unit, onDriveStarted: () -> Unit, onEdi
     }
     // 주차 연습은 차속 권한(CAR_SPEED, dangerous)을 시작할 때 묻는다. 거절해도 기어·브레이크로 어림해 시작한다.
     val context = androidx.compose.ui.platform.LocalContext.current
-    var pendingParking by remember { mutableStateOf<ParkingSetup?>(null) }
+    // 권한 창이 떠 있는 동안 프로세스가 죽어도 고른 연습을 잃지 않게 저장한다.
+    var pendingParking by rememberSaveable(stateSaver = ParkingSetupSaver) { mutableStateOf<ParkingSetup?>(null) }
     val askSpeed = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
     ) { _ -> pendingParking?.let(vm::startPractice); pendingParking = null }
@@ -140,6 +141,7 @@ fun PlaceDetailScreen(
     if (parkingOpen && course != null) {
         ParkingDialog(
             starting = state.starting,
+            noSignalBefore = state.parkingNoSignalBefore,
             onStart = {
                 parkingOpen = false
                 onStartParking(it)
@@ -154,7 +156,7 @@ fun PlaceDetailScreen(
  * 방향 이름은 종류마다 뜻이 다르다(칸, 연석, 꺾을 쪽). 고른 값은 화면 회전에도 남는다.
  */
 @Composable
-private fun ParkingDialog(starting: Boolean, onStart: (ParkingSetup) -> Unit, onDismiss: () -> Unit) {
+private fun ParkingDialog(starting: Boolean, noSignalBefore: Boolean, onStart: (ParkingSetup) -> Unit, onDismiss: () -> Unit) {
     var kind by rememberSaveable { mutableStateOf(ParkingManeuver.REVERSE_BAY) }
     var side by rememberSaveable { mutableStateOf(ParkingSide.RIGHT) }
     val kinds = listOf(ParkingManeuver.REVERSE_BAY, ParkingManeuver.FORWARD_BAY, ParkingManeuver.PARALLEL, null)
@@ -189,6 +191,9 @@ private fun ParkingDialog(starting: Boolean, onStart: (ParkingSetup) -> Unit, on
                     color = Graphite,
                 )
                 SegmentedChoice(ParkingSide.entries, side, label = { it.label }, onSelect = { side = it }, modifier = Modifier.fillMaxWidth())
+                if (noSignalBefore) {
+                    Text(stringResource(R.string.parking_no_signal_before), style = MaterialTheme.typography.bodyMedium.koreanPhrase, color = Graphite2)
+                }
             }
         },
         buttons = {
@@ -365,3 +370,19 @@ fun PlaceRow(place: PracticePlace, onClick: () -> Unit, modifier: Modifier = Mod
 
 /** 차속 권한(안드로이드 차량, dangerous). */
 private const val CAR_SPEED_PERMISSION = "android.car.permission.CAR_SPEED"
+
+/** 고른 주차 연습을 저장 상태로(종류|방향). 모르는 값이면 null. */
+internal fun encodeParkingSetup(setup: ParkingSetup): String = "${setup.maneuver.name}|${setup.side.name}"
+
+internal fun decodeParkingSetup(value: String): ParkingSetup? {
+    val parts = value.split('|')
+    if (parts.size != 2) return null
+    val maneuver = ParkingManeuver.entries.firstOrNull { it.name == parts[0] } ?: return null
+    val side = ParkingSide.entries.firstOrNull { it.name == parts[1] } ?: return null
+    return ParkingSetup(maneuver, side)
+}
+
+private val ParkingSetupSaver = androidx.compose.runtime.saveable.Saver<ParkingSetup?, String>(
+    save = { it?.let(::encodeParkingSetup) },
+    restore = ::decodeParkingSetup,
+)

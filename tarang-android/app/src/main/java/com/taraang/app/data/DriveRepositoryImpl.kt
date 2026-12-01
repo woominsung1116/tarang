@@ -109,7 +109,10 @@ class DriveRepositoryImpl(
     }
 
     override suspend fun parkingPracticeCount(): Int =
-        (storage { parkingResultDao?.count() ?: 0 } as? AppResult.Ok)?.value ?: 0
+        (storage { parkingResultDao?.countClean() ?: 0 } as? AppResult.Ok)?.value ?: 0
+
+    override suspend fun lastParkingResult(): ParkingResult? =
+        (storage { parkingResultDao?.latest()?.toDomainOrNull() } as? AppResult.Ok)?.value
 
     override suspend fun finishSession(sessionId: String, drivenAlongCourseM: Double?, interrupted: Boolean): AppResult<DriveSession> =
         finishSession(sessionId, drivenAlongCourseM, interrupted, maxSpeedKmh = null)

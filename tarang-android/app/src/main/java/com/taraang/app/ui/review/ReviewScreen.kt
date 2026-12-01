@@ -253,7 +253,8 @@ private fun ParkingReviewBody(summary: DriveSummary, onPracticeLevel: (Int) -> U
                 if (review.endStraight == false) {
                     Text(stringResource(R.string.review_parking_center), style = MaterialTheme.typography.bodyLarge.koreanPhrase, color = Graphite2)
                 }
-                review.cells.chunked(columns).forEachIndexed { rowIndex, row ->
+                // 신호를 못 받았으면 잰 숫자가 없다: 0을 잰 값처럼 보이지 않는다.
+                if (review.headline != ReviewSummary.ParkingHeadline.NO_SIGNAL) review.cells.chunked(columns).forEachIndexed { rowIndex, row ->
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                         row.forEachIndexed { i, cell ->
                             if (i > 0) VerticalRule(Modifier.fillMaxHeight().padding(vertical = 8.dp))
@@ -302,18 +303,19 @@ private fun parkingValue(metric: ReviewSummary.ParkingMetric, value: Int?): Stri
     else -> stringResource(R.string.count_times, value)
 }
 
-/** 결론 한 줄: 신호가 끊겼으면 그 사실, 첫 기록이면 그 안내, 아니면 가장 크게 달라진 지표 하나("전후진 전환 4회 → 2회"), 같으면 그 말. */
+/** 결론 한 줄([ReviewSummary.ParkingHeadline]): 잰 것만 말한다. 가장 크게 달라진 지표는 "다시 넣은 전후진 4회 → 2회". */
 @Composable
 private fun parkingHeadline(review: ReviewSummary.ParkingReview): String {
     val change = review.change
-    return when {
-        // 신호가 끊긴 기록은 그 사실이 결론이다(지난번과 견주지 않는다).
-        review.signalLost -> stringResource(R.string.review_parking_signal_lost)
-        !review.hasBefore -> stringResource(R.string.review_parking_first)
-        change != null -> stringResource(
-            R.string.review_parking_change, parkingLabel(change.metric), parkingValue(change.metric, change.before), parkingValue(change.metric, change.now),
-        )
-        else -> stringResource(R.string.review_parking_same)
+    return when (review.headline) {
+        ReviewSummary.ParkingHeadline.NO_SIGNAL -> stringResource(R.string.review_parking_no_signal)
+        ReviewSummary.ParkingHeadline.SIGNAL_LOST -> stringResource(R.string.review_parking_signal_lost)
+        ReviewSummary.ParkingHeadline.NOT_COMPLETED -> stringResource(R.string.review_parking_not_completed)
+        ReviewSummary.ParkingHeadline.FIRST -> stringResource(R.string.review_parking_first)
+        ReviewSummary.ParkingHeadline.CHANGE -> change?.let {
+            stringResource(R.string.review_parking_change, parkingLabel(it.metric), parkingValue(it.metric, it.before), parkingValue(it.metric, it.now))
+        } ?: stringResource(R.string.review_parking_same)
+        ReviewSummary.ParkingHeadline.SAME -> stringResource(R.string.review_parking_same)
     }
 }
 

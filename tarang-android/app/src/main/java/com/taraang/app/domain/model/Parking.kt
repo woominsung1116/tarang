@@ -55,6 +55,12 @@ data class ParkingResult(
     val stoppedSteers: Int,
     val wrongWay: Int,
     val endStraight: Boolean?,
-    /** 시작한 뒤 기어·조향·브레이크 신호가 끊긴 적이 있다. 숫자가 일부만 잰 것이라 복기에 표시하고 지난번 비교에서 뺀다. */
+    /**
+     * 기어·조향·브레이크 신호가 끊긴 적이 있거나 처음부터 셋이 다 오지 않았다. 숫자가 일부만(또는 하나도) 잰 것이라 복기에 표시하고
+     * 지난번 비교·처음 몇 번 세기에서 뺀다.
+     */
     val signalLost: Boolean = false,
-)
+) {
+    /** 신호가 없어 잰 것이 하나도 없다(움직이기 전에 끊겼거나 처음부터 오지 않았다). 복기는 "이 차에서는 주차 신호를 받지 못했어요". */
+    val noSignal: Boolean get() = signalLost && durationMs == null
+}

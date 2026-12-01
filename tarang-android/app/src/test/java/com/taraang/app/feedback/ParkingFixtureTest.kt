@@ -118,6 +118,9 @@ class ParkingFixtureTest {
             val (said, _, engine) = run(SignalAvailability(all.status + (missing to SignalStatus.UNSUPPORTED)))
             assertTrue("$missing: $said", said.isEmpty())
             assertNull(engine.parkingResult()!!.durationMs)
+            // 시작하지 못한 결과는 잰 것이 없다: 신호 없음으로 표시해 "첫 기록"(0회)이 되지 않게 한다.
+            assertTrue(engine.parkingResult()!!.signalLost)
+            assertTrue(engine.parkingResult()!!.noSignal)
         }
         // 주차 설정이 없는 장소 연습은 결과가 없다.
         assertNull(FeedbackEngine("s", course.copy(parking = null), FeedbackSettings()).parkingResult())
