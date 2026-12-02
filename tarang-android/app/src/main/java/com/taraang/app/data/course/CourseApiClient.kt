@@ -35,6 +35,8 @@ data class CourseFetch(val body: String, val parsed: ParsedCourses)
  * 연결 2초·시도당 8초 제한. GET만 재시도하며, 네트워크 오류(IOException)와 5xx에서만 최대 2회 지수 백오프로 다시 시도한다.
  * 4xx, 연결 거부(`ConnectException`), 이름 확인 실패(`UnknownHostException`), 연결 단계 시간 초과는 다시 보내도 결과가 같으므로
  * 바로 돌려준다(서버가 꺼졌거나 망이 막혔을 때 첫 목록이 2초 안에 대체로 간다). 연결된 뒤의 시간 초과·끊김·5xx만 다시 시도한다.
+ * 429(접속 한도)는 서버가 정상이라는 답이다: `Retry-After`만큼(최대 [rateLimitWaitCapMs]) 기다려 최대 [rateLimitRetries]회 다시 보낸다.
+ * 앱이 취소한 요청의 코스 생성이 서버에서 끝날 때까지(서버 상한 6초) 다음 요청이 429를 받기 때문이다.
  *
  * 메인 안전: 요청 실행·본문 읽기·JSON 해석을 모두 [ioDispatcher]에서 한다. 어느 스레드에서 불러도 된다.
  * 개인정보: 출발지·도착지는 소수점 3자리(약 100m)로 반올림해 보낸다.
@@ -46,6 +48,8 @@ class CourseApiClient(
     private val logger: Logger,
     private val maxRetries: Int = 2,
     private val backoffBaseMs: Long = 500,
+    private val rateLimitRetries: Int = 3,
+    private val rateLimitWaitCapMs: Long = 3_000,
     private val allowCleartext: Boolean = false,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : CourseRemote {
@@ -134,8 +138,17 @@ class CourseApiClient(
     private suspend fun <T> getWithRetry(url: HttpUrl, parse: (String) -> AppResult<T>): AppResult<T> {
         val request = Request.Builder().url(url).get().header("Accept", "application/json").build()
         var attempt = 0
+        var rateLimited = 0
         while (true) {
             val result = withContext(ioDispatcher) { executeOnce(request, parse) }
+            val retryAfterMs = (result as? Attempt.Failed)?.retryAfterMs
+            if (retryAfterMs != null && rateLimited < rateLimitRetries) {
+                rateLimited++
+                val waitMs = retryAfterMs.coerceIn(0, rateLimitWaitCapMs)
+                logger.d(TAG, "코스 서버 접속 한도(429), ${waitMs}ms 후 다시 $rateLimited/$rateLimitRetries")
+                delay(waitMs)
+                continue
+            }
             val retryable = result is Attempt.Failed && result.retryable
             if (!retryable || attempt >= maxRetries) return result.toAppResult()
             val waitMs = backoffBaseMs shl attempt
@@ -147,7 +160,8 @@ class CourseApiClient(
 
     private sealed interface Attempt<out T> {
         data class Success<T>(val value: T) : Attempt<T>
-        data class Failed(val error: AppError, val retryable: Boolean) : Attempt<Nothing>
+        /** [retryAfterMs]: 429일 때만. 서버가 말한 대기 시간(`Retry-After`, 없으면 [DEFAULT_RETRY_AFTER_MS]). */
+        data class Failed(val error: AppError, val retryable: Boolean, val retryAfterMs: Long? = null) : Attempt<Nothing>
 
         fun toAppResult(): AppResult<T> = when (this) {
             is Success -> AppResult.Ok(value)
@@ -198,6 +212,9 @@ class CourseApiClient(
                     is AppResult.Ok -> Attempt.Success(parsed.value)
                     is AppResult.Err -> Attempt.Failed(parsed.error, retryable = false)
                 }
+            } else if (res.code == HTTP_TOO_MANY_REQUESTS) {
+                val waitMs = res.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let { it.coerceAtMost(60) * 1_000 }
+                Attempt.Failed(httpError(res.code, body), retryable = false, retryAfterMs = waitMs ?: DEFAULT_RETRY_AFTER_MS)
             } else {
                 Attempt.Failed(httpError(res.code, body), retryable = res.code >= 500)
             }
@@ -220,6 +237,9 @@ class CourseApiClient(
         const val GOAL_COURSE_ID_PREFIX = "L4-G-"
         const val TIMEOUT_S = 8L
         const val CONNECT_TIMEOUT_S = 2L
+        const val HTTP_TOO_MANY_REQUESTS = 429
+        /** 429에 `Retry-After`가 없을 때 기다리는 시간. */
+        const val DEFAULT_RETRY_AFTER_MS = 2_000L
         /** 코스 5개 응답은 수십 KB. 그보다 훨씬 큰 한도로 정상 응답은 막지 않는다. */
         const val MAX_BODY_BYTES = 2L * 1024 * 1024
         private const val TAG = "CourseApi"

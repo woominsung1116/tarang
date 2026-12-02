@@ -24,7 +24,8 @@ interface SpeechFocus {
 }
 
 fun interface EarconPlayer {
-    fun play(type: FeedbackType)
+    /** [alert]는 [FeedbackMessage.alert]: 같은 타입이라도 경고음으로 낸다. */
+    fun play(type: FeedbackType, alert: Boolean)
 }
 
 /**
@@ -35,7 +36,7 @@ fun interface EarconPlayer {
  * - 한 번에 한 문장. 일반 문장은 앞 문장이 끝난(onDone·onStop·onError·감시 시간 초과) 뒤 다음 문장.
  * - 새 경고(우선순위 1)는 말하는 중인 일반 문장을 [SpeechEngine.stop]으로 끊고(페이드아웃을 기다린 뒤) 바로 말한다. 기다리던 일반 문장은 버린다.
  *   단 말하는 중인 경고는 끊지 않는다: 그 뒤(기다리는 일반 문장보다 앞)에 잇는다.
- * - 각 항목은 포커스 → 알림음 → 알림음 길이([Earcons.leadMs], 타입별) + [PRE_ROLL_MS] 무음 → 문장. 음성을 껐거나 문장이 비면 알림음만.
+ * - 각 항목은 포커스 → 알림음 → 그 알림음 길이([Earcons.leadMs], 타입·경고음 여부별) + [PRE_ROLL_MS] 무음 → 문장. 음성을 껐거나 문장이 비면 알림음만.
  *   알림음은 앞 문장이 끝난 뒤에 내므로 말하는 중인 문장 위에 겹치지 않는다.
  * - 끝난 문장은 장부에서 지운다. 끊겨서 엔진이 끝을 알리지 않는 문장도 끊는 순간 지운다.
  * - 대기열이 비면 포커스를 돌려준다. 포커스를 잃으면(LOSS, LOSS_TRANSIENT: Gleo 호출 등) 바로 멈추고 대기열을 비운다.
@@ -53,7 +54,7 @@ class SpeechQueue(
     private val spoken: (String) -> String = { it },
 ) : SpeechEngine.Events {
 
-    private class Item(val id: String, val type: FeedbackType, val text: String?, val submittedAt: Long) {
+    private class Item(val id: String, val type: FeedbackType, val alert: Boolean, val text: String?, val submittedAt: Long) {
         val warning get() = type.priority == 1
 
         /** 끊을 수 있는 순위: 새 경고 2, 회전 임박 길 안내 1, 나머지 0. 높은 순위만 낮은 순위를 끊는다. */
@@ -94,7 +95,7 @@ class SpeechQueue(
     /** [requestId]는 호출자가 이미 [SpeechActivity.begin]한 id다. 끝나면 여기서 end한다. */
     fun submit(message: FeedbackMessage, voiceEnabled: Boolean, requestId: String) {
         val text = if (voiceEnabled) spoken(message.text).trim().takeIf { it.isNotEmpty() } else null
-        val item = Item(requestId, message.type, text, scheduler.nowMs())
+        val item = Item(requestId, message.type, message.alert, text, scheduler.nowMs())
         if (warming) endWarming(ok = true, stopEngine = true)
         val now = current
         when {
@@ -214,12 +215,13 @@ class SpeechQueue(
     }
 
     private fun playItem(item: Item) {
-        earcon.play(item.type)
+        earcon.play(item.type, item.alert)
         val text = item.text
+        val leadMs = Earcons.leadMs(item.type, item.alert)
         timer = if (text == null) {
-            scheduler.post(Earcons.leadMs(item.type)) { if (current === item) finish(item, "알림음만") }
+            scheduler.post(leadMs) { if (current === item) finish(item, "알림음만") }
         } else {
-            scheduler.post(Earcons.leadMs(item.type) + PRE_ROLL_MS) { if (current === item) send(item, text) }
+            scheduler.post(leadMs + PRE_ROLL_MS) { if (current === item) send(item, text) }
         }
     }
 

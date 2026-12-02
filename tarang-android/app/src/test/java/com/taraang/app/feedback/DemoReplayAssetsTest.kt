@@ -67,6 +67,8 @@ class DemoReplayAssetsTest {
         val records: List<DriveEvent>,
         val times: List<Long> = emptyList(),
         val finishedAt: Long? = null,
+        /** 발화마다 경고음으로 냈는가(FeedbackMessage.alert). */
+        val alerts: List<Boolean> = emptyList(),
     ) {
         /** 길 안내 문장을 종류로(시뮬레이터 feedback_sim.Result.guidance와 같은 이름). */
         val guidance: List<String>
@@ -133,6 +135,7 @@ class DemoReplayAssetsTest {
         val spoken = mutableListOf<FeedbackType>()
         val texts = mutableListOf<String>()
         val times = mutableListOf<Long>()
+        val alerts = mutableListOf<Boolean>()
         var finishedAt: Long? = null
         val records = mutableListOf<DriveEvent>()
         val tickMs = 250L
@@ -147,6 +150,7 @@ class DemoReplayAssetsTest {
                 spoken += it.type
                 texts += it.text
                 times += now
+                alerts += it.alert
             }
             if (r.courseFinished && finishedAt == null) finishedAt = now
             records += r.events
@@ -154,7 +158,7 @@ class DemoReplayAssetsTest {
         }
         val events = records.map { it.type }
         println("${replayFile.name} → spoken=$spoken events=$events")
-        return log.courseId to Outcome(spoken, events, texts, records, times, finishedAt)
+        return log.courseId to Outcome(spoken, events, texts, records, times, finishedAt, alerts)
     }
 
     @Test
@@ -274,6 +278,8 @@ class DemoReplayAssetsTest {
         assertEquals(out.texts.toString(), 1, reminders.size)
         assertEquals(near[2].index + 1, reminders.single().index)
         assertEquals(FeedbackMessages.TURN_SIGNAL, out.texts[reminders.single().index])
+        // 세 번째 임박 문장은 깜빡이 말을 뺐다: 이 재안내가 그 회전의 첫 깜빡이 말이라 경고음 없이 말한다.
+        assertEquals(listOf(false), reminders.map { out.alerts[it.index] })
         assertEquals(listOf(DriveEventType.TURN_SIGNAL_OK, DriveEventType.TURN_SIGNAL_OK, DriveEventType.TURN_SIGNAL_MISSED), out.events.filter { it.name.startsWith("TURN_SIGNAL") })
     }
 

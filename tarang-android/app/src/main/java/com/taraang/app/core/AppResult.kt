@@ -35,10 +35,11 @@ sealed interface AppError {
 /** 사용자에게 보여줄 문구는 여기서만 만든다. */
 fun AppError.userMessage(): String = when (this) {
     is AppError.Network, is AppError.Timeout -> "네트워크에 연결할 수 없어요. 잠시 후 다시 시도해 주세요."
-    is AppError.Server -> if (code == "SERVER_DISABLED") {
-        "이 버전은 코스 서버를 쓰지 않아 목표 경로를 분석할 수 없어요."
-    } else {
-        "코스 서버에 문제가 있어요. 잠시 후 다시 시도해 주세요."
+    is AppError.Server -> when {
+        code == "SERVER_DISABLED" -> "이 버전은 코스 서버를 쓰지 않아 목표 경로를 분석할 수 없어요."
+        // 접속 한도: 서버는 정상이다.
+        httpStatus == 429 -> "요청이 많아요. 잠시 후 다시 시도해 주세요."
+        else -> "코스 서버에 문제가 있어요. 잠시 후 다시 시도해 주세요."
     }
     is AppError.NoCourse -> "이 위치에서 조건에 맞는 연습 코스를 찾지 못했어요."
     is AppError.SignalUnavailable -> "이 차에서는 일부 차량 정보를 확인할 수 없어요."

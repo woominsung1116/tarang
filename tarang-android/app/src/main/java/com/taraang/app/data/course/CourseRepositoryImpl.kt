@@ -85,6 +85,12 @@ class CourseRepositoryImpl(
 
     private val mutex = Mutex()
 
+    /**
+     * 추천 코스 요청은 한 번에 하나만 서버로 보낸다. 서버가 접속자당 코스 생성을 하나만 받아(넘으면 429) 단계가 겹쳐 나가면
+     * 뒤 요청이 거절된다. 기다리는 요청이 취소되면(단계 탭을 바꿈) 줄에서 빠진다.
+     */
+    private val serverTurn = Mutex()
+
     /** 마지막 서버 실패(주소, 시각, 기억 시간, 오류). [forMs] 동안 [recommend]는 서버를 건너뛰고 바로 대체한다. */
     private class ServerFailure(val key: String, val atMs: Long, val forMs: Long, val error: AppError)
 
@@ -153,13 +159,14 @@ class CourseRepositoryImpl(
 
     /**
      * 기억하는 실패와 시간: 서버에 닿지 못함(연결 거부·이름 확인 실패·시간 초과·네트워크)은 [SERVER_FAILURE_MEMORY_MS],
-     * 서버가 살아 있지만 지금 받지 못함(5xx: 붐빌 때 주는 503 포함, 429 접속 한도)은 [SERVER_BUSY_MEMORY_MS]만.
-     * 404 NO_COURSE·400은 서버가 정상으로 답한 것이라 기억하지 않는다. 앱은 서버 오류 code가 아니라 HTTP 상태로만 구분한다.
+     * 서버가 살아 있지만 지금 받지 못함(5xx: 붐빌 때 주는 503 포함)은 [SERVER_BUSY_MEMORY_MS]만.
+     * 404 NO_COURSE·400·429(접속 한도)는 서버가 정상으로 답한 것이라 기억하지 않는다. 429는 이 요청만의 일이라, 기억하면
+     * 다른 단계까지 서버를 묻지 않고 대체 코스로 간다. 앱은 서버 오류 code가 아니라 HTTP 상태로만 구분한다.
      */
     private fun noteServerFailure(key: String, error: AppError) {
         val forMs = when {
             error is AppError.Network || error is AppError.Timeout -> SERVER_FAILURE_MEMORY_MS
-            error is AppError.Server && (error.httpStatus >= 500 || error.httpStatus == HTTP_TOO_MANY_REQUESTS) -> SERVER_BUSY_MEMORY_MS
+            error is AppError.Server && error.httpStatus >= 500 -> SERVER_BUSY_MEMORY_MS
             else -> return
         }
         serverFailure = ServerFailure(key, clock.nowMs(), forMs, error)
@@ -173,15 +180,7 @@ class CourseRepositoryImpl(
             loadBundled(level, origin)?.let { return remember(it) }
             return AppResult.Err(AppError.NoCourse("코스 서버 미사용, 저장·번들 코스 없음"))
         }
-        val key = endpointKey()
-        val remembered = serverFailure?.takeIf { it.key == key && clock.nowMs() - it.atMs in 0 until it.forMs }
-        if (remembered != null) {
-            logger.d(TAG, "최근 서버 실패를 기억해 바로 대체(L$level)")
-            loadCached(level, near = origin)?.let { return remember(it) }
-            loadBundled(level, origin)?.let { return remember(it) }
-            return AppResult.Err(remembered.error)
-        }
-        val serverError = when (val server = safely { remote.fetch(origin, level, focus) }) {
+        val serverError = when (val server = serverTurn.withLock { fetchUnlessRemembered(origin, level, focus) }) {
             is AppResult.Ok -> {
                 serverFailure = null
                 val parsed = server.value.parsed
@@ -195,7 +194,12 @@ class CourseRepositoryImpl(
                 }
                 AppError.NoCourse("서버 응답에 L$level 코스 없음")
             }
-            is AppResult.Err -> server.error.also { noteServerFailure(key, it) }
+            is AppResult.Err -> server.error
+        }
+        // 접속 한도(429)는 서버·네트워크가 정상이다. "서버에 연결되지 않아" 저장된 코스로 가지 않고 그대로 알린다(다시 시도).
+        if (serverError.isRateLimited()) {
+            logger.w(TAG, "서버 접속 한도(L$level): ${serverError.debugMessage}")
+            return AppResult.Err(serverError)
         }
         logger.w(TAG, "서버 코스 실패, 대체 사용: ${serverError.debugMessage}")
 
@@ -203,6 +207,18 @@ class CourseRepositoryImpl(
         loadBundled(level, origin)?.let { return remember(it) }
         return AppResult.Err(serverError)
     }
+
+    /** 서버에 묻는다. 최근 실패를 기억하고 있으면 묻지 않고 그 오류를 준다. 줄([serverTurn]) 안에서 부른다: 앞 요청의 결과를 본 뒤 판단한다. */
+    private suspend fun fetchUnlessRemembered(origin: LatLng, level: Int, focus: Set<Skill>): AppResult<CourseFetch> {
+        val key = endpointKey()
+        serverFailure?.takeIf { it.key == key && clock.nowMs() - it.atMs in 0 until it.forMs }?.let {
+            logger.d(TAG, "최근 서버 실패를 기억해 바로 대체(L$level)")
+            return AppResult.Err(it.error)
+        }
+        return safely { remote.fetch(origin, level, focus) }.also { if (it is AppResult.Err) noteServerFailure(key, it.error) }
+    }
+
+    private fun AppError.isRateLimited() = this is AppError.Server && httpStatus == CourseApiClient.HTTP_TOO_MANY_REQUESTS
 
     override suspend fun get(courseId: String): Course? = withContext(workDispatcher) { find(courseId) }
 
@@ -336,9 +352,8 @@ class CourseRepositoryImpl(
          * 탭마다 기다리지 않게 한다. 다시 시도·주소 변경·성공 때는 바로 지운다.
          */
         const val SERVER_FAILURE_MEMORY_MS = 60_000L
-        /** 붐빔(5xx·429)은 "잠시 후 다시"라 짧게: 단계 탭을 연달아 눌러도 서버에 몰리지 않을 만큼만. */
+        /** 붐빔(5xx)은 "잠시 후 다시"라 짧게: 단계 탭을 연달아 눌러도 서버에 몰리지 않을 만큼만. */
         const val SERVER_BUSY_MEMORY_MS = 10_000L
-        private const val HTTP_TOO_MANY_REQUESTS = 429
         /** 번들을 아직 못 읽었을 때 쓰는 부산대 정문 근처. */
         val DEFAULT_DEMO_ORIGIN = LatLng(35.2310, 129.0840)
     }

@@ -182,11 +182,32 @@ class CourseDetailViewModelTest {
     }
 
     @Test
-    fun `the presentation highlight is listed first among replays`() {
+    fun `a course with the presentation highlight offers only that and starts it without asking`() {
         val vm = vm()
-        controller.assets = { listOf("demo_l1_signal_miss.json", "demo_pt_highlight.json", "demo_z.json") }
+        controller.assets = { listOf("demo_l1_signal_miss.json", "demo_pt_highlight.json") }
         vm.startReplay()
-        assertEquals(listOf("demo_pt_highlight.json", "demo_l1_signal_miss.json", "demo_z.json"), vm.state.value.replayChoices)
+        assertTrue(vm.state.value.replayChoices.isEmpty())
+        assertEquals(listOf(Triple(courseId, SignalMode.REPLAY, "demo_pt_highlight.json")), controller.starts)
+    }
+
+    @Test
+    fun `a replay named from outside is the one played, only when it belongs to this course`() {
+        controller.assets = { listOf("demo_l1_signal_miss.json", "demo_pt_highlight.json") }
+        fun vmWith(prep: String) =
+            CourseDetailViewModel(TestContainer(settingsRepository = naviOn(), driveController = controller), courseId, main.dispatcher, prep)
+        vmWith("demo_l1_signal_miss.json").startReplay()
+        assertEquals("demo_l1_signal_miss.json", controller.starts.single().third)
+        controller.starts.clear()
+        vmWith("demo_l4_goal_run1.json").startReplay()
+        assertEquals("demo_pt_highlight.json", controller.starts.single().third)
+    }
+
+    @Test
+    fun `without the highlight every replay of the course is offered`() {
+        val vm = vm()
+        controller.assets = { listOf("demo_l4_goal_run1.json", "demo_l4_goal_run2.json") }
+        vm.startReplay()
+        assertEquals(listOf("demo_l4_goal_run1.json", "demo_l4_goal_run2.json"), vm.state.value.replayChoices)
     }
 
     @Test

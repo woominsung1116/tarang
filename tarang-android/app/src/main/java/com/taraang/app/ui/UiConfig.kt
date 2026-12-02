@@ -37,11 +37,20 @@ object UiConfig {
     /** 차량 현재 위치 권한(Pleos 위치 SDK). vehicle/FusedCurrentLocation.FUSED_LOCATION_PERMISSION과 같아야 한다(ui는 vehicle을 참조하지 않는다). */
     const val LOCATION_PERMISSION = "pleos.car.permission.FUSED_LOCATION"
 
-    /** 발표 5분 시연의 하이라이트 주행 로그(assets/replay). 고르기 창 맨 위, 홈 "발표용 5분 시연"이 이 로그의 코스를 연다. */
+    /** 발표 5분 시연의 하이라이트 주행 로그(assets/replay). 홈 "발표용 5분 시연"이 이 로그의 코스를 연다. */
     const val PT_HIGHLIGHT_REPLAY = "demo_pt_highlight.json"
 
     /** 로그 이름(경로가 붙어 있어도)이 발표용 하이라이트인가. */
     fun isPtHighlight(asset: String): Boolean = asset.substringAfterLast('/') == PT_HIGHLIGHT_REPLAY
+
+    /**
+     * 코스의 시연 로그([assets]) 중 "시연 모드로 주행"이 내놓는 것. 발표용 하이라이트가 있는 코스는 그것 하나만(고를 것을 줄인다).
+     * [prep]은 밖에서 지정해 연 로그(demo/DemoReplayOpener, 발표 준비용): 이 코스의 로그면 그것 하나만 내놓는다.
+     */
+    fun offeredReplays(assets: List<String>, prep: String? = null): List<String> = when {
+        prep != null && prep in assets -> listOf(prep)
+        else -> assets.filter(::isPtHighlight).ifEmpty { assets }
+    }
 
     /** 평문 HTTP를 허용하는 호스트(debug 빌드만, 주소 편집도 debug만). src/debug network_security_config, ServerUrlPolicy와 같아야 한다. */
     val PLAINTEXT_HOSTS = setOf("10.0.2.2", "localhost")

@@ -9,8 +9,9 @@ data object SplashRoute
 @Serializable
 data class HomeRoute(val level: Int = 0)
 
+/** [replay]: "시연 모드로 주행"이 재생할 로그를 밖에서 지정했을 때(demo/DemoReplayOpener). 보통은 null. */
 @Serializable
-data class CourseDetailRoute(val courseId: String)
+data class CourseDetailRoute(val courseId: String, val replay: String? = null)
 
 /** 진행 중 주행은 DriveController.state 하나뿐이라 인자가 없다. */
 @Serializable

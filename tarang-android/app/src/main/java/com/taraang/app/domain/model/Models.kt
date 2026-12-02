@@ -318,4 +318,8 @@ enum class FeedbackType(val priority: Int, val label: String, val userToggleable
     val isGuidance: Boolean get() = this == TURN_GUIDANCE || this == ROUTE_GUIDANCE
 }
 
-data class FeedbackMessage(val type: FeedbackType, val text: String, val timestampMs: Long)
+/**
+ * [alert]: 이미 말했는데 따르지 않아 다시 짚는 말이라 경고음으로 낸다. 지금은 깜빡이 안내만 쓴다:
+ * 이 회전의 임박 안내가 깜빡이를 말했으면 true, 처음 말하는 것이면 false(보통 알림음).
+ */
+data class FeedbackMessage(val type: FeedbackType, val text: String, val timestampMs: Long, val alert: Boolean = false)

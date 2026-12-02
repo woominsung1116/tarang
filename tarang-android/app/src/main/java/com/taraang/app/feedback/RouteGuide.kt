@@ -49,7 +49,7 @@ data class GuideInput(
 class RouteGuide(private val config: FeedbackConfig = FeedbackConfig()) {
 
     private sealed interface Pending {
-        data class Near(val key: Int, val chained: Boolean) : Pending
+        data class Near(val key: Int, val chained: Boolean, val asksSignal: Boolean) : Pending
         data class Far(val key: Int) : Pending
         data object Straight : Pending
         data object Arrive : Pending
@@ -93,15 +93,16 @@ class RouteGuide(private val config: FeedbackConfig = FeedbackConfig()) {
                 nearDone += turn.key // 놓쳤다: 회전 직전·지난 뒤에는 말하지 않는다
             } else if (turn.distanceM <= nearM) {
                 val chained = turn.following != null && (turn.followingGapM ?: Double.MAX_VALUE) <= config.guidanceChainM
+                val asksSignal = !turn.signalOn && turn.kind != GuidanceTurn.ROUNDABOUT && signalOkStreak < config.turnSignalOkStreakToQuiet
                 val text = FeedbackMessages.guidanceNear(
                     turn.kind,
                     if (chained) turn.following else null,
                     turn.lead,
-                    signal = !turn.signalOn && turn.kind != GuidanceTurn.ROUNDABOUT && signalOkStreak < config.turnSignalOkStreakToQuiet,
+                    signal = asksSignal,
                     thenLead = if (chained) turn.followingLead else null,
                     leadNamesTurn = turn.leadNamesTurn,
                 )
-                return candidate(Pending.Near(turn.key, chained), FeedbackType.TURN_GUIDANCE, text)
+                return candidate(Pending.Near(turn.key, chained, asksSignal), FeedbackType.TURN_GUIDANCE, text)
             }
         }
         // 복귀 안내는 회전 임박 안내 다음: 기다리는 복귀 안내(말하는 중이면 못 나감)가 임박 안내를 막지 않게 한다.
@@ -136,6 +137,9 @@ class RouteGuide(private val config: FeedbackConfig = FeedbackConfig()) {
         }
         return null
     }
+
+    /** 방금 [evaluate]가 낸 후보가 깜빡이를 켜 달라는 임박 안내인가. [onSpoken] 전에 읽는다. */
+    val pendingAsksSignal: Boolean get() = (pending as? Pending.Near)?.asksSignal == true
 
     /** [evaluate]가 낸 후보가 실제로 발화됐다. */
     fun onSpoken(nowMs: Long) {

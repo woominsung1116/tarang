@@ -43,7 +43,7 @@ data class CourseDetailUiState(
     val offerReplay: Boolean = false,
     /** 시연 로그가 하나도 없을 때. */
     val replayMissing: Boolean = false,
-    /** 시연 로그가 여러 개면 고르게 한다. */
+    /** 내놓는 시연 로그([UiConfig.offeredReplays])가 여러 개면 고르게 한다. */
     val replayChoices: List<String> = emptyList(),
     /** 아직 잠긴 단계의 코스. 둘러보기와 시연만 되고 실차 주행(내비 시작)은 막는다. */
     val locked: Boolean = false,
@@ -70,6 +70,8 @@ class CourseDetailViewModel(
     private val courseId: String,
     /** replayAssets()는 assets 목록을 읽으므로 메인 밖에서 부른다. 테스트에서 교체한다. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** 밖에서 지정한 시연 로그([com.taraang.app.ui.navigation.CourseDetailRoute.replay]). 이 코스의 로그면 그것만 재생한다. */
+    private val prepReplay: String? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(CourseDetailUiState())
     val state: StateFlow<CourseDetailUiState> = _state.asStateFlow()
@@ -208,7 +210,7 @@ class CourseDetailViewModel(
     private suspend fun replayAssets(course: Course): List<String> =
         container.logger.guard(TAG, "replayAssets") {
             withContext(io) { container.driveController.replayAssets(course.id) }
-        }.getOrNull().orEmpty().sortedBy { !UiConfig.isPtHighlight(it) } // 발표용 하이라이트가 있으면 맨 위(기본값)
+        }.getOrNull().orEmpty().let { UiConfig.offeredReplays(it, prepReplay) }
 
     private suspend fun startDrive(course: Course, mode: SignalMode, asset: String?, liveStart: LiveStart = LiveStart()) {
         when (val result = container.driveController.start(course, mode, asset, liveStart)) {

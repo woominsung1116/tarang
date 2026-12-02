@@ -48,6 +48,8 @@ class CourseApiClientTest {
         logger = Logger.Noop,
         maxRetries = retries,
         backoffBaseMs = 1,
+        // 시험은 서버가 말한 대기(초)를 기다리지 않는다.
+        rateLimitWaitCapMs = 1,
         ioDispatcher = io,
         // MockWebServer는 평문 localhost다(debug 빌드 조건).
         allowCleartext = true,
@@ -189,6 +191,24 @@ class CourseApiClientTest {
         val err = (client().fetchCourses(origin, 1) as AppResult.Err).error
         assertEquals(AppError.Server(503, "UPSTREAM_UNAVAILABLE", "m"), err)
         assertEquals(3, server.requestCount)
+    }
+
+    private fun rateLimited() = error(429, "RATE_LIMITED").setHeader("Retry-After", "2")
+
+    @Test
+    fun `429 waits and asks again, then succeeds`() = runBlocking {
+        server.enqueue(rateLimited())
+        server.enqueue(MockResponse().setBody(sample))
+        assertTrue(client().fetchCourses(origin, 2, 3) is AppResult.Ok)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `persistent 429 gives up after 3 more tries and keeps its status`() = runBlocking {
+        repeat(4) { server.enqueue(rateLimited()) }
+        val err = (client().fetchCourses(origin, 2, 3) as AppResult.Err).error
+        assertEquals(429, (err as AppError.Server).httpStatus)
+        assertEquals(4, server.requestCount)
     }
 
     @Test

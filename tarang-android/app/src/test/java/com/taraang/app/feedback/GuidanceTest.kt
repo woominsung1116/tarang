@@ -110,6 +110,8 @@ class GuidanceTest {
         // 그래도 깜빡이를 안 켠 채 다가가면 깜빡이 안내가 한 번 더 따로, 기존 시점(50m 안)에 나온다. 회전당 최대 3문장.
         val (nagAt, nag) = d.of(FeedbackType.TURN_SIGNAL_MISSING).single()
         assertEquals(FeedbackMessages.TURN_SIGNAL, nag.text)
+        // 임박 안내가 이미 깜빡이를 말했는데 안 켰다: 경고음.
+        assertTrue(nag.alert)
         assertTrue("깜빡이 안내 거리 ${600 - nagAt}", 600 - nagAt in 40.0..50.0)
         // 기록 판정(40m)은 그대로 한다.
         assertEquals(listOf(DriveEventType.TURN_SIGNAL_MISSED), d.events.filter { it.name.startsWith("TURN_SIGNAL") })
@@ -202,6 +204,8 @@ class GuidanceTest {
         // 깜빡이 말을 뺀 회전에서도 안 켠 채 다가가면 바로 다음 문장이 재안내다.
         assertEquals(FeedbackMessages.TURN_SIGNAL, texts[third + 1])
         assertEquals(FeedbackType.TURN_SIGNAL_MISSING, d.heard[third + 1].second.type)
+        // 이 회전에서는 깜빡이를 처음 말하는 것이라 경고음이 아니다.
+        assertFalse(d.heard[third + 1].second.alert)
         assertTrue("재안내는 그 회전 전", d.heard[third + 1].first < fourRights[2])
         // 놓친 뒤 다음 회전은 다시 붙인다.
         val near = d.of(FeedbackType.TURN_GUIDANCE).map { it.second.text }

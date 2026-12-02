@@ -142,6 +142,7 @@ class SpeedLimitRule(private val config: FeedbackConfig) : FeedbackRule {
 
 /**
  * 우선순위 4. 다음 회전 50m 안인데 방향지시등이 꺼져 있거나 반대면 "깜빡이"를 한 번 말한다.
+ * 이 회전의 임박 안내가 깜빡이를 이미 말했으면([TickContext.signalAsked]) 경고음으로, 처음 말하는 것이면(안내를 줄인 회전) 보통 알림음으로.
  * 회전 40m 앞 기록 판정([TurnSignalJudge])도 여기서 한다. 코스 이탈 중에는 판정하지 않는다.
  */
 class TurnSignalRule(private val config: FeedbackConfig) : FeedbackRule {
@@ -166,7 +167,7 @@ class TurnSignalRule(private val config: FeedbackConfig) : FeedbackRule {
         // 안내한 회전을 실제로 지난 뒤의 새 회전은 바로 안내한다. 못 지난 채 경로가 바뀐 경우를 위해 시간 상한을 둔다.
         val last = naggedAtMs
         if (last != null && naggedTurnId > ctx.lastPassedTurnId && ctx.nowMs - last < config.turnSignalRenagMs) return null
-        return FeedbackCandidate(type, FeedbackMessages.TURN_SIGNAL)
+        return FeedbackCandidate(type, FeedbackMessages.TURN_SIGNAL, alert = ctx.signalAsked)
     }
 
     override fun onSpoken(ctx: TickContext) {

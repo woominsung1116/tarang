@@ -5,8 +5,13 @@ import com.taraang.app.core.AppResult
 import com.taraang.app.core.Clock
 import com.taraang.app.core.LatLng
 import com.taraang.app.core.Logger
+import com.taraang.app.core.userMessage
 import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.Skill
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -121,8 +126,8 @@ class ServerFailureTest {
     }
 
     @Test
-    fun `a busy server (5xx, 429) is remembered only briefly`() = runBlocking {
-        listOf(503, 500, 429).forEach { status ->
+    fun `a busy server (5xx) is remembered only briefly`() = runBlocking {
+        listOf(503, 500).forEach { status ->
             val remote = Remote().apply { answer = { AppResult.Err(AppError.Server(status, "BUSY", "잠시 후 다시")) } }
             val r = repo(remote)
             r.recommend(origin, 1)
@@ -139,6 +144,43 @@ class ServerFailureTest {
         now += CourseRepositoryImpl.SERVER_BUSY_MEMORY_MS
         r.recommend(origin, 1)
         assertEquals(1, down.calls)
+    }
+
+    private fun rateLimited(): AppResult<CourseFetch> = AppResult.Err(AppError.Server(429, "RATE_LIMITED", "요청이 많아요"))
+
+    @Test
+    fun `429 is not remembered, the next level still asks the server`() = runBlocking {
+        val remote = Remote().apply { answer = { rateLimited() } }
+        val r = repo(remote)
+        // 접속 한도는 서버가 정상이라는 답이다: 저장·번들 코스("서버에 연결되지 않아")로 바꾸지 않고 그대로 알린다.
+        val first = r.recommend(origin, 1)
+        assertEquals(429, ((first as AppResult.Err).error as AppError.Server).httpStatus)
+        assertTrue(first.error.userMessage().startsWith("요청이 많아요"))
+        remote.answer = { ok() }
+        assertTrue((r.recommend(origin, 2) as AppResult.Ok).value.all { it.source == CourseSource.SERVER })
+        assertEquals(2, remote.calls)
+    }
+
+    @Test
+    fun `levels asked at the same time go to the server one at a time`() = runBlocking {
+        // 서버처럼 접속자당 코스 생성 하나만 받는다: 겹치면 429.
+        val inFlight = AtomicInteger()
+        val calls = AtomicInteger()
+        val remote = CourseRemote { _, _, _ ->
+            calls.incrementAndGet()
+            if (inFlight.incrementAndGet() > 1) {
+                inFlight.decrementAndGet()
+                rateLimited()
+            } else {
+                delay(50)
+                inFlight.decrementAndGet()
+                ok()
+            }
+        }
+        val r = repo(remote)
+        val results = listOf(2, 1, 2, 1).map { level -> async(Dispatchers.Default) { r.recommend(origin, level) } }.awaitAll()
+        results.forEach { result -> assertTrue((result as AppResult.Ok).value.all { it.source == CourseSource.SERVER }) }
+        assertEquals(4, calls.get())
     }
 
     @Test

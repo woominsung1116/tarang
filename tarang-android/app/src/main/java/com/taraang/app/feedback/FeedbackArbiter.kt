@@ -2,8 +2,11 @@ package com.taraang.app.feedback
 
 import com.taraang.app.domain.model.FeedbackType
 
-/** 규칙이 "지금 말할 만하다"고 낸 후보. 말하지 못하면 다음 틱에 조건이 남아 있을 때 다시 나온다. */
-data class FeedbackCandidate(val type: FeedbackType, val text: String)
+/**
+ * 규칙이 "지금 말할 만하다"고 낸 후보. 말하지 못하면 다음 틱에 조건이 남아 있을 때 다시 나온다.
+ * [alert]: 경고음으로 낸다([com.taraang.app.domain.model.FeedbackMessage.alert]).
+ */
+data class FeedbackCandidate(val type: FeedbackType, val text: String, val alert: Boolean = false)
 
 /**
  * 발화 제한(ARCHITECTURE.md 5장): 한 번에 하나, 최소 간격, 주행당 상한, 같은 타입 쿨다운, 회전 중 침묵, 말하는 중 대기.

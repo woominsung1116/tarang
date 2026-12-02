@@ -93,6 +93,24 @@
             <meta-data android:name="distractionOptimized" android:value="true" />
         </activity>
 
+        <!--
+            발표 준비용 진입점(demo/DemoReplayOpener, docs/PT_DEMO_5MIN.md 준비 6번). adb로 부르려면 exported여야 해서 GleoActionActivity와
+            같은 수준으로 둔다: 화면 이동만 하고(주행은 시작하지 않는다) 로그 이름은 앱에 든 목록에 있는 것만 받는다.
+        -->
+        <activity
+            android:name=".demo.DemoReplayActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.taraang.app.OPEN_DEMO_REPLAY" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="distractionOptimized" android:value="true" />
+        </activity>
+
         <receiver
             android:name=".gleo.GleoActionReceiver"
             android:exported="true">

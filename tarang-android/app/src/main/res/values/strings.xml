@@ -79,7 +79,6 @@
     <string name="course_not_found">코스를 불러오지 못했어요.</string>
     <string name="course_not_found_body">홈에서 코스를 다시 골라 주세요.</string>
     <string name="replay_pick_title">시연 주행 기록 고르기</string>
-    <string name="replay_name_l1_signal_miss">1단계 · 방향지시등 놓침</string>
     <string name="replay_name_l2_warning_brake">2단계 · 차량 경고·급제동</string>
     <string name="replay_name_l4_run1">1회차 · 방향지시등 놓침</string>
     <string name="replay_name_l4_run2">2회차 · 지난번 지점 예고</string>

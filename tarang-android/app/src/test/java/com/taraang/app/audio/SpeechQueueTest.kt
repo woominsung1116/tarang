@@ -5,6 +5,7 @@ import com.taraang.app.domain.model.FeedbackMessage
 import com.taraang.app.domain.model.FeedbackType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,15 +53,15 @@ class SpeechQueueTest {
         override fun request(): Boolean { log += "focus+"; return focusGranted }
         override fun abandon() { log += "focus-" }
     }
-    private val earcon = EarconPlayer { log += "earcon:${it.name}" }
+    private val earcon = EarconPlayer { type, alert -> log += "earcon:${type.name}${if (alert) "!" else ""}" }
     private val activity = SpeechActivity({ scheduler.now }, 10_000)
     private val queue = SpeechQueue(engine, scheduler, focus, earcon, activity, Logger.Noop)
     private var seq = 0
 
-    private fun say(type: FeedbackType, text: String, voice: Boolean = true): String {
+    private fun say(type: FeedbackType, text: String, voice: Boolean = true, alert: Boolean = false): String {
         val id = "rq-${++seq}"
         activity.begin(id)
-        queue.submit(FeedbackMessage(type, text, 0), voice, id)
+        queue.submit(FeedbackMessage(type, text, 0, alert), voice, id)
         return id
     }
 
@@ -68,12 +69,13 @@ class SpeechQueueTest {
     private val gap = Earcons.DEFAULT_MS + SpeechQueue.PRE_ROLL_MS
 
     @Test
-    fun `the turn signal nag plays a longer alert and its sentence waits for it, at most 0_4 s later than before`() {
-        val alert = Earcons.leadMs(FeedbackType.TURN_SIGNAL_MISSING)
+    fun `the turn signal nag after an ignored request plays a longer alert and its sentence waits for it, at most 0_4 s later`() {
+        val alert = Earcons.leadMs(FeedbackType.TURN_SIGNAL_MISSING, alert = true)
+        assertEquals(Earcons.TURN_SIGNAL_ALERT.durationMs, alert)
         assertTrue(alert in 300..600)
         assertTrue(alert - Earcons.DEFAULT_MS <= 400)
-        say(FeedbackType.TURN_SIGNAL_MISSING, "깜빡이를 켜 주세요.")
-        assertEquals(listOf("focus+", "earcon:TURN_SIGNAL_MISSING"), log)
+        say(FeedbackType.TURN_SIGNAL_MISSING, "깜빡이를 켜 주세요.", alert = true)
+        assertEquals(listOf("focus+", "earcon:TURN_SIGNAL_MISSING!"), log)
         scheduler.advance(alert + SpeechQueue.PRE_ROLL_MS - 1)
         assertTrue(engine.spoken.isEmpty()) // 경고음이 끝나기 전(+사전 무음)에는 말하지 않는다
         scheduler.advance(1)
@@ -81,13 +83,26 @@ class SpeechQueueTest {
     }
 
     @Test
-    fun `every earcon length is what the queue waits for, and other types keep the old 250 ms`() {
+    fun `the first turn signal mention has no alert, an ordinary earcon and the default wait`() {
+        assertNotEquals(Earcons.TURN_SIGNAL_ALERT, Earcons.forType(FeedbackType.TURN_SIGNAL_MISSING))
+        say(FeedbackType.TURN_SIGNAL_MISSING, "깜빡이를 켜 주세요.")
+        assertEquals(listOf("focus+", "earcon:TURN_SIGNAL_MISSING"), log)
+        scheduler.advance(gap - 1)
+        assertTrue(engine.spoken.isEmpty())
+        scheduler.advance(1)
+        assertEquals(listOf("깜빡이를 켜 주세요."), engine.spoken)
+    }
+
+    @Test
+    fun `every earcon length is what the queue waits for, and only the alert is longer than 250 ms`() {
         FeedbackType.entries.forEach { type ->
-            val earcon = Earcons.forType(type)
-            if (earcon == null) assertEquals(type.name, Earcons.DEFAULT_MS, Earcons.leadMs(type))
-            else assertEquals(type.name, earcon.durationMs, Earcons.leadMs(type))
-            if (type != FeedbackType.TURN_SIGNAL_MISSING) assertEquals(type.name, Earcons.DEFAULT_MS, Earcons.leadMs(type))
-            earcon?.let { assertEquals(type.name, it.durationMs * Earcons.SAMPLE_RATE / 1_000, Earcons.pcm(it).size.toLong()) }
+            for (alert in listOf(false, true)) {
+                val earcon = Earcons.forType(type, alert)
+                if (earcon == null) assertEquals(type.name, Earcons.DEFAULT_MS, Earcons.leadMs(type, alert))
+                else assertEquals(type.name, earcon.durationMs, Earcons.leadMs(type, alert))
+                if (!(alert && type == FeedbackType.TURN_SIGNAL_MISSING)) assertEquals(type.name, Earcons.DEFAULT_MS, Earcons.leadMs(type, alert))
+                earcon?.let { assertEquals(type.name, it.durationMs * Earcons.SAMPLE_RATE / 1_000, Earcons.pcm(it).size.toLong()) }
+            }
         }
     }
 

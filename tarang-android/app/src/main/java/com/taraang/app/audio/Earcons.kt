@@ -22,21 +22,30 @@ object Earcons {
     /** 기본 알림음 길이. 길 안내처럼 알림음이 없는 타입도 문장 앞에 이만큼 둔다(지금 타이밍 유지). */
     const val DEFAULT_MS = 250L
 
-    /** 깜빡이 재안내 경고음: 높은 3연타, 배음을 더해 또렷하게. 총 470ms(문장 시작이 기본보다 220ms 늦다). */
+    /**
+     * 깜빡이 경고음: 높은 3연타, 배음을 더해 또렷하게. 총 470ms(문장 시작이 기본보다 220ms 늦다).
+     * 임박 안내가 깜빡이를 말했는데도 안 켰을 때만 낸다([com.taraang.app.domain.model.FeedbackMessage.alert]).
+     */
     val TURN_SIGNAL_ALERT = Earcon(
         listOf(ToneSegment(1_400, 110), ToneSegment(0, 70), ToneSegment(1_400, 110), ToneSegment(0, 70), ToneSegment(1_400, 110)),
         level = 0.9f,
         harmonics = true,
     )
 
-    /** 길 안내는 알림음 없이 말한다(내비 안내처럼 자주 나오므로). null이면 알림음을 내지 않는다. */
-    fun forType(type: FeedbackType): Earcon? = when (type) {
+    /** 깜빡이를 처음 말할 때(임박 안내가 깜빡이 말을 줄인 회전): 경고가 아니라 낮은 한 음. 길이는 기본과 같다. */
+    private val TURN_SIGNAL_FIRST = Earcon(listOf(ToneSegment(587, DEFAULT_MS.toInt())), 0.6f)
+
+    /**
+     * 길 안내는 알림음 없이 말한다(내비 안내처럼 자주 나오므로). null이면 알림음을 내지 않는다.
+     * [alert]는 [com.taraang.app.domain.model.FeedbackMessage.alert]. 깜빡이 안내만 소리가 달라진다.
+     */
+    fun forType(type: FeedbackType, alert: Boolean = false): Earcon? = when (type) {
         FeedbackType.NEW_WARNING -> Earcon(listOf(ToneSegment(1_200, 100), ToneSegment(0, 50), ToneSegment(1_200, 100)), 0.8f)
         // 오르는 두 음: 보호구역.
         FeedbackType.SCHOOL_ZONE_AHEAD, FeedbackType.SCHOOL_ZONE_SPEED ->
             Earcon(listOf(ToneSegment(880, 120), ToneSegment(1_175, 130)), 0.7f)
         FeedbackType.SPEED_LIMIT_SUSTAINED -> Earcon(listOf(ToneSegment(660, 250)), 0.7f)
-        FeedbackType.TURN_SIGNAL_MISSING -> TURN_SIGNAL_ALERT
+        FeedbackType.TURN_SIGNAL_MISSING -> if (alert) TURN_SIGNAL_ALERT else TURN_SIGNAL_FIRST
         // 둘 다 "곧 연습할 곳"을 알리는 예고라 같은 소리를 쓴다. 부드럽게 오르는 두 음.
         FeedbackType.KNOWN_SPOT_PREVIEW, FeedbackType.SKILL_PREVIEW ->
             Earcon(listOf(ToneSegment(523, 120), ToneSegment(784, 130)), 0.6f)
@@ -51,8 +60,8 @@ object Earcons {
         FeedbackType.TURN_GUIDANCE, FeedbackType.ROUTE_GUIDANCE -> null
     }
 
-    /** 이 타입 문장 앞에 기다리는 알림음 자리 길이. 알림음이 없는 타입은 [DEFAULT_MS](지금 타이밍 그대로). */
-    fun leadMs(type: FeedbackType): Long = forType(type)?.durationMs ?: DEFAULT_MS
+    /** 이 문장 앞에 기다리는 알림음 자리 길이(실제로 내는 소리의 길이). 알림음이 없는 타입은 [DEFAULT_MS](지금 타이밍 그대로). */
+    fun leadMs(type: FeedbackType, alert: Boolean = false): Long = forType(type, alert)?.durationMs ?: DEFAULT_MS
 
     const val SAMPLE_RATE = 24_000
 

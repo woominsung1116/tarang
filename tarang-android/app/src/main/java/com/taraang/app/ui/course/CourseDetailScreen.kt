@@ -82,7 +82,7 @@ import com.taraang.app.ui.theme.tabular
 
 @Composable
 fun CourseDetailDestination(onBack: () -> Unit, onDriveStarted: () -> Unit) {
-    val vm = containerViewModel { c, h -> CourseDetailViewModel(c, h.toRoute<CourseDetailRoute>().courseId) }
+    val vm = containerViewModel { c, h -> h.toRoute<CourseDetailRoute>().let { CourseDetailViewModel(c, it.courseId, prepReplay = it.replay) } }
     val state by vm.state.collectAsStateWithLifecycle()
     val started by rememberUpdatedState(onDriveStarted)
     LaunchedEffect(vm) {
@@ -361,7 +361,6 @@ private fun StartButton(
 
 /** 시연 로그 파일 이름 → 화면에 보일 이름. 모르는 파일은 확장자만 뗀 파일 이름을 그대로 쓴다. */
 private val ReplayNames = mapOf(
-    "demo_l1_signal_miss" to R.string.replay_name_l1_signal_miss,
     "demo_l2_warning_brake" to R.string.replay_name_l2_warning_brake,
     "demo_l4_goal_run1" to R.string.replay_name_l4_run1,
     "demo_l4_goal_run2" to R.string.replay_name_l4_run2,

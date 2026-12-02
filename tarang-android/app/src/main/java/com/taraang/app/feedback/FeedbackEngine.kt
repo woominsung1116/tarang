@@ -114,6 +114,12 @@ class FeedbackEngine(
     /** 내비 회전과 같은 회전으로 확인된 코스 회전 지점(예고를 길 안내 문장에 합친 것). */
     private val mergedIndices = mutableSetOf<Int>()
 
+    /**
+     * 임박 안내가 "깜빡이를 켜 주세요"를 말한 마지막 회전([TrackedTurn.id]). 그 회전을 아직 못 지났으면 깜빡이 안내는 경고음이다
+     * (TBT가 흔들려 같은 회전에 새 id가 붙어도 id는 늘기만 하므로 지난 회전과의 크기로 본다. [TurnSignalRule]의 재안내 판단과 같다).
+     */
+    private var signalAskedTurnId = -1
+
     private val rules: List<FeedbackRule> = listOf(
         NewWarningRule(),
         SchoolZoneAheadRule(),
@@ -221,6 +227,7 @@ class FeedbackEngine(
                 ?.takeUnless { it.spot.maneuver?.index in guided },
             offCourse = offCourseDetector.offCourse,
             lastPassedTurnId = turnTracker.lastPassedId,
+            signalAsked = signalAskedTurnId > turnTracker.lastPassedId,
             observedLimitKmh = observedLimit,
         )
 
@@ -258,7 +265,12 @@ class FeedbackEngine(
         if (chosen != null) {
             // 고른 후보 그 자체의 자리(같은 타입·문장의 후보가 둘이어도 고른 쪽 규칙을 찾게 동일성으로 본다).
             val rule = candidateRules[candidates.indexOfFirst { it === chosen }]
-            if (rule === GUIDE_MARKER) guide.onSpoken(nowMs) else rule.onSpoken(ctx)
+            if (rule === GUIDE_MARKER) {
+                if (guide.pendingAsksSignal && turn != null) signalAskedTurnId = turn.id
+                guide.onSpoken(nowMs)
+            } else {
+                rule.onSpoken(ctx)
+            }
         }
 
         val drafted = if (events.isEmpty()) {
@@ -286,7 +298,7 @@ class FeedbackEngine(
             }
         }
         return TickResult(
-            message = chosen?.let { FeedbackMessage(it.type, it.text, nowMs) },
+            message = chosen?.let { FeedbackMessage(it.type, it.text, nowMs, it.alert) },
             events = drafted,
             speedKmh = speed,
             newWarnings = newWarnings,

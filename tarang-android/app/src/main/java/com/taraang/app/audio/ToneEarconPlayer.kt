@@ -20,8 +20,8 @@ class ToneEarconPlayer(private val logger: Logger) : EarconPlayer {
     private val tracks = HashMap<Earcon, AudioTrack>()
     private var failureLogged = false
 
-    override fun play(type: FeedbackType) {
-        val earcon = Earcons.forType(type) ?: return
+    override fun play(type: FeedbackType, alert: Boolean) {
+        val earcon = Earcons.forType(type, alert) ?: return
         try {
             val track = tracks.getOrPut(earcon) { build(earcon) }
             // 정적 트랙은 멈춘 뒤 데이터를 다시 읽어야 처음부터 난다.
