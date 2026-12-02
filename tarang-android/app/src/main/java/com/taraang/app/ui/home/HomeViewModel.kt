@@ -11,6 +11,9 @@ import com.taraang.app.domain.model.Course
 import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.GoalRoute
 import com.taraang.app.core.Geo
+import com.taraang.app.core.LatLng
+import com.taraang.app.domain.model.NEARBY_COURSE_M
+import com.taraang.app.domain.model.OriginSource
 import com.taraang.app.domain.model.ResolvedOrigin
 import com.taraang.app.domain.model.GoalStage
 import com.taraang.app.domain.model.stage
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -47,18 +51,11 @@ data class HomeUiState(
     /** 코스를 고르는 단계. 복기에서 "다음 단계"로 왔으면 progress.currentLevel보다 클 수 있다. */
     val level: Int = 1,
     val goal: GoalRoute? = null,
-    /** 목표를 한 번이라도 읽었는지. false면 목표 행을 자리표시로 그린다("목표 경로 등록"이 잠깐 보였다 바뀌지 않게). */
-    val goalLoaded: Boolean = false,
     val courses: CoursesState = CoursesState.Loading,
     /** 시연 주행 기록이 있는 코스 id. 목록은 이 코스들이 앞에 오도록 이미 정렬돼 있다. */
     val demoCourseIds: Set<String> = emptySet(),
-    /** 1~3단계 코스를 고른 출발지와 그 출처(현재 위치·목표 출발지·시연 위치). 4단계·시연 코스 보기·아직 모름이면 null. */
+    /** 1~3단계 코스를 고른 출발지와 그 출처(현재 위치·목표 출발지·시연 위치). 4단계·아직 모름이면 null. */
     val origin: ResolvedOrigin? = null,
-    /**
-     * 홈 "부산대 시연 코스 보기"를 눌러 1~3단계에서 번들 시연 코스를 보는 중. 단계 탭을 바꿔도 유지하고 저장하지 않는다
-     * (앱을 다시 켜면 현재 위치 기준).
-     */
-    val demoView: Boolean = false,
     /**
      * 홈 "발표용 5분 시연"이 열 코스 id(하이라이트 로그 [UiConfig.PT_HIGHLIGHT_REPLAY]가 붙은 번들 코스). 로그나 코스가 없으면 null이고 행을 숨긴다.
      */
@@ -73,26 +70,31 @@ data class HomeUiState(
         get() = (courses as? CoursesState.Loaded)?.courses?.map { it.source }?.toSet().orEmpty()
 
     /** 지금 위치 근처 코스를 받지 못해 먼 곳(부산대)의 시연 코스를 대신 보여 주는 중. 저장된 코스 안내 대신 이 안내를 띄운다. */
-    val showingDemoFar: Boolean get() = !demoView && CourseSource.DEMO_FAR in loadedSources
+    val showingDemoFar: Boolean get() = CourseSource.DEMO_FAR in loadedSources
 
     /** 서버 대신 이 근처의 캐시·번들 코스를 보여주는 중이면 안내 한 줄을 띄운다(체크리스트 22). 시연 코스 안내와 겹치면 그쪽만. */
     val showingSavedCourses: Boolean
-        get() = !demoView && !showingDemoFar && (CourseSource.CACHE in loadedSources || CourseSource.BUNDLED in loadedSources)
+        get() = !showingDemoFar && (CourseSource.CACHE in loadedSources || CourseSource.BUNDLED in loadedSources)
+
+    /** 홈 지도에 그리는 코스: 목록 1위. 4단계는 내 길 코스. 받는 중·오류·빈 목록이면 없다. */
+    val mapCourse: Course? get() = (courses as? CoursesState.Loaded)?.courses?.firstOrNull()
 
     /**
-     * 시연 코스 전환 행("부산대 시연 코스 보기" / "현재 위치 코스로 돌아가기")을 띄울지. 4단계(내 길)는 목표 코스라 없다.
-     * 출처로 추정하지 않고 보이는 것으로 판단한다: 재생 기록이 있는 코스가 이미 목록에 있을 때만 같은 정보라 숨긴다.
-     * 출발지가 시연 출발지여도 서버가 그 좌표로 만든 코스·오프라인 캐시는 재생 기록과 id가 달라 시연에 닿지 못하므로 띄운다.
-     * 오류·빈 목록에서도 띄운다. 목록을 받는 중에는 결과를 모르므로 숨긴다(시연 보기 중이면 돌아가기 행은 그대로).
+     * 홈 지도의 '내 위치' 점. 출발지가 현재 위치일 때만 있다: 목표·시연 출발지로 고른 코스에 점을 찍으면 내 위치로 오해한다.
+     * 지도의 코스가 이 근처([NEARBY_COURSE_M])가 아니면(서버 대신 보여 주는 먼 시연 코스) 지도는 코스만 보여 주므로 없다.
      */
-    val showDemoToggle: Boolean
-        get() = level != LevelProgress.MAX_LEVEL && (
-            demoView || when (val c = courses) {
-                is CoursesState.Error, is CoursesState.Empty -> true
-                is CoursesState.Loaded -> c.courses.none { it.id in demoCourseIds }
-                else -> false
-            }
-            )
+    val myLocation: LatLng?
+        get() {
+            val here = origin?.takeIf { it.source == OriginSource.CURRENT }?.position ?: return null
+            val start = mapCourse?.path?.firstOrNull() ?: return here
+            return here.takeIf { Geo.distanceM(it, start) <= NEARBY_COURSE_M }
+        }
+
+    /** 지도의 '내 위치' 버튼(현재 위치에서 다시 찾기). 4단계(내 길)는 목표 코스라 출발지를 고르지 않아 없다. */
+    val canRelocate: Boolean get() = level != LevelProgress.MAX_LEVEL
+
+    /** 홈 지도를 띄울지. 1~3단계는 늘(받는 중·오류에도 위치를 다시 찾을 수 있게), 4단계는 내 길 코스가 있을 때만. */
+    val showMap: Boolean get() = canRelocate || mapCourse != null
 
     /** 목표 경로에 있는 기술. 코스 추천의 focus로 넘긴다. */
     val focus: Set<Skill> get() = goal.focusSkills()
@@ -140,7 +142,7 @@ class HomeViewModel(
                     val inputsChanged = !goalLoaded || goal?.origin != previous?.origin || goal.focusSkills() != previous.focusSkills() ||
                         goal?.course?.id != previous?.course?.id
                     goalLoaded = true
-                    _state.update { it.copy(goal = goal, goalLoaded = true) }
+                    _state.update { it.copy(goal = goal) }
                     if (inputsChanged) loadCourses()
                 }
         }
@@ -167,7 +169,7 @@ class HomeViewModel(
 
     /** 위치 권한을 막 허용했다: 지금 목록은 두고 출발지를 다시 확인해 현재 위치 근처면 다시 받는다. */
     fun onLocationGranted() {
-        if (!goalLoaded || _state.value.level == LevelProgress.MAX_LEVEL || _state.value.demoView) return
+        if (!goalLoaded || _state.value.level == LevelProgress.MAX_LEVEL) return
         // 권한 전의 "위치 모름" 기억을 지워 바로 다시 묻는다.
         container.originResolver.forgetLocationMiss()
         loadCourses(keepList = true)
@@ -200,18 +202,13 @@ class HomeViewModel(
         }
     }
 
-    /** 홈 "부산대 시연 코스 보기": 번들 시연 코스로 바꾼다(서버를 부르지 않는다). */
-    fun showDemoCourses() {
-        if (_state.value.demoView || _state.value.level == LevelProgress.MAX_LEVEL) return
-        _state.update { it.copy(demoView = true) }
-        loadCourses()
-    }
-
-    /** 시연 보기에서 "현재 위치 코스로 돌아가기": 출발지를 다시 정해 그 근처 코스를 받는다. */
-    fun showNearbyCourses() {
-        if (!_state.value.demoView) return
-        _state.update { it.copy(demoView = false) }
-        loadCourses()
+    /**
+     * 홈 지도의 '내 위치' 버튼: 기억한 위치(1분 재사용)를 쓰지 않고 현재 위치를 새로 받아 지금 단계 코스를 다시 받는다.
+     * 목록은 받는 동안 비운다. 위치를 못 받으면 늘 규칙대로 목표 출발지 → 시연 출발지.
+     */
+    fun relocate() {
+        if (!goalLoaded || _state.value.level == LevelProgress.MAX_LEVEL) return
+        loadCourses(freshLocation = true)
     }
 
     /** 단계 탭: 그 단계 코스를 보여 준다. 잠긴 단계도 둘러보고 시연할 수 있게 막지 않는다. */
@@ -225,9 +222,10 @@ class HomeViewModel(
      * 그 단계 코스를 받는다. 출발지는 [com.taraang.app.domain.model.OriginResolver.updates]로 받는다: 기다리지 않는 첫 값으로
      * 바로 목록을 그리고, 현재 위치를 확인한 두 번째 값이 정말 다를 때만 다시 받는다(그동안 첫 목록은 그대로).
      * [keepList]면 처음부터 지금 목록을 두고, 지금 출발지와 다를 때만 다시 받는다(재진입).
+     * [freshLocation]이면 기다리지 않는 첫 값 없이 현재 위치를 새로 물은 값 하나로 받는다([relocate]).
      * 단계 탭·목표 변경·재시도가 새 작업을 시작하면 이전 수집은 취소된다(오래된 결과가 새 목록을 덮지 않게).
      */
-    private fun loadCourses(keepList: Boolean = false) {
+    private fun loadCourses(keepList: Boolean = false, freshLocation: Boolean = false) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             // 지금 목록을 두는 것은 보이는 목록이 있을 때뿐이다. 오류·빈 목록이면 처음처럼 다시 받는다(그러지 않으면 출발지가 같아
@@ -248,15 +246,8 @@ class HomeViewModel(
                 _state.update { it.copy(courses = courses, demoCourseIds = demoIds, origin = null) }
                 return@launch
             }
-            if (_state.value.demoView) {
-                // 시연 보기: 출발지와 무관한 번들 시연 코스. 위치를 묻지 않는다.
-                _state.update { it.copy(origin = null) }
-                val result = container.courseRepository.demoCourses(level)
-                _state.update { it.copy(courses = toCoursesState(result, demoIds), demoCourseIds = demoIds) }
-                return@launch
-            }
             var shown: ResolvedOrigin? = if (keep) _state.value.origin else null
-            originUpdates().collect { resolved ->
+            originUpdates(freshLocation).collect { resolved ->
                 val prev = shown
                 if (prev != null && !movedFrom(prev, resolved)) return@collect
                 _state.update { it.copy(origin = resolved) }
@@ -294,10 +285,26 @@ class HomeViewModel(
     /**
      * 현재 위치 → 목표 출발지 → 시연 출발지(규칙은 [com.taraang.app.domain.model.OriginResolver] 한 곳).
      * 위치 확인이 실패하면 두 번째 값 없이 끝난다(첫 값은 기다리지 않는 목표·시연 출발지라 실패하지 않는다).
+     * [fresh]면 [com.taraang.app.domain.model.OriginResolver.resolveFresh] 값 하나. 그것이 실패하면 기다리지 않는 값으로 대신한다
+     * (목록이 Loading에 남지 않게).
      */
-    private fun originUpdates(): Flow<ResolvedOrigin> {
+    private fun originUpdates(fresh: Boolean): Flow<ResolvedOrigin> {
         val goal = _state.value.goal
-        return container.originResolver.updates(goal)
+        val resolver = container.originResolver
+        if (fresh) {
+            return flow {
+                val resolved = try {
+                    resolver.resolveFresh(goal)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    container.logger.w(TAG, "fresh origin failed", e)
+                    resolver.peek(goal)
+                }
+                emit(resolved)
+            }
+        }
+        return resolver.updates(goal)
             .catch { e ->
                 if (e is CancellationException) throw e
                 container.logger.w(TAG, "origin updates failed", e)

@@ -59,6 +59,10 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // 화면 렌더 시험(HomeScreenRenderTest)이 앱 리소스(문구·글꼴)를 읽는다.
+        unitTests.isIncludeAndroidResources = true
+        // 렌더 시험은 비교가 아니라 그림을 남기는 용도라 늘 기록한다.
+        unitTests.all { it.systemProperty("roborazzi.test.record", "true") }
     }
 }
 
@@ -99,4 +103,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.sqlite.jdbc)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.androidx.ui.test.junit4)
 }

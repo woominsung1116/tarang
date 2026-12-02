@@ -113,6 +113,9 @@ fun interface CurrentLocationSource {
     /** 기억한 "모름"을 지운다(위치 권한을 막 허용했을 때). 실패를 기억하지 않는 공급원은 할 일이 없다. */
     fun forgetMiss() = Unit
 
+    /** 기억한 위치와 모름을 모두 지운다(사용자가 위치를 다시 찾으라고 했을 때). 다음 [current]는 새로 묻는다. */
+    fun forgetRecent() = forgetMiss()
+
     companion object {
         /** 위치를 쓰지 않는 빌드·테스트·미리보기. 출발지는 목표 → 시연 출발지로 정해진다. */
         val Unknown = CurrentLocationSource { null }

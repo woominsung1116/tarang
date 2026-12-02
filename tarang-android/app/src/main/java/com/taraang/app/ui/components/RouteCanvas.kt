@@ -83,6 +83,8 @@ fun RouteCanvas(
     contentDescription: String? = null,
     /** 있으면 누른 곳의 좌표를 넘긴다([CourseMap]의 onTap과 같다). */
     onTap: ((LatLng) -> Unit)? = null,
+    /** 내 위치 점([CourseMap]의 here와 같다). 경로가 없으면 가운데에 그린다. */
+    here: LatLng? = null,
 ) {
     val tap by rememberUpdatedState(onTap)
     // 그릴 때 만든 투영을 탭 좌표 변환에 다시 쓴다(상태가 아니라 참조: 그리기 중 쓰기가 재구성을 부르지 않게).
@@ -120,8 +122,15 @@ fun RouteCanvas(
                 ),
         ) {
             drawGrid()
-            if (path.size < 2) return@Canvas
-            val projector = Projector(path + pins.map { it.position }, size, padding = 72.dp.toPx()).also { projectorRef[0] = it }
+            if (path.size < 2) {
+                if (here != null) drawHere(center)
+                return@Canvas
+            }
+            val projector = Projector(
+                path + pins.map { it.position } + listOfNotNull(here),
+                size,
+                padding = fitPadding(72.dp.toPx(), size.width, size.height),
+            ).also { projectorRef[0] = it }
             val routeWidth = 10.dp.toPx()
             val full = projector.path(path)
             drawPath(full, White, style = Stroke(routeWidth + 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -177,8 +186,16 @@ fun RouteCanvas(
                 drawCircle(Graphite, radius = 14.dp.toPx(), center = here)
                 drawCircle(White, radius = 5.dp.toPx(), center = here)
             }
+            if (here != null) drawHere(projector.toOffset(here))
         }
     }
+}
+
+/** 내 위치 점. 벡터 지도([CourseMap])와 같은 모양. */
+private fun DrawScope.drawHere(at: Offset) {
+    drawCircle(Orange.copy(alpha = HERE_HALO_ALPHA), radius = 26.dp.toPx(), center = at)
+    drawCircle(White, radius = 14.dp.toPx(), center = at)
+    drawCircle(Orange, radius = 10.dp.toPx(), center = at)
 }
 
 /** 표지를 띄울 방향 후보(위·오른쪽 위·왼쪽 위·오른쪽·왼쪽·아래…). 앞서 놓은 표지와 겹치지 않는 첫 자리를 쓴다. */

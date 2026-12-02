@@ -339,7 +339,7 @@ class GoalEditViewModel(
         private const val TAG = "GoalEditVM"
         private const val DRAFT_KEY = "goalDraft"
         private val DEMO_DEST = LatLng(35.2205, 129.0868)
-        private const val DEMO_NAME = "회사 지하주차장 가기"
+        private const val DEMO_NAME = "출근길"
         private const val DEMO_SPOT_LABEL = "지하주차장 입구"
 
         /** 회전 지점을 어려운 지점 이름으로: "좌회전 부산대학로64번길"(도로명이 없으면 동작만). */

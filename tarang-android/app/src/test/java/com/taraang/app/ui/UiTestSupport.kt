@@ -107,7 +107,7 @@ class RecordingCourseRepository(
     }
     var demo: DemoGoal? = null
     override suspend fun demoGoal(): DemoGoal? = demo
-    /** 홈 "부산대 시연 코스 보기"가 받은 단계들과 돌려줄 결과. */
+    /** 홈 "발표용 5분 시연"이 받은 단계들과 돌려줄 결과. */
     val demoCalls = mutableListOf<Int>()
     var demoResult: AppResult<List<Course>> = AppResult.Ok(listOf(PreviewData.course.copy(id = "demo-1", source = CourseSource.DEMO_FAR)))
     override suspend fun demoCourses(level: Int): AppResult<List<Course>> {

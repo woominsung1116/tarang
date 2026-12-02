@@ -64,7 +64,32 @@ class SpeechQueueTest {
         return id
     }
 
-    private val gap = SpeechQueue.EARCON_MS + SpeechQueue.PRE_ROLL_MS
+    /** 기본 알림음 자리(SKILL_PREVIEW·NEW_WARNING 등 250ms) + 사전 무음. */
+    private val gap = Earcons.DEFAULT_MS + SpeechQueue.PRE_ROLL_MS
+
+    @Test
+    fun `the turn signal nag plays a longer alert and its sentence waits for it, at most 0_4 s later than before`() {
+        val alert = Earcons.leadMs(FeedbackType.TURN_SIGNAL_MISSING)
+        assertTrue(alert in 300..600)
+        assertTrue(alert - Earcons.DEFAULT_MS <= 400)
+        say(FeedbackType.TURN_SIGNAL_MISSING, "깜빡이를 켜 주세요.")
+        assertEquals(listOf("focus+", "earcon:TURN_SIGNAL_MISSING"), log)
+        scheduler.advance(alert + SpeechQueue.PRE_ROLL_MS - 1)
+        assertTrue(engine.spoken.isEmpty()) // 경고음이 끝나기 전(+사전 무음)에는 말하지 않는다
+        scheduler.advance(1)
+        assertEquals(listOf("깜빡이를 켜 주세요."), engine.spoken)
+    }
+
+    @Test
+    fun `every earcon length is what the queue waits for, and other types keep the old 250 ms`() {
+        FeedbackType.entries.forEach { type ->
+            val earcon = Earcons.forType(type)
+            if (earcon == null) assertEquals(type.name, Earcons.DEFAULT_MS, Earcons.leadMs(type))
+            else assertEquals(type.name, earcon.durationMs, Earcons.leadMs(type))
+            if (type != FeedbackType.TURN_SIGNAL_MISSING) assertEquals(type.name, Earcons.DEFAULT_MS, Earcons.leadMs(type))
+            earcon?.let { assertEquals(type.name, it.durationMs * Earcons.SAMPLE_RATE / 1_000, Earcons.pcm(it).size.toLong()) }
+        }
+    }
 
     @Test
     fun `earcon then pre-roll then sentence, and focus is held until the queue empties`() {
@@ -92,7 +117,7 @@ class SpeechQueueTest {
         assertEquals(listOf("하나"), engine.spoken) // 엔진이 끝을 알리기 전에는 보내지 않는다(보내면 앞 문장이 끊긴다)
         queue.onDone()
         assertEquals("earcon:TURN_SIGNAL_MISSING", log.last()) // 알림음은 앞 문장이 끝난 뒤
-        scheduler.advance(gap)
+        scheduler.advance(Earcons.leadMs(FeedbackType.TURN_SIGNAL_MISSING) + SpeechQueue.PRE_ROLL_MS)
         assertEquals(listOf("하나", "둘"), engine.spoken)
         assertEquals(1, log.count { it == "focus+" }) // 이어 말하는 동안 포커스를 한 번만 잡는다
         queue.onDone()
@@ -151,9 +176,9 @@ class SpeechQueueTest {
     fun `blank text and voice off play only the earcon and never reach the engine`() {
         say(FeedbackType.SKILL_PREVIEW, "   ")
         say(FeedbackType.SKILL_PREVIEW, "말", voice = false)
-        scheduler.advance(SpeechQueue.EARCON_MS)
+        scheduler.advance(Earcons.DEFAULT_MS)
         assertTrue(activity.isSpeaking)
-        scheduler.advance(SpeechQueue.EARCON_MS)
+        scheduler.advance(Earcons.DEFAULT_MS)
         assertTrue(engine.spoken.isEmpty())
         assertEquals(2, log.count { it.startsWith("earcon") })
         assertFalse(activity.isSpeaking)
@@ -358,7 +383,7 @@ class SpeechQueueTest {
         for (type in listOf(FeedbackType.TURN_SIGNAL_MISSING, FeedbackType.SKILL_PREVIEW, FeedbackType.KNOWN_SPOT_PREVIEW, FeedbackType.ROUTE_GUIDANCE)) {
             engine.calls.clear()
             say(type, "묶인 말")
-            scheduler.advance(gap)
+            scheduler.advance(Earcons.leadMs(type) + SpeechQueue.PRE_ROLL_MS)
             say(FeedbackType.TURN_GUIDANCE, "곧 우회전")
             queue.onStop()
             scheduler.advance(SpeechQueue.FADE_OUT_MS + gap)

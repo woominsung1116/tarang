@@ -45,6 +45,16 @@ class OriginResolver(
         return fallback(goal)
     }
 
+    /**
+     * 기억한 위치를 쓰지 않고 현재 위치를 새로 묻는다(홈 지도의 '내 위치' 버튼). 여기와 공급원이 기억한 위치·모름을 지운 뒤
+     * [resolve]한다. 못 받으면 [resolve]와 같이 목표 → 시연 출발지.
+     */
+    suspend fun resolveFresh(goal: GoalRoute?): ResolvedOrigin {
+        lastFix = null
+        location.forgetRecent()
+        return resolve(goal)
+    }
+
     /** 기다리지 않고 지금 쓸 수 있는 출발지. 현재 위치를 묻지 않는다. */
     fun peek(goal: GoalRoute?): ResolvedOrigin {
         val recent = lastFix?.takeIf { (_, at) -> clock.nowMs() - at in 0..freshMs }?.first

@@ -70,4 +70,19 @@ class RecentLocationSourceTest {
         assertNull(source.current())
         assertEquals(4, asks)
     }
+
+    @Test
+    fun `forgetting recent drops a fresh fix and a miss so the next ask is new`() = runBlocking {
+        assertEquals(LatLng(37.41, 127.09), source.current())
+        answer = { LatLng(35.23, 129.08) }
+        source.forgetRecent()
+        assertEquals(LatLng(35.23, 129.08), source.current())
+        answer = { null }
+        source.forgetRecent()
+        assertNull(source.current())
+        answer = { LatLng(37.41, 127.09) }
+        source.forgetRecent()
+        assertEquals(LatLng(37.41, 127.09), source.current())
+        assertEquals(4, asks)
+    }
 }

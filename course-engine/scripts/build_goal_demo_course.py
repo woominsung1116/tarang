@@ -30,7 +30,7 @@ OUT = ROOT.parent / "tarang-android" / "app" / "src" / "main" / "assets" / "cour
 
 ORIGIN = (35.2310, 129.0840)  # 부산대 정문 앞(build_demo_courses.ORIGIN, 앱 demoOrigin()과 같다)
 DESTINATION = (35.2205, 129.0868)  # 앱 목표 화면 시연 도착(GoalEditViewModel DEMO_DEST)
-GOAL_NAME = "회사 지하주차장 가기"
+GOAL_NAME = "출근길"
 GENERATED_AT = datetime(2026, 11, 24, tzinfo=UTC)  # 재현용 고정 시각
 NAV_MAX_PAIRS = 64  # 서버(16)보다 넉넉히 확인한다. 번들은 생성 비용이 상관없다
 

@@ -1,6 +1,8 @@
 package com.taraang.app.ui.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -24,11 +26,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MyLocation
-import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.PinDrop
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Slideshow
@@ -53,7 +55,6 @@ import com.taraang.app.domain.model.CourseSource
 import com.taraang.app.domain.model.OriginSource
 import com.taraang.app.ui.components.courseSourceLabel
 import androidx.compose.material.icons.outlined.Info
-import com.taraang.app.domain.model.GoalRoute
 import com.taraang.app.domain.model.LevelProgress
 import com.taraang.app.domain.model.Skill
 import com.taraang.app.ui.Format
@@ -64,7 +65,11 @@ import com.taraang.app.ui.components.ButtonSize
 import com.taraang.app.ui.components.EmptyState
 import com.taraang.app.ui.components.ErrorState
 import com.taraang.app.ui.components.GraphiteBlock
+import com.taraang.app.ui.components.CourseMap
+import com.taraang.app.ui.components.LargeIconButton
 import com.taraang.app.ui.components.LevelStepper
+import com.taraang.app.ui.components.QuietButton
+import com.taraang.app.ui.theme.Divider
 import com.taraang.app.ui.components.LineRow
 import com.taraang.app.ui.components.MetaFlowRow
 import com.taraang.app.ui.components.NarrowGutter
@@ -107,7 +112,7 @@ fun HomeDestination(
         state = state,
         onRetry = vm::retry,
         onSelectLevel = vm::selectLevel,
-        onToggleDemo = { if (state.demoView) vm.showNearbyCourses() else vm.showDemoCourses() },
+        onRelocate = vm::relocate,
         onOpenPtDemo = { vm.openPtDemo(onOpenCourse) },
         onOpenCourse = onOpenCourse,
         onOpenHistory = onOpenHistory,
@@ -117,15 +122,15 @@ fun HomeDestination(
 }
 
 /**
- * A안 홈: 왼쪽 = 브랜드 머리 → 흑연 단계 블록 → 메뉴 3행, 오른쪽 = "오늘의 연습 코스" 큰 제목 → 코스 행(경로 그림 + 이름 + 거리·회전 수).
- * 좁은 화면은 한 줄로 쌓는다.
+ * A안 홈: 왼쪽 = 브랜드 머리 → 흑연 단계 블록 → 메뉴 행, 오른쪽 = 내 위치 지도 → "오늘의 연습 코스" 큰 제목 → 코스 행(경로 그림 + 이름 + 거리·회전 수).
+ * 내 길(목표 경로)은 단계 블록의 4단계 탭으로만 들어간다. 좁은 화면은 한 줄로 쌓는다.
  */
 @Composable
 fun HomeScreen(
     state: HomeUiState,
     onRetry: () -> Unit,
     onSelectLevel: (Int) -> Unit = {},
-    onToggleDemo: () -> Unit = {},
+    onRelocate: () -> Unit = {},
     onOpenPtDemo: () -> Unit = {},
     onOpenCourse: (String) -> Unit,
     onOpenHistory: () -> Unit,
@@ -148,14 +153,14 @@ fun HomeScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(vertical = 32.dp),
                 ) {
-                    SummaryPanel(state, onSelectLevel, onOpenGoal, onOpenHistory, onOpenSettings, onOpenPtDemo)
+                    SummaryPanel(state, onSelectLevel, onOpenHistory, onOpenSettings, onOpenPtDemo)
                 }
                 Spacer(Modifier.width(48.dp))
-                LazyColumn(
-                    Modifier.weight(0.58f).fillMaxHeight(),
-                    contentPadding = PaddingValues(vertical = 32.dp),
-                ) {
-                    courseSection(state, onRetry, onOpenCourse, onOpenGoal, onToggleDemo)
+                Column(Modifier.weight(0.58f).fillMaxHeight().padding(vertical = 32.dp)) {
+                    if (state.showMap) HomeMap(state, onRelocate, Modifier.padding(bottom = 24.dp).fillMaxWidth().height(HomeMapHeight))
+                    LazyColumn(Modifier.weight(1f)) {
+                        courseSection(state, onRetry, onOpenCourse, onOpenGoal)
+                    }
                 }
             }
         } else {
@@ -165,21 +170,59 @@ fun HomeScreen(
             ) {
                 item(key = "summary") {
                     Column(Modifier.padding(bottom = 32.dp)) {
-                        SummaryPanel(state, onSelectLevel, onOpenGoal, onOpenHistory, onOpenSettings, onOpenPtDemo)
+                        SummaryPanel(state, onSelectLevel, onOpenHistory, onOpenSettings, onOpenPtDemo)
                     }
                 }
-                courseSection(state, onRetry, onOpenCourse, onOpenGoal, onToggleDemo)
+                if (state.showMap) {
+                    item(key = "map") { HomeMap(state, onRelocate, Modifier.padding(bottom = 24.dp).fillMaxWidth().height(HomeMapHeight)) }
+                }
+                courseSection(state, onRetry, onOpenCourse, onOpenGoal)
             }
         }
     }
 }
 
-/** 브랜드 머리 → 흑연 단계 블록(화면의 유일한 흑연 면) → 목표 경로·지난 주행·설정 메뉴 행. */
+/**
+ * 홈 지도 높이(단계 탭을 바꿔도 제목 자리가 움직이지 않게 고정). 코스와 내 위치가 읽히는 가장 낮은 띠로 잡아 아래 목록 자리를 덜 줄인다.
+ * 코스 행 하나가 약 330~380dp라 넓은 화면(앱 영역 약 1700×1160dp)에서 코스 3개는 지도가 없어도 한 화면에 다 들지 않는다
+ * (HomeScreenRenderTest가 그림으로 남긴다).
+ */
+private val HomeMapHeight = 180.dp
+
+/**
+ * 내 위치 지도: 목록 1위 코스(주황, 코스 상세 지도와 같은 그림)와 내 위치 점이 함께 들어오게 맞춘다. 움직이지 않는 지도.
+ * 오른쪽 아래 버튼 하나로 현재 위치를 새로 받아 코스를 다시 찾는다(위치를 옮겨도 앱을 다시 켜지 않게).
+ */
+@Composable
+private fun HomeMap(state: HomeUiState, onRelocate: () -> Unit, modifier: Modifier = Modifier) {
+    val course = state.mapCourse
+    CourseMap(
+        path = course?.path.orEmpty(),
+        pins = emptyList(),
+        contentDescription = course?.let { stringResource(R.string.course_map_a11y, it.title, it.maneuvers.size) }.orEmpty(),
+        modifier = modifier,
+        here = state.myLocation,
+        interactive = false,
+        action = if (state.canRelocate) {
+            {
+                LargeIconButton(
+                    Icons.Outlined.MyLocation,
+                    stringResource(R.string.home_relocate),
+                    onRelocate,
+                    Modifier.background(White, CircleShape).border(1.dp, Divider, CircleShape),
+                )
+            }
+        } else {
+            null
+        },
+    )
+}
+
+/** 브랜드 머리 → 흑연 단계 블록(화면의 유일한 흑연 면) → 지난 주행·설정 메뉴 행. */
 @Composable
 private fun SummaryPanel(
     state: HomeUiState,
     onSelectLevel: (Int) -> Unit,
-    onOpenGoal: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPtDemo: () -> Unit = {},
@@ -192,7 +235,6 @@ private fun SummaryPanel(
         LevelBlock(state.progress, state.level, onSelectLevel)
     }
     Spacer(Modifier.height(16.dp))
-    if (state.goalLoaded) GoalRow(state.goal, onOpenGoal) else SkeletonBlock(160.dp, Modifier.padding(vertical = 16.dp))
     NavRow(Icons.Outlined.History, stringResource(R.string.home_history), onClick = onOpenHistory)
     NavRow(Icons.Outlined.Settings, stringResource(R.string.home_settings), onClick = onOpenSettings)
     // 발표 5분 시연: 하이라이트 로그가 붙은 코스 상세로 바로 간다(가는 선 행, 주 버튼 아님). 로그가 없으면 숨긴다.
@@ -239,39 +281,18 @@ private fun LevelBlock(progress: LevelProgress, level: Int, onSelectLevel: (Int)
     }
 }
 
-@Composable
-private fun GoalRow(goal: GoalRoute?, onOpenGoal: () -> Unit) {
-    val details = if (goal == null) {
-        emptyList()
-    } else {
-        listOfNotNull(
-            Format.skillLine(goal.skills).takeIf { it.isNotEmpty() }?.let { stringResource(R.string.home_goal_skills, it) },
-            goal.hardSpots.takeIf { it.isNotEmpty() }?.let { spots ->
-                stringResource(R.string.home_goal_hard_spots, spots.joinToString(", ") { it.label })
-            },
-        )
-    }
-    NavRow(
-        Icons.Outlined.PinDrop,
-        goal?.name ?: stringResource(R.string.home_goal_empty_title),
-        subtitle = details,
-        onClick = onOpenGoal,
-    )
-}
-
 private fun LazyListScope.courseSection(
     state: HomeUiState,
     onRetry: () -> Unit,
     onOpenCourse: (String) -> Unit,
     onOpenGoal: () -> Unit,
-    onToggleDemo: () -> Unit,
 ) {
     item(key = "header") {
         Column(Modifier.padding(bottom = 16.dp)) {
             Text(stringResource(R.string.home_courses_title), style = TaraangDisplay.Hero, color = Graphite)
             // 단계와 출발지 기준을 한 줄로(같은 자리, 줄 수는 그대로).
             val level = stringResource(R.string.home_courses_level, state.level, Format.levelName(state.level))
-            val basis = if (state.demoView) stringResource(R.string.home_courses_basis_demo) else state.origin?.source?.let { originLabel(it) }
+            val basis = state.origin?.source?.let { originLabel(it) }
             Text(
                 listOfNotNull(level, basis).joinToString(" · "),
                 style = TaraangDisplay.RowSub,
@@ -296,7 +317,7 @@ private fun LazyListScope.courseSection(
                     title = stringResource(R.string.home_goal_none_title),
                     body = stringResource(R.string.home_goal_none_body),
                     icon = Icons.Outlined.PinDrop,
-                    action = { PrimaryButton(stringResource(R.string.home_goal_register), onOpenGoal, size = ButtonSize.Large) },
+                    action = { PrimaryButton(stringResource(R.string.home_goal_register), onOpenGoal, icon = Icons.Outlined.Add, size = ButtonSize.Large) },
                 )
             }
         }
@@ -342,8 +363,13 @@ private fun LazyListScope.courseSection(
                     // 4단계 코스는 목표 경로 그 자체라 "목표 경로의 기술을 연습하는 코스" 안내가 중복이다.
                     goalSkills = if (state.level == LevelProgress.MAX_LEVEL) emptyList() else state.goalSkillsIn(course),
                     hasDemoReplay = state.hasDemoReplay(course),
-                    showSource = !state.demoView,
                 )
+            }
+            // 4단계: 내 길을 바꾸는 진입 하나(목표 경로 화면). 목표는 하나만 쓰므로 추가는 목표가 없을 때만 있다.
+            if (state.level == LevelProgress.MAX_LEVEL) {
+                item(key = "changeGoal") {
+                    QuietButton(stringResource(R.string.home_goal_change), onOpenGoal, Modifier.padding(top = 8.dp), icon = Icons.Outlined.PinDrop)
+                }
             }
             item(key = "note") {
                 Text(
@@ -354,18 +380,6 @@ private fun LazyListScope.courseSection(
                     modifier = Modifier.padding(top = 24.dp),
                 )
             }
-        }
-    }
-    // 시연 코스 전환: 코스 목록 아래 보조 행 하나. 서버가 살아 있고 부산이 아니어도 1~3단계 시연 주행을 시작할 수 있게.
-    if (state.showDemoToggle) {
-        item(key = "demoToggle") {
-            NavRow(
-                if (state.demoView) Icons.Outlined.MyLocation else Icons.Outlined.PlayCircle,
-                stringResource(if (state.demoView) R.string.home_demo_courses_back else R.string.home_demo_courses_show),
-                subtitle = if (state.demoView) emptyList() else listOf(stringResource(R.string.home_demo_courses_show_sub)),
-                onClick = onToggleDemo,
-                modifier = Modifier.padding(top = 16.dp),
-            )
         }
     }
 }
@@ -382,8 +396,6 @@ fun CourseRow(
     modifier: Modifier = Modifier,
     goalSkills: List<Skill> = emptyList(),
     hasDemoReplay: Boolean = false,
-    /** 출처 배지. 목록 머리 기준 줄이 이미 출처를 말하면(시연 코스 보기) 끈다(같은 정보 두 번 금지). */
-    showSource: Boolean = true,
 ) {
     val turns = remember(course) { course.maneuvers.map { it.position } }
     BoxWithConstraints(modifier.fillMaxWidth()) {
@@ -408,7 +420,7 @@ fun CourseRow(
                     color = Graphite,
                 )
                 SkillLine(course.skillCounts, style = TaraangDisplay.RowSub, color = Graphite)
-                val sourceLabel = if (showSource) courseSourceLabel(course.source) else null
+                val sourceLabel = courseSourceLabel(course.source)
                 if (hasDemoReplay || sourceLabel != null || course.warnings.isNotEmpty()) {
                     MetaFlowRow(Modifier.padding(top = 4.dp)) {
                         if (hasDemoReplay) Badge(stringResource(R.string.course_demo_replay_available), emphasized = true)
@@ -451,7 +463,6 @@ private fun HomeWidePreview() {
                 progressLoaded = true,
                 level = 2,
                 goal = PreviewData.goal,
-                goalLoaded = true,
                 courses = CoursesState.Loaded(listOf(PreviewData.course, PreviewData.course.copy(id = "b", source = CourseSource.BUNDLED))),
             ),
             onRetry = {}, onOpenCourse = {}, onOpenHistory = {}, onOpenGoal = {}, onOpenSettings = {},
@@ -464,7 +475,7 @@ private fun HomeWidePreview() {
 private fun HomeNarrowLoadingPreview() {
     TaraangTheme {
         HomeScreen(
-            state = HomeUiState(progress = PreviewData.progress, progressLoaded = true, level = 2, goal = null, goalLoaded = true, courses = CoursesState.Loading),
+            state = HomeUiState(progress = PreviewData.progress, progressLoaded = true, level = 2, goal = null, courses = CoursesState.Loading),
             onRetry = {}, onOpenCourse = {}, onOpenHistory = {}, onOpenGoal = {}, onOpenSettings = {},
         )
     }

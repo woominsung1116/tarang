@@ -82,4 +82,20 @@ class OriginResolverPeekTest {
         now += com.taraang.app.domain.model.LOCATION_FRESH_MS + 1
         assertEquals(listOf(ResolvedOrigin(demo, OriginSource.DEMO)), resolver.updates(null).toList())
     }
+
+    @Test
+    fun `resolveFresh forgets the remembered fix and asks the source to forget too`() = runBlocking {
+        var forgot = 0
+        val source = object : com.taraang.app.domain.signal.CurrentLocationSource {
+            override suspend fun current(): LatLng? = here
+            override fun forgetRecent() { forgot++ }
+        }
+        val r = OriginResolver(source, clock = com.taraang.app.core.Clock { now }) { demo }
+        r.warmUp()
+        here = null
+        assertEquals(ResolvedOrigin(demo, OriginSource.DEMO), r.resolveFresh(null))
+        assertEquals(1, forgot)
+        // 기억한 서울 위치도 지웠으니 기다리지 않는 값도 시연 출발지다.
+        assertEquals(ResolvedOrigin(demo, OriginSource.DEMO), r.peek(null))
+    }
 }

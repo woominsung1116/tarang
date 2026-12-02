@@ -35,7 +35,7 @@ fun interface EarconPlayer {
  * - 한 번에 한 문장. 일반 문장은 앞 문장이 끝난(onDone·onStop·onError·감시 시간 초과) 뒤 다음 문장.
  * - 새 경고(우선순위 1)는 말하는 중인 일반 문장을 [SpeechEngine.stop]으로 끊고(페이드아웃을 기다린 뒤) 바로 말한다. 기다리던 일반 문장은 버린다.
  *   단 말하는 중인 경고는 끊지 않는다: 그 뒤(기다리는 일반 문장보다 앞)에 잇는다.
- * - 각 항목은 포커스 → 알림음 → [EARCON_MS] + [PRE_ROLL_MS] 무음 → 문장. 음성을 껐거나 문장이 비면 알림음만.
+ * - 각 항목은 포커스 → 알림음 → 알림음 길이([Earcons.leadMs], 타입별) + [PRE_ROLL_MS] 무음 → 문장. 음성을 껐거나 문장이 비면 알림음만.
  *   알림음은 앞 문장이 끝난 뒤에 내므로 말하는 중인 문장 위에 겹치지 않는다.
  * - 끝난 문장은 장부에서 지운다. 끊겨서 엔진이 끝을 알리지 않는 문장도 끊는 순간 지운다.
  * - 대기열이 비면 포커스를 돌려준다. 포커스를 잃으면(LOSS, LOSS_TRANSIENT: Gleo 호출 등) 바로 멈추고 대기열을 비운다.
@@ -217,9 +217,9 @@ class SpeechQueue(
         earcon.play(item.type)
         val text = item.text
         timer = if (text == null) {
-            scheduler.post(EARCON_MS) { if (current === item) finish(item, "알림음만") }
+            scheduler.post(Earcons.leadMs(item.type)) { if (current === item) finish(item, "알림음만") }
         } else {
-            scheduler.post(EARCON_MS + PRE_ROLL_MS) { if (current === item) send(item, text) }
+            scheduler.post(Earcons.leadMs(item.type) + PRE_ROLL_MS) { if (current === item) send(item, text) }
         }
     }
 
@@ -320,7 +320,6 @@ class SpeechQueue(
 
     companion object {
         private const val TAG = "VoiceQueue"
-        const val EARCON_MS = VoiceFeedbackPlayer.EARCON_MS.toLong()
 
         /** Pleos 음성 안내 가이드: 음성 앞 무음 150~200ms(첫 음절 잘림 방지). 엔진도 재생을 무음으로 먼저 연다. */
         const val PRE_ROLL_MS = 150L

@@ -4,13 +4,11 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.taraang.app.core.Logger
 import com.taraang.app.domain.model.FeedbackMessage
-import com.taraang.app.domain.model.FeedbackType
 import com.taraang.app.domain.model.VoiceOutput
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,7 +36,6 @@ class PleosVoiceFeedbackPlayer(
     private val activity = SpeechActivity(SystemClock::elapsedRealtime, VoiceFeedbackPlayer.FOCUS_SAFETY_MS)
     private val seq = AtomicInteger()
     private val started = AtomicBoolean(false)
-    private var toneGenerator: ToneGenerator? = null
     private var queue: SpeechQueue? = null
 
     private val _voiceOutput = MutableStateFlow(VoiceOutput.CHECKING)
@@ -77,7 +74,7 @@ class PleosVoiceFeedbackPlayer(
         }
     }
 
-    private val earcon = EarconPlayer { type -> playEarcon(type) }
+    private val earcon = ToneEarconPlayer(logger)
     private val spoken: (String) -> String = if (normalizeNumbers) SpokenNumbers::normalize else { text -> text }
 
     override fun start(onResult: (ok: Boolean) -> Unit) {
@@ -141,19 +138,8 @@ class PleosVoiceFeedbackPlayer(
             queue = null
             runCatching { engine.release() }
             activity.clear()
-            runCatching { toneGenerator?.release() }
-            toneGenerator = null
+            runCatching { earcon.release() }
         }
-    }
-
-    private fun playEarcon(type: FeedbackType) {
-        val tone = VoiceFeedbackPlayer.toneFor(type) ?: return
-        val generator = toneGenerator ?: runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, VoiceFeedbackPlayer.EARCON_VOLUME) }
-            .onFailure { logger.w(TAG, "ToneGenerator 생성 실패", it) }
-            .getOrNull()
-            ?.also { toneGenerator = it }
-            ?: return
-        generator.startTone(tone, VoiceFeedbackPlayer.EARCON_MS)
     }
 
     private companion object {

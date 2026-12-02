@@ -74,7 +74,7 @@ class PleosCurrentLocationSource(
 /**
  * 받은 위치를 [freshMs] 동안 다시 쓴다(홈을 다시 그릴 때마다 내비에 붙지 않게). 그보다 오래된 값은 쓰지 않고 다시 묻는다.
  * 다시 물어 모르면 null이다(오래된 위치로 엉뚱한 지역 코스를 고르지 않게). 모름도 [missMs] 동안 기억해 그동안은 묻지 않고 바로
- * null을 준다([forgetMiss]로 지운다). 동시에 불려도 한 번만 묻는다.
+ * null을 준다([forgetMiss]로 지운다. [forgetRecent]는 위치까지 지운다). 동시에 불려도 한 번만 묻는다.
  */
 class RecentLocationSource(
     private val delegate: CurrentLocationSource,
@@ -84,12 +84,19 @@ class RecentLocationSource(
     private val missMs: Long = LOCATION_MISS_MS,
 ) : CurrentLocationSource {
     private val mutex = Mutex()
+
+    @Volatile
     private var last: Pair<LatLng, Long>? = null
 
     @Volatile
     private var missAt: Long? = null
 
     override fun forgetMiss() {
+        missAt = null
+    }
+
+    override fun forgetRecent() {
+        last = null
         missAt = null
     }
 

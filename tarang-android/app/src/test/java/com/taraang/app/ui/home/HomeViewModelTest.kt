@@ -319,99 +319,94 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun `demo view shows the bundled demo courses without asking for a location, and goes back to the current position`() {
-        // 서울 근처 서버 코스(재생 기록 없음)가 보이는 상태에서 시작한다.
-        val vm = HomeViewModel(TestContainer(courseRepository = courses, driveController = ScriptedDriveController(), location = located(seoul)), 0)
-        assertTrue(vm.state.value.showDemoToggle)
-        val nearbyCalls = courses.calls.size
-
-        vm.showDemoCourses()
-        val demo = vm.state.value
-        assertTrue(demo.demoView)
-        assertEquals(listOf(PreviewData.progress.currentLevel), courses.demoCalls)
-        assertEquals(nearbyCalls, courses.calls.size)
-        assertEquals("demo-1", (demo.courses as CoursesState.Loaded).courses.single().id)
-        assertNull(demo.origin)
-        // 고른 시연 코스라 "근처 코스를 못 받았다"는 안내도, 저장된 코스 안내도 띄우지 않는다. 돌아가기 행은 남는다.
-        assertFalse(demo.showingDemoFar)
-        assertFalse(demo.showingSavedCourses)
-        assertTrue(demo.showDemoToggle)
-
-        vm.showNearbyCourses()
-        assertFalse(vm.state.value.demoView)
-        assertEquals(seoul, courses.calls.last().first)
-        assertEquals(com.taraang.app.domain.model.OriginSource.CURRENT, vm.state.value.origin?.source)
-        assertEquals(PreviewData.course.id, (vm.state.value.courses as CoursesState.Loaded).courses.single().id)
-    }
-
-    @Test
-    fun `demo view survives level tabs, level 4 has no toggle`() {
-        val vm = HomeViewModel(TestContainer(courseRepository = courses, location = located(seoul)), 1)
-        vm.showDemoCourses()
-        vm.selectLevel(2)
-        assertTrue(vm.state.value.demoView)
-        assertEquals(listOf(1, 2), courses.demoCalls)
-
-        vm.selectLevel(4)
-        assertFalse(vm.state.value.showDemoToggle)
-        vm.showDemoCourses()
-        assertEquals(listOf(1, 2), courses.demoCalls)
-
-        vm.selectLevel(3)
-        assertEquals(listOf(1, 2, 3), courses.demoCalls)
-        assertTrue(vm.state.value.showDemoToggle)
-    }
-
-    @Test
-    fun `demo view ignores coming back and location grants`() {
-        val vm = HomeViewModel(TestContainer(courseRepository = courses, location = located(seoul)), 0)
-        vm.showDemoCourses()
-        val calls = courses.calls.size
-        vm.refreshProgress()
-        vm.onLocationGranted()
-        assertEquals(calls, courses.calls.size)
-        assertTrue(vm.state.value.demoView)
-    }
-
-    @Test
-    fun `the toggle hides only when a course with a demo replay is already on screen`() {
-        val withReplay = ScriptedDriveController(demoIds = { setOf(PreviewData.course.id) })
-        fun vm(controller: ScriptedDriveController = ScriptedDriveController(), goals: GoalRepository? = null) = HomeViewModel(
-            if (goals == null) TestContainer(courseRepository = courses, driveController = controller, location = located(seoul))
-            else TestContainer(courseRepository = courses, driveController = controller, goalRepository = goals),
-            0,
+    fun `find again asks for the current position instead of the remembered one and reloads from there`() {
+        // 위치 공급원은 실제 앱처럼 받은 위치를 1분 기억한다. 시간은 멈춰 있어 기억이 늘 신선하다.
+        var here = seoul
+        val remembered = com.taraang.app.vehicle.RecentLocationSource(
+            com.taraang.app.domain.signal.CurrentLocationSource { here },
+            com.taraang.app.core.Clock { 1_000_000L },
+            com.taraang.app.core.Logger.Noop,
         )
-        // 재생 기록이 있는 코스가 보이면(부산 근처 번들, 서버 실패로 대신 보인 시연 코스) 같은 정보라 숨긴다.
-        listOf(CourseSource.BUNDLED, CourseSource.DEMO_FAR, CourseSource.SERVER).forEach { source ->
-            courses.result = AppResult.Ok(listOf(PreviewData.course.copy(source = source)))
-            assertFalse("$source", vm(withReplay).state.value.showDemoToggle)
-        }
-        // 위치를 몰라 시연 출발지로 골랐어도 서버가 만든 코스(재생 기록 없음)면 시연에 닿을 길이 있어야 한다.
-        courses.result = AppResult.Ok(listOf(PreviewData.course))
-        val demoOrigin = vm(goals = EmptyGoalRepository())
-        assertEquals(com.taraang.app.domain.model.OriginSource.DEMO, demoOrigin.state.value.origin?.source)
-        assertTrue(demoOrigin.state.value.showDemoToggle)
-        // 오프라인 캐시 코스(재생 기록 없음)도 보인다.
-        courses.result = AppResult.Ok(listOf(PreviewData.course.copy(source = CourseSource.CACHE)))
-        assertTrue(vm().state.value.showDemoToggle)
-        // 서버 오류·빈 목록에서도 보인다.
-        courses.result = AppResult.Err(AppError.Server(500, "INTERNAL", "boom"))
-        assertTrue(vm(withReplay).state.value.showDemoToggle)
-        courses.result = AppResult.Ok(emptyList())
-        assertTrue(vm(withReplay).state.value.showDemoToggle)
+        val vm = HomeViewModel(TestContainer(courseRepository = courses, location = remembered), 0)
+        assertEquals(seoul, courses.calls.last().first)
+        assertTrue(vm.state.value.canRelocate)
+        val busan = com.taraang.app.core.LatLng(35.23, 129.08)
+        here = busan
+        // 다시 들어오기는 기억한 위치(서울)를 써서 다시 받지 않는다.
+        val before = courses.calls.size
+        vm.refreshProgress()
+        assertEquals(before, courses.calls.size)
+        // 지도의 '내 위치' 버튼은 새로 물어 그 위치로, 지금 단계로 받는다.
+        vm.relocate()
+        assertEquals(busan to vm.state.value.level, courses.calls.last())
+        assertEquals(before + 1, courses.calls.size)
+        assertEquals(com.taraang.app.domain.model.ResolvedOrigin(busan, com.taraang.app.domain.model.OriginSource.CURRENT), vm.state.value.origin)
     }
 
     @Test
-    fun `the toggle stays hidden while the list is loading`() {
+    fun `find again clears the list while loading and falls back to the goal origin without a position`() {
+        var here: com.taraang.app.core.LatLng? = seoul
         val gate = kotlinx.coroutines.CompletableDeferred<AppResult<List<com.taraang.app.domain.model.Course>>>()
-        val slow = object : com.taraang.app.domain.repository.CourseRepository by courses {
-            override suspend fun recommend(origin: com.taraang.app.core.LatLng, level: Int, focus: Set<Skill>) = gate.await()
+        var slow = false
+        val repo = object : com.taraang.app.domain.repository.CourseRepository by courses {
+            override suspend fun recommend(origin: com.taraang.app.core.LatLng, level: Int, focus: Set<Skill>) =
+                if (slow) gate.await().also { courses.recommend(origin, level, focus) } else courses.recommend(origin, level, focus)
         }
-        val vm = HomeViewModel(TestContainer(courseRepository = slow, driveController = ScriptedDriveController()), 0)
+        val vm = HomeViewModel(TestContainer(courseRepository = repo, location = com.taraang.app.domain.signal.CurrentLocationSource { here }), 0)
+        assertTrue(vm.state.value.courses is CoursesState.Loaded)
+        here = null
+        slow = true
+        vm.relocate()
         assertTrue(vm.state.value.courses is CoursesState.Loading)
-        assertFalse(vm.state.value.showDemoToggle)
+        // 받는 중에도 지도와 버튼은 그대로다.
+        assertTrue(vm.state.value.showMap && vm.state.value.canRelocate)
         gate.complete(AppResult.Ok(listOf(PreviewData.course)))
-        assertTrue(vm.state.value.showDemoToggle)
+        assertEquals(PreviewData.goal.origin, courses.calls.last().first)
+        assertEquals(com.taraang.app.domain.model.OriginSource.GOAL, vm.state.value.origin?.source)
+        assertTrue(vm.state.value.courses is CoursesState.Loaded)
+        // 목표 출발지로 고른 코스라 '내 위치' 점은 없다.
+        assertNull(vm.state.value.myLocation)
+    }
+
+    @Test
+    fun `level 4 has no my location button and ignores it, the map shows the goal course only when there is one`() {
+        val vm = HomeViewModel(TestContainer(courseRepository = courses, location = located(seoul)), 4)
+        assertFalse(vm.state.value.canRelocate)
+        val calls = courses.calls.size
+        vm.relocate()
+        assertEquals(calls, courses.calls.size)
+        // TestContainer의 목표는 아직 코스로 만들지 않았다: 그릴 것이 없어 지도를 숨긴다.
+        assertTrue(vm.state.value.courses is CoursesState.NeedsGoal)
+        assertFalse(vm.state.value.showMap)
+        val ready = HomeUiState(level = 4, courses = CoursesState.Loaded(listOf(PreviewData.goalCourse)))
+        assertTrue(ready.showMap)
+        assertEquals(PreviewData.goalCourse, ready.mapCourse)
+        assertNull(ready.myLocation)
+        // 오류·빈 목록에서도 1~3단계면 지도와 버튼이 있다(위치를 옮긴 뒤 다시 찾을 수 있게).
+        courses.result = AppResult.Err(AppError.Server(500, "INTERNAL", "boom"))
+        assertTrue(HomeViewModel(TestContainer(courseRepository = courses), 1).state.value.let { it.showMap && it.canRelocate })
+        courses.result = AppResult.Ok(emptyList())
+        assertTrue(HomeViewModel(TestContainer(courseRepository = courses), 1).state.value.let { it.showMap && it.canRelocate })
+    }
+
+    @Test
+    fun `the my location dot shows only for a current position origin near the mapped course`() {
+        val start = PreviewData.course.path.first()
+        fun state(source: com.taraang.app.domain.model.OriginSource, at: com.taraang.app.core.LatLng = start, list: CoursesState = CoursesState.Loaded(listOf(PreviewData.course))) =
+            HomeUiState(level = 2, courses = list, origin = com.taraang.app.domain.model.ResolvedOrigin(at, source))
+        assertEquals(start, state(com.taraang.app.domain.model.OriginSource.CURRENT).myLocation)
+        // 목표·시연 출발지는 내 위치가 아니다.
+        assertNull(state(com.taraang.app.domain.model.OriginSource.GOAL).myLocation)
+        assertNull(state(com.taraang.app.domain.model.OriginSource.DEMO).myLocation)
+        // 서버 대신 먼 시연 코스(부산대)를 보여 주는 중이면 지도는 코스만 보여 준다.
+        assertNull(state(com.taraang.app.domain.model.OriginSource.CURRENT, at = seoul).myLocation)
+        // 받는 중·오류에도 현재 위치 점은 남는다. 지도 코스는 목록 1위.
+        assertEquals(seoul, state(com.taraang.app.domain.model.OriginSource.CURRENT, seoul, CoursesState.Loading).myLocation)
+        assertEquals(seoul, state(com.taraang.app.domain.model.OriginSource.CURRENT, seoul, CoursesState.Error("x")).myLocation)
+        assertNull(state(com.taraang.app.domain.model.OriginSource.CURRENT, seoul, CoursesState.Loading).mapCourse)
+        val second = PreviewData.course.copy(id = "second")
+        assertEquals(second, HomeUiState(courses = CoursesState.Loaded(listOf(second, PreviewData.course))).mapCourse)
+        assertNull(HomeUiState().myLocation)
     }
 
     @Test
@@ -440,15 +435,6 @@ class HomeViewModelTest {
         courses.result = AppResult.Ok(listOf(PreviewData.course))
         vm.selectLevel(vm.state.value.level)
         assertTrue(vm.state.value.courses is CoursesState.Loaded)
-    }
-
-    @Test
-    fun `the goal row knows when the goal has been read, even when there is none`() {
-        assertFalse(HomeUiState().goalLoaded)
-        assertTrue(HomeViewModel(TestContainer(courseRepository = courses), 0).state.value.goalLoaded)
-        val none = HomeViewModel(TestContainer(courseRepository = courses, goalRepository = EmptyGoalRepository()), 0)
-        assertTrue(none.state.value.goalLoaded)
-        assertNull(none.state.value.goal)
     }
 
     @Test

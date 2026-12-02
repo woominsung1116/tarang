@@ -25,6 +25,9 @@ junit = "4.13.2"
 # Room이 이미 쓰는 버전. JVM 테스트에서 실제 SQL(쿼리·마이그레이션)을 돌린다.
 sqliteJdbc = "3.41.2.2"
 mockwebserver = "4.12.0"
+# 화면 렌더 시험(에뮬레이터 없이 JVM에서 Compose 화면을 PNG로 남긴다). 테스트 전용이라 APK에 들어가지 않는다.
+robolectric = "4.14.1"
+roborazzi = "1.40.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -56,6 +59,10 @@ pleos-navi = { group = "ai.pleos.playground", name = "NaviHelper", version.ref =
 pleos-tts = { group = "ai.pleos.playground", name = "TextToSpeech", version.ref = "pleosTts" }
 pleos-fusedlocation = { group = "ai.pleos.playground", name = "FusedLocation", version.ref = "pleosFusedLocation" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
+roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
+androidx-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version.ref = "sqliteJdbc" }
 
 [plugins]
