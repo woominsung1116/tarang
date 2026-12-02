@@ -52,6 +52,7 @@ sleep 3
 # 마이크를 주기적으로 다시 켜는 방식은 호출어("글레오") 감지를 오히려 끊었다(실측). 마이크는 Gleo를 깨울 때 gleo.sh가 다시 켠다
 pkill -f "tarang_mic_keeper" 2>/dev/null
 print
-print "Gleo 부르기: scripts/gleo.sh → \"운전석에서 듣는 중…\"이 뜨면 바로 명령 말하기"
+pgrep -xq Hammerspoon || open -a Hammerspoon 2>/dev/null   # F5 = Gleo 깨우기(~/.hammerspoon/init.lua)
+print "Gleo 부르기: F5(또는 scripts/gleo.sh) → \"운전석에서 듣는 중…\"이 뜨면 바로 명령 말하기. 듣는 중에 F5를 다시 누르면 꺼진다"
 print "  예) \"등굣길 연습 열어 줘\", \"지난 운전 기록 요약해 줘\""
 print "홈 지도의 내 위치 버튼을 눌러 강남 코스가 뜨는지 보세요."
