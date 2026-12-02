@@ -101,6 +101,10 @@ def test_the_fingerprint_moves_when_level2_or_composer_constants_move(bz, monkey
         m.setitem(levels.LEVELS, 2, dataclasses.replace(levels.LEVELS[2], target_m=3100))
         assert bz.builder_fingerprint() != before
     with monkeypatch.context() as m:
+        # 표를 만든 뒤 생긴 칸(min_any)은 비어 있는 동안만 지문에서 빠진다. 2단계가 쓰기 시작하면 지문이 바뀐다
+        m.setitem(levels.LEVELS, 2, dataclasses.replace(levels.LEVELS[2], min_any=levels.LEVELS[3].min_any))
+        assert levels.LEVELS[3].min_any and bz.builder_fingerprint() != before
+    with monkeypatch.context() as m:
         m.setattr(composer, "STRAIGHT_DEG", composer.STRAIGHT_DEG + 1)
         assert bz.builder_fingerprint() != before
     with monkeypatch.context() as m:

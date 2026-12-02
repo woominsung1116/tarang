@@ -123,8 +123,13 @@ def builder_fingerprint() -> str:
     def upper(module) -> dict:
         return {k: v for k, v in vars(module).items() if k.isupper()}
 
+    level = dataclasses.asdict(LEVELS[PRACTICE_ZONE_LEVEL])
+    # 표를 만든 뒤 LevelSpec에 생긴 칸(min_any, 3단계 조건)은 이 단계에서 비어 있는 동안 지문에 넣지 않는다: 순환 수를 바꾸지 않는
+    # 칸이 생겼다고 표가 낡은 것이 되지 않게. 이 단계가 그 칸을 쓰기 시작하면 지문이 바뀐다
+    if not level["min_any"]:
+        del level["min_any"]
     consts = {
-        "level": dataclasses.asdict(LEVELS[PRACTICE_ZONE_LEVEL]),
+        "level": level,
         "composer": upper(composer),
         "practiceGraph": upper(practice_graph),
         "engine": {k: getattr(engine, k) for k in ENGINE_CONSTANTS},

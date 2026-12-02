@@ -3,6 +3,8 @@
 골든 파일은 tests/golden_responses.py 머리말대로 운영 커밋(936889e)의 코드로, 녹화한 로컬 경로 엔진 응답을 재생해 만들었다. 같은
 데이터 파일(저장소의 부산 레이어)에서만 성립한다. 같은 경로 중복 제거(engine._distinct_courses, 2026-12-01)는 골든 27칸 중 바꾼
 칸이 없다(그 커밋의 코드와 지금 코드의 응답이 바이트까지 같다).
+3단계 조건을 바꾼 날(2026-12-02, levels.L2_REQUIRED·BEYOND_L2)에 그 코드로 다시 만들었다: 27칸 중 3단계 7칸만 바뀌고 나머지 20칸
+(1·2단계 전부, 3단계 1칸, 목표 경로)은 그 전 골든과 바이트까지 같다.
 """
 
 import dataclasses
@@ -72,8 +74,8 @@ KEY_MUTATIONS = {
     "L1-turns": (1, lambda: without(1, "turns")),
     "L2-chords": (2, lambda: without(2, "chords")),
     "L2-distance": (2, lambda: without(2, "distance")),
-    "L3-no_signal_left": (3, lambda: without(3, "no_signal_left")),
-    "L3-chords-start_offset": (3, lambda: swapped(3, "chords", "start_offset")),
+    "L3-min_shortage": (3, lambda: without(3, "min_shortage")),
+    "L3-chords-distance": (3, lambda: swapped(3, "chords", "distance")),  # 3단계 조건을 바꾼 뒤 골든 칸에서는 지름길·시작 거리 순서가 갈리지 않는다
 }
 # practice_place_courses는 여기 넣지 않는다: 골든 칸(부산 금정구)에서는 장소(3km 안 1–2곳)를 보지만 골든 도로 레이어(금정구 파일)로는
 # 장소 둘레 순환이 하나도 나오지 않아 켜도 응답·경로 요청이 같다(정당한 까닭). "켜면 결과가 바뀐다"는 장소 하나와 가짜 경로 엔진으로

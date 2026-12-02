@@ -3,9 +3,10 @@
 - 1단계 출발·정지: 2km 안팎, 우회전 위주, 유턴·회전교차로 없음, 저속 일반도로. 신호 정보 없는 좌회전은 한적한 길의 좌회전만
   (교차로에 모인 길이 모두 이면도로 등급·편도 1차로 이하·50km/h 이하, roads.junction_quiet) QUIET_LEFT_MAX_L1곳까지.
   큰길과 만나는 비보호 좌회전은 없음. 2·3단계도 한적한 좌회전을 1단계보다 적게 허용하지 않는다(서열 역전 없음)
-- 2단계 기술 하나: 3km, 신호 좌회전 2회 이상, 그보다 어려운 요소 없음
-- 3단계 기술 조합: 4.5km, 기술 2종 이상, 간선(primary) 허용, 유턴 1회까지, 신호 정보 없는 좌회전 없음
-- 4단계 목표 경로 연습: 6km, 3단계와 같되 신호 정보 없는 좌회전 허용, 유턴 2회까지
+- 2단계 기술 하나: 3km, 신호 좌회전 2회 이상(L2_REQUIRED), 그보다 어려운 요소(유턴·회전교차로, BEYOND_L2) 없음
+- 3단계 기술 조합: 4.5km, 2단계 조건(L2_REQUIRED)에 더해 2단계가 막는 기술(BEYOND_L2) 1회 이상, 간선(primary) 허용, 유턴 1회까지,
+  신호 정보 없는 좌회전 없음. 조건에 딱 맞는 코스가 없으면 조건에 가까운 순으로 고른다(가중 위반, 같으면 2단계 조건을 채운 코스 먼저: RANK_L3)
+- 4단계 목표 경로 연습: 6km, 기술 2종 이상, 신호 정보 없는 좌회전 허용, 유턴 2회까지
 
 보호구역·사고다발지역(zones): 1–2단계는 어린이·노인보호구역을 강하게 감점하고 2020년 이후 사고다발지역을 막는다.
 3단계는 셋 다 약하게 감점, 4단계는 그대로 둔다. 보호구역을 막지 않고 감점하는 이유는 zones 모듈 설명 참고.
@@ -29,6 +30,10 @@ from .zones import ACCIDENT_HOTSPOTS, ELDERLY_ZONES, SCHOOL_ZONES
 # violations()는 LEFT_TURN_UNKNOWN 수에서 이만큼 빼고 따로 센다
 QUIET_LEFT = "QUIET_LEFT"
 QUIET_LEFT_MAX_L1 = 2  # 실측으로 정한 값(README 3장). 초보 2km 코스에 마주 오는 차를 보고 도는 좌회전 2번까지
+# 2단계와 3단계의 경계(한 곳에서 정한다). 2단계는 L2_REQUIRED를 요구하고 BEYOND_L2를 막는다. 3단계는 L2_REQUIRED를 그대로 요구하고
+# BEYOND_L2 중 하나 이상을 더 요구한다. 그래서 3단계 조건에 딱 맞는 코스는 2단계 코스가 될 수 없고, 2단계의 기술이 빠지지도 않는다
+L2_REQUIRED = {LEFT_TURN_SIGNALIZED: 2}
+BEYOND_L2 = (U_TURN, ROUNDABOUT)  # 엔진이 가려내는 회전 기술(analysis) 중 2단계에 없는 것
 
 BLOCK_MOTORWAY_TRUNK = {"if": "road_class == MOTORWAY || road_class == TRUNK || road_class_link", "multiply_by": "0"}
 
@@ -46,8 +51,9 @@ _TIE_BREAK = ("chords", "start_offset", "distance", "seed")
 RANK_L1 = (*_RULES_FIRST, "place_start", "school_any", "lefts", "many_turns", "facility", "outside_easy_range", "turns", "school_entries",
            *_TIE_BREAK)  # fmt: skip
 RANK_L2 = (*_RULES_FIRST, "facility", "outside_target", "school_entries", *_TIE_BREAK)
-# 3단계(기술 조합다운 순서): 신호 좌회전이 든 코스 → 큰길 구간(편도 3차로 이상·제한속도 모르는 간선)이 든 코스 → 우회전 + 한적한 좌회전뿐
-RANK_L3 = (*_RULES_FIRST, "no_signal_left", "no_big_road", "facility", "outside_target", "school_entries", *_TIE_BREAK)
+# 3단계(대체 코스가 2단계보다 쉬워 보이지 않게): 벗어난 정도가 같으면 2단계 조건(하한 min_counts)을 채운 코스 → 덜 모자란 코스 →
+# 큰길 구간(편도 3차로 이상·제한속도 모르는 간선)이 든 코스 → 우회전 + 한적한 좌회전뿐
+RANK_L3 = (*_RULES_FIRST, "min_shortage", "no_big_road", "facility", "outside_target", "school_entries", *_TIE_BREAK)
 RANK_L4 = (*_RULES_FIRST, "facility", "outside_target", *_TIE_BREAK)  # 구역을 반영하지 않는다(보호구역 진입 수를 보지 않는다)
 
 
@@ -58,6 +64,8 @@ class LevelSpec:
     custom_model: dict[str, Any]
     max_counts: dict[str, int] = field(default_factory=dict)
     min_counts: dict[str, int] = field(default_factory=dict)
+    # (기술 묶음, 그 묶음에서 합쳐 채워야 하는 횟수)들: 묶음 안 어느 기술이든 센다. 3단계: 2단계에 없는 기술 중 하나 이상
+    min_any: tuple[tuple[tuple[str, ...], int], ...] = ()
     min_distinct_skills: int = 0
     zone_factors: dict[str, str] = field(default_factory=dict)
     # 도로 속성(roads) 구간 수 상한. GraphHopper 태그가 아니라 표준노드링크로 채운 값이라 선택 단계에서 본다
@@ -114,8 +122,8 @@ LEVELS: dict[int, LevelSpec] = {
                 {"if": "max_speed > 60", "multiply_by": "0.3"},
             ]
         },
-        min_counts={LEFT_TURN_SIGNALIZED: 2},
-        max_counts={LEFT_TURN_UNKNOWN: 0, QUIET_LEFT: QUIET_LEFT_MAX_L1 + 1, U_TURN: 0, ROUNDABOUT: 0},
+        min_counts=L2_REQUIRED,
+        max_counts={LEFT_TURN_UNKNOWN: 0, QUIET_LEFT: QUIET_LEFT_MAX_L1 + 1, **dict.fromkeys(BEYOND_L2, 0)},
         zone_factors=AVOID_ZONES,
         rank_keys=RANK_L2,
     ),
@@ -130,7 +138,8 @@ LEVELS: dict[int, LevelSpec] = {
             ]
         },
         max_counts={LEFT_TURN_UNKNOWN: 0, QUIET_LEFT: QUIET_LEFT_MAX_L1 + 2, U_TURN: 1},
-        min_distinct_skills=2,
+        min_counts=L2_REQUIRED,
+        min_any=((BEYOND_L2, 1),),
         zone_factors=MILD_ZONES,
         rank_keys=RANK_L3,
     ),
@@ -196,9 +205,9 @@ SMALL_ROUNDABOUT_RADIUS_M = 20
 ROUNDABOUT_EXIT_M = 30  # 구성 순환의 내비 경유지 W1을 회전교차로 진출 후 이만큼 지난 점에 둔다
 # 같은 회전교차로로 들어온 팔과 나간 팔의 방위(중심에서 본) 차가 이보다 작으면 한 바퀴 돌아 나온 것(사실상 유턴)으로 보고 세지 않는다
 ROUNDABOUT_SAME_ARM_DEG = 45
-# 순위 키 자리: 소형 회전교차로를 지나는 코스는 신호 좌회전 키 다음(연구 5.2), 다차로 회전교차로를 지나는 코스는 같은 위반 안 맨 앞 키로 뒤로
-SMALL_ROUNDABOUT_RANK = ("small_roundabout", "after", "no_signal_left")
-MULTI_LANE_ROUNDABOUT_RANK = ("multi_lane_roundabout", "before", "no_signal_left")
+# 순위 키 자리: 소형 회전교차로를 지나는 코스는 신호 좌회전 하한 키 다음(연구 5.2), 다차로 회전교차로를 지나는 코스는 같은 위반 안 맨 앞 키로 뒤로
+SMALL_ROUNDABOUT_RANK = ("small_roundabout", "after", "min_shortage")
+MULTI_LANE_ROUNDABOUT_RANK = ("multi_lane_roundabout", "before", "min_shortage")
 # D 2단계 연습 구역(engine.Features.practice_zones, data/practice_zones_korea.json): 2단계 조건 충족 후보가 0개일 때만 요청 좌표
 # PRACTICE_ZONE_MAX_M 안에서 구성 순환이 PRACTICE_ZONE_MIN_LOOPS개 이상인 가장 가까운 격자 칸 중심으로 구성기를 한 번 더 돌린다.
 # 3km: 시작점까지는 사용자가 1단계 수준으로 운전해 가야 한다(연습 장소 접근 반경 places.RADIUS_M과 같다, README 3장 D)
@@ -211,9 +220,9 @@ PRACTICE_ZONE_MIN_LOOPS = 3
 class Violation:
     """단계 조건에서 벗어난 내용. 사용자 문장은 user_message가 따로 만든다(기계용 값과 섞지 않는다)."""
 
-    kind: str  # "max" | "min" | "distinct"
-    skill: str | None  # distinct면 None
-    count: int  # 실제 횟수(distinct면 기술 종류 수)
+    kind: str  # "max" | "min" | "any" | "distinct"
+    skill: str | None  # any면 묶음의 기술을 "|"로 이은 값, distinct면 None
+    count: int  # 실제 횟수(any면 묶음 합계, distinct면 기술 종류 수)
     limit: int  # 조건 값
 
     @property
@@ -243,6 +252,10 @@ def violations(
         n = skill_counts.get(skill, 0)
         if n < need:
             out.append(Violation("min", skill, n, need))
+    for skills, need in spec.min_any:
+        n = sum(skill_counts.get(skill, 0) for skill in skills)
+        if n < need:
+            out.append(Violation("any", "|".join(skills), n, need))
     for kind, limit in spec.max_road_stretches.items() if road_stretches is not None else ():
         n = road_stretches.get(kind, 0)
         if n > limit:
@@ -257,7 +270,7 @@ def violations(
 def user_message(v: Violation) -> str | None:
     """초보 운전자에게 보여줄 짧은 문장. 운전에 필요한 것(유턴·회전교차로·큰길 구간)만 말한다.
 
-    단계 조건을 못 채웠다는 엔진 사정(신호 좌회전 부족, 기술 종류 부족, 우회전·신호 좌회전이 많음)은 문장으로 내지 않는다
+    단계 조건을 못 채웠다는 엔진 사정(신호 좌회전 부족, 2단계에 없는 기술 없음, 기술 종류 부족, 우회전·신호 좌회전이 많음)은 문장으로 내지 않는다
     (코스 debug.violations에 남는다). 신호등 정보 없는 좌회전(한적한 길의 좌회전 포함)은 단계와 상관없이 따로 알린다
     (engine.route_warnings).
     """

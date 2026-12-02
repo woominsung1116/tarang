@@ -608,18 +608,55 @@ def test_start_offset_over_1km_is_said_in_km_and_stays_approximate(offset, text)
     assert engine.course_json(far, 1, 35.0, 129.0, [], None)["warnings"] == [f"코스는 지금 위치에서 {text} 떨어진 곳에서 시작해요"]
 
 
-def test_level3_prefers_courses_with_a_signalized_left_or_big_road_among_strict_ones():
-    """3단계(기술 조합): 조건 충족 코스끼리는 신호 좌회전(이나 큰길 구간)이 든 코스가 우회전 + 한적한 좌회전뿐인 코스보다 먼저다."""
-    signal = SignalIndex([list(turn_point(1))])
-    plain = make_gh_path([2, 2], distance=3000)  # 기술 1종 → 3단계 위반(비교용)
-    with_signal_left = make_gh_path([2, -2, 2], distance=5000)  # 회전 1이 신호 좌회전
+def level3_candidate(seed: int, signs: list[int], distance: int = 4500) -> engine.Candidate:
+    """좌회전(sign -2)이 모두 신호 좌회전인 3단계 후보. seed마다 경로가 다르다(select가 같은 경로를 하나로 줄이지 않게)."""
+    signal = SignalIndex([[turn_point(i)[0], turn_point(i)[1] + 0.002 * seed] for i, sign in enumerate(signs) if sign == -2])
+    return engine.score(engine.LEVELS[3], seed, engine.analyze(east(make_gh_path(signs, distance=distance), seed), signal))
+
+
+def test_level3_fallback_ranks_by_closeness_and_keeps_the_level2_base_first():
+    """3단계 조건에 딱 맞는 코스(신호 좌회전 2회 이상 + 유턴·회전교차로)가 늘 먼저다. 없으면 조건에 가까운 순이고, 벗어난 정도가 같으면
+    2단계 조건(신호 좌회전 2회)을 채운 코스가 신호 좌회전이 모자란 코스보다 먼저다: 대체 코스가 2단계보다 쉬워 보이지 않게."""
     spec = engine.LEVELS[3]
-    a = engine.score(spec, 0, engine.analyze(with_signal_left, signal))
-    quiet = engine.analyze(make_gh_path([2, -2, 2, 2], distance=3000), SignalIndex([]))
-    quiet = dataclasses.replace(quiet, maneuvers=[dataclasses.replace(m, quiet=True) if m.skill == "LEFT_TURN_UNKNOWN" else m for m in quiet.maneuvers])
-    b = engine.score(spec, 1, quiet)
-    assert not a.violations and not b.violations and engine.score(spec, 2, engine.analyze(plain, signal)).violations
-    assert [c.seed for c in engine.select(spec, [b, a], 2)] == [0, 1]  # 더 길어도 신호 좌회전이 든 코스가 먼저
+    strict = level3_candidate(0, [2, -2, -2, -98])
+    base_only = level3_candidate(1, [2, -2, -2, 2], distance=6000)  # 2단계 조건만(벗어남 1). 길어도 먼저다
+    extra_only = level3_candidate(2, [2, -2, -98, 2])  # 신호 좌회전 1 + 유턴(벗어남 1)
+    easy = level3_candidate(3, [2, -2, 2, 2])  # 신호 좌회전 1 + 우회전(벗어남 2): 지금까지 3단계 조건 충족이던 코스
+    rights = level3_candidate(4, [2, 2, 2, 2])  # 우회전뿐(벗어남 3)
+    assert not strict.violations
+    assert [engine.fallback_cost(c) for c in (base_only, extra_only, easy, rights)] == [1, 1, 2, 3]
+    assert [c.seed for c in engine.select(spec, [rights, easy, extra_only, base_only, strict], 5)] == [0, 1, 2, 3, 4]
+    # 딱 맞는 코스가 있으면 그것만 낸다. 없으면 가까운 순으로 채운다(빈 응답보다 낫다)
+    assert [c.seed for c in engine.choose_plain(spec, [rights, easy, extra_only, base_only, strict], 3)[0]] == [0]
+    assert [c.seed for c in engine.choose_plain(spec, [rights, easy, extra_only, base_only], 3)[0]] == [1, 2, 3]
+
+
+def test_level3_fallback_still_avoids_the_harder_violations_first():
+    """벗어난 정도는 가중 위반(FALLBACK_WEIGHTS) 그대로다: 큰길과 만나는 비보호 좌회전이 든 코스는 신호 좌회전이 모자란 코스 뒤다."""
+    spec = engine.LEVELS[3]
+    short = level3_candidate(2, [2, -2, -98, 2])  # 신호 좌회전 1 + 유턴(가중 1)
+    a = engine.analyze(make_gh_path([2, -2, -2, -98, -2], distance=4500), SignalIndex([list(turn_point(1)), list(turn_point(2))]))
+    unknown_left = engine.score(spec, 1, a)  # 신호 좌회전 2 + 유턴 + 신호 정보 없는 좌회전 1(가중 4)
+    assert [(v.kind, v.skill) for v in unknown_left.violations] == [("max", "LEFT_TURN_UNKNOWN")]
+    assert [engine.fallback_cost(c) for c in (short, unknown_left)] == [1, 4]
+    assert [c.seed for c in engine.select(spec, [unknown_left, short], 2)] == [2, 1]
+
+
+def test_level3_response_without_a_strict_course_is_the_closest_ones_with_a_debug_note():
+    """조건에 딱 맞는 코스가 없는 지역: 빈 응답이 아니라 가까운 순서의 대체 코스. 조건을 못 채웠다는 말은 사용자 문장(warnings·dataNotes)이
+    아니라 debug에만 남는다."""
+    paths = {
+        0: make_gh_path([2, -2, 2, 2], distance=4500),  # 신호 좌회전 1
+        1: east(make_gh_path([2, -2, -2, 2], distance=4400), 1),  # 신호 좌회전 2(2단계 조건)
+    }
+    signals = SignalIndex([list(turn_point(1)), list(turn_point(2)), [turn_point(1)[0], turn_point(1)[1] + 0.002], [turn_point(2)[0], turn_point(2)[1] + 0.002]])
+    body = run(paths, level=3, signals=signals)
+    assert [c["debug"]["seed"] for c in body["courses"]] == [1, 0]
+    top = body["courses"][0]
+    assert top["skillCounts"]["LEFT_TURN_SIGNALIZED"] == 2 and top["warnings"] == []
+    assert top["debug"]["violations"] == [{"kind": "any", "skill": "U_TURN|ROUNDABOUT", "count": 0, "limit": 1}]
+    assert "3단계 조건에 딱 맞는 코스가 없어 가장 가까운 코스를 골랐어요" in top["debug"]["notes"]
+    assert body["dataNotes"] == []
 
 
 def test_course_carries_facilities_only_when_a_store_is_given():

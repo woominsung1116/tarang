@@ -151,7 +151,7 @@ def test_school_zone_maneuver_is_inserted_in_order():
 
 
 def test_school_zone_is_not_a_practice_skill_for_levels():
-    v = violations(LEVELS[3], {"RIGHT_TURN": 3, SCHOOL_ZONE: 1})
+    v = violations(LEVELS[4], {"RIGHT_TURN": 3, SCHOOL_ZONE: 1})  # 기술 2종 이상은 4단계 조건이다
     assert [x.kind for x in v] == ["distinct"]
 
 

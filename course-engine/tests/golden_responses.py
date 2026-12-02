@@ -9,7 +9,8 @@
 - 출발지 ORIGINS 4곳(금정구 도로 레이어 안) × 1–3단계 count 5, 부산대 focus·목표 경로 분해·목표 코스. 골든에 코스 3개 이상인 칸,
   구성 순환(destination)이 뽑힌 칸, 3단계 200 칸이 든다(test_golden_responses.py가 본다).
 
-골든 파일(tests/fixtures/golden_switches_off.json)은 선택 레이어·스위치를 더하기 전 운영 코드로 만든다. 다시 만들기:
+골든 파일(tests/fixtures/golden_switches_off.json)은 선택 레이어·스위치를 더하기 전 운영 코드로 만든다(단계 조건을 일부러 바꾼
+커밋은 그 코드로 다시 만들고, 바뀐 칸이 그 단계뿐인지 본다: test_golden_responses.py 머리말). 다시 만들기:
   git archive <커밋> course-engine | tar -x -C <빈 폴더>
   PYTHONPATH=<빈 폴더>/course-engine uv run python tests/golden_responses.py --write
 (PYTHONPATH가 그 커밋의 tarang_course를 먼저 읽게 한다. 찍히는 tarang_course 경로로 확인한다.) 녹화를 늘리려면(로컬 GraphHopper만,

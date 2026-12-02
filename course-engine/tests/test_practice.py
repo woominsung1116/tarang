@@ -89,7 +89,7 @@ def test_chains_carry_one_way_lanes_and_lane_change():
 def test_lane_change_rank_key_sits_before_big_road_within_the_same_violations():
     spec = levels.LEVELS[3].with_rank_key(*levels.MULTI_LANE_RANK)
     i = spec.rank_keys.index("lane_change")
-    assert spec.rank_keys[i - 1 : i + 2] == ("no_signal_left", "lane_change", "no_big_road")
+    assert spec.rank_keys[i - 1 : i + 2] == ("min_shortage", "lane_change", "no_big_road")
     assert levels.LEVELS[3].rank_keys == levels.RANK_L3  # 끄면 그대로
     plain = engine.score(spec, 0, analyze(make_gh_path([2, 2, -2], distance=4500), SignalIndex([])))
     lane = dataclasses.replace(plain, seed=1, analysis=dataclasses.replace(plain.analysis, path=north_line(0, 3)), features={"laneChangeM": 400})
@@ -144,7 +144,7 @@ def test_roundabout_passes_skip_a_full_circle_back_out_the_same_arm():
 
 def test_multi_lane_roundabout_goes_back_only_within_the_same_violations():
     spec = levels.LEVELS[3].with_rank_key(*levels.MULTI_LANE_ROUNDABOUT_RANK).with_rank_key(*levels.SMALL_ROUNDABOUT_RANK)
-    assert spec.rank_keys[3:6] == ("multi_lane_roundabout", "no_signal_left", "small_roundabout")
+    assert spec.rank_keys[3:6] == ("multi_lane_roundabout", "min_shortage", "small_roundabout")
     base = engine.score(spec, 0, analyze(make_gh_path([2, 2, -2], distance=4500), SignalIndex([])))
     multi = dataclasses.replace(base, seed=1, analysis=dataclasses.replace(base.analysis, path=north_line(0, 5)), features={"multiLaneRoundabouts": 1})
     small = dataclasses.replace(base, seed=2, analysis=dataclasses.replace(base.analysis, path=north_line(0, 3)), features={"smallRoundabouts": 1})

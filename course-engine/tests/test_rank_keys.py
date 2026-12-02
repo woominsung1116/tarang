@@ -34,7 +34,8 @@ def test_every_level_names_only_known_rank_keys():
 
 
 def head_sort_key(spec, focus):
-    """정렬 키 표를 쓰기 전 engine.select의 정렬 튜플(main HEAD 그대로 옮겨 고정). 표가 이것과 같은 순서를 내는지 본다.
+    """정렬 키 표를 쓰기 전 engine.select의 정렬 튜플(옮겨 고정. 3단계 자리만 2026-12-02 규칙: 신호 좌회전 하한에서 모자란 수가
+    신호 좌회전 유무를 대신한다). 표가 이것과 같은 순서를 내는지 본다.
     시설 순위 보탬은 HEAD의 c.facility_rank가 지금 c.features["facility"]로 옮겨 갔다(값은 같다)."""
     avoid_school = float(spec.zone_factors.get(SCHOOL_ZONES, "1")) < 1
     easy_first = spec.level == 1
@@ -45,17 +46,20 @@ def head_sort_key(spec, focus):
     def lefts(c):
         return c.analysis.skill_counts.get(LEFT_TURN_UNKNOWN, 0) + c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED, 0)
 
-    def plain_for_level3(c):
-        if spec.level != 3 or c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED):
+    def level3_shape(c):
+        """3단계: 신호 좌회전 하한(2단계 조건)에서 모자란 수 → 신호 좌회전도 큰길 구간도 없는 코스가 뒤."""
+        if spec.level != 3:
             return 0
+        signal_lefts = c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED, 0)
         road = c.analysis.road
-        return 1 if road is not None and any(road.stretches.get(k, 0) for k in (WIDE_ROAD, MAJOR_ROAD)) else 2
+        big = road is not None and any(road.stretches.get(k, 0) for k in (WIDE_ROAD, MAJOR_ROAD))
+        return max(2 - signal_lefts, 0), 0 if signal_lefts or big else 1
 
     return lambda c: (
         engine.fallback_cost(c),
         c.penalty,
         engine.missing_focus(c, focus),
-        plain_for_level3(c),
+        level3_shape(c),
         (engine.school_entries(c) > 0) if easy_first else 0,
         lefts(c) if easy_first else 0,
         turns(c) > engine.EASY_TURNS if easy_first else 0,
@@ -118,15 +122,21 @@ def test_with_rank_key_needs_its_anchor():
         levels.LEVELS[1].with_rank_key(*levels.MULTI_LANE_RANK)  # 1단계에는 큰길 구간 키가 없다: 조용히 무시하지 않는다
 
 
-def test_level3_keeps_signal_left_then_big_road_then_plain():
+def test_level3_keeps_the_signal_left_floor_then_big_road_then_plain():
     spec = levels.LEVELS[3]
     plain = cand(3, 0, [2, 2])
     big = cand(3, 1, [2, 2], **{WIDE_ROAD: 1})
-    signal = engine.Candidate(2, dataclasses.replace(plain.analysis, skill_counts={**plain.analysis.skill_counts, LEFT_TURN_SIGNALIZED: 1}), [])
-    signal_big = dataclasses.replace(signal, seed=3, analysis=dataclasses.replace(big.analysis, skill_counts=signal.analysis.skill_counts))
-    order = sorted([plain, big, signal, signal_big], key=lambda c: tuple(engine.RANK_KEYS[k](c, spec, frozenset()) for k in ("no_signal_left", "no_big_road")))
-    # 신호 좌회전이 있으면 큰길 구간 여부를 보지 않는다(예전 plain_for_level3와 같은 세 층)
-    assert [c.seed for c in order] == [2, 3, 1, 0]
+
+    def with_signal_lefts(c, seed, n):
+        return dataclasses.replace(c, seed=seed, analysis=dataclasses.replace(c.analysis, skill_counts={**c.analysis.skill_counts, LEFT_TURN_SIGNALIZED: n}))
+
+    signal, signal_big, floor = with_signal_lefts(plain, 2, 1), with_signal_lefts(big, 3, 1), with_signal_lefts(plain, 4, 2)
+    key = lambda c: tuple(engine.RANK_KEYS[k](c, spec, frozenset()) for k in ("min_shortage", "no_big_road"))  # noqa: E731
+    # 신호 좌회전 하한(2단계 조건 2회)을 채운 코스 → 1회 모자란 코스 → 신호 좌회전이 없는 코스. 신호 좌회전이 있으면 큰길 구간 여부를
+    # 보지 않고, 없으면 큰길 구간이 든 코스가 먼저다
+    assert [c.seed for c in sorted([plain, big, signal, signal_big, floor], key=key)] == [4, 2, 3, 1, 0]
+    assert [engine.min_shortage(c, spec) for c in (floor, signal, plain)] == [0, 1, 2]
+    assert engine.min_shortage(floor, levels.LEVELS[1]) == 0  # 하한이 없는 단계는 늘 0
 
 
 def test_precomputed_values_live_in_candidate_features():

@@ -283,7 +283,8 @@ def school_entries(c: Candidate) -> int:
 
 # 조건에 딱 맞는 코스가 없을 때 대체 코스를 고르는 위반 가중치(초보에게 위험한 정도). 없는 종류는 1.
 # 유턴·큰길과 만나는 비보호 좌회전·회전교차로(한 번의 조작이 어렵다) 4 > 큰길 구간(빠르고 넓은 길을 달린다) 2 >
-# 신호 좌회전 초과·한적한 좌회전 초과·기술 수 부족 1. 근거: 광주 상무 1단계에서 유턴 등을 무조건 먼저 피하는 순서(이전 규칙)는
+# 신호 좌회전 초과·한적한 좌회전 초과·하한 부족(신호 좌회전, 3단계의 2단계에 없는 기술)·기술 수 부족 1.
+# 근거: 광주 상무 1단계에서 유턴 등을 무조건 먼저 피하는 순서(이전 규칙)는
 # 유턴 1 + 넓은 길 1구간(가중 6) 대신 신호 좌회전 5곳 + 넓은 길 2구간(가중 7)을 골랐다. 좌회전 3번 더와 큰길 1구간 더가 유턴 1번보다 가볍지 않다
 FALLBACK_WEIGHTS = {U_TURN: 4, LEFT_TURN_UNKNOWN: 4, ROUNDABOUT: 4, MAJOR_ROAD: 2, WIDE_ROAD: 2, FAST_ROAD: 2}
 
@@ -304,6 +305,12 @@ def missing_focus(c: Candidate, focus: frozenset[str]) -> int:
     return sum(1 for skill in focus if not c.analysis.skill_counts.get(skill))
 
 
+def min_shortage(c: Candidate, spec: LevelSpec) -> int:
+    """단계가 기술마다 요구하는 횟수(spec.min_counts)에서 모자란 합계. 3단계의 min_counts는 2단계 조건(levels.L2_REQUIRED)이라,
+    0이면 2단계 조건을 채운 코스다."""
+    return sum(max(need - c.analysis.skill_counts.get(skill, 0), 0) for skill, need in spec.min_counts.items())
+
+
 def _turns(c: Candidate) -> int:
     return sum(1 for m in c.analysis.maneuvers if m.skill != SCHOOL_ZONE)
 
@@ -322,9 +329,10 @@ RANK_KEYS: dict[str, Any] = {
     "fallback_cost": lambda c, spec, focus: fallback_cost(c),
     "penalty": lambda c, spec, focus: sum(v.amount for v in rank_violations(c)),
     "missing_focus": lambda c, spec, focus: missing_focus(c, focus),
-    # 3단계(기술 조합다운 정도): 신호 좌회전이 든 코스 → 큰길 구간(편도 3차로 이상·제한속도 모르는 간선)이 든 코스 → 나머지.
-    # 신호 좌회전이 있으면 큰길 여부를 보지 않는다
-    "no_signal_left": lambda c, spec, focus: 0 if c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED) else 1,
+    # 3단계: 벗어난 정도(가중 위반·위반 합계)가 같으면 2단계 조건(신호 좌회전 하한)을 채운 코스 → 덜 모자란 코스. 신호 좌회전 1 +
+    # 유턴(벗어남 1)이 신호 좌회전 2(벗어남 1)를 앞서면 대체 코스가 2단계보다 쉬워 보인다(2026-12-02 운영 UX 스튜디오).
+    # 그다음 큰길 구간(편도 3차로 이상·제한속도 모르는 간선)이 든 코스 → 나머지. 신호 좌회전이 있으면 큰길 여부를 보지 않는다
+    "min_shortage": lambda c, spec, focus: min_shortage(c, spec),
     "no_big_road": lambda c, spec, focus: 0 if c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED) or _big_road(c) else 1,
     # 1단계: 어린이보호구역을 지나지 않는 코스가 먼저(21곳 실측: 강남역 1위만 바뀌고 나빠진 곳 없음) → 좌회전이 적은 코스
     # → 회전 EASY_TURNS(4)곳 이하인 단순한 순환(우회전만으로 도는 블록 한 바퀴가 1단계에 가장 맞다) → EASY_RANGE_M(1.0–1.7km) → 회전이 적은 코스
