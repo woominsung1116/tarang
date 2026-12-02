@@ -134,3 +134,4 @@ uv run python scripts/measure_layer_samples.py                         # 표본 
 6. OSM 횡단보도 `signals`가 null인 것(17,465)은 신호 유무를 모른다. "신호 없는 횡단보도"는 false인 것만이다.
 7. 주차장 좌표는 대표점이지 출입구가 아니다. OSM `parking_entrance`는 7,153개뿐이다.
 8. 회전교차로는 OSM에 그려진 것만(2,042)이고, 전국 통합 공공데이터는 없다.
+9. 하천 둔치 주차장(연습 장소 레이어 `nameFrom: river`, `scripts/build_practice_places.py`의 공원·하천 옆 주차장)은 장마철·호우·홍수 특보 때 지자체가 침수 통제로 닫는다. 이 통제 정보는 어느 레이어에도 없고(운영 시간도 모른다, `openNow` null), 서버는 둔치 주차장을 닫힌 곳으로 거르지 못한다. 앱·코칭은 비 오는 날 둔치 주차장 안내를 조심해야 한다.

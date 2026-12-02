@@ -21,7 +21,7 @@ from tarang_course.engine import Features, Layers
 from tarang_course.facilities import PathHit, PointLayer
 from tarang_course.geo import SignalIndex
 from tarang_course.graphhopper import GraphHopperClient
-from tarang_course.server import LAYERS, SWITCHES, ServerLayers, Settings, create_app
+from tarang_course.server import LAYERS, SWITCHES, Settings, create_app
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 COMPOSE_LINE = re.compile(r"^\s+(TARAANG_[A-Z0-9_]+):\s*(.*?)\s*$")
@@ -46,10 +46,8 @@ def test_every_layer_setting_is_in_the_table_once():
     assert len(settings) == len(set(settings))
     path_fields = {f.name for f in fields(Settings) if f.name.endswith(("_file", "_dir")) and f.name != "tiles_file"}
     assert set(settings) == path_fields  # 경로 설정은 모두 표에 있다(지도 타일은 레이어가 아니라 파일 전달)
-    # 표가 엔진 묶음(Layers)과 서버 전용 묶음(ServerLayers)의 모든 칸을 채우고, 두 묶음의 칸 이름은 겹치지 않는다
-    engine_slots, server_slots = {f.name for f in fields(Layers)}, {f.name for f in fields(ServerLayers)}
-    assert not engine_slots & server_slots
-    assert {spec.into for spec in LAYERS} == engine_slots | server_slots
+    # 표가 레이어 묶음(Layers)의 모든 칸을 채운다
+    assert {spec.into for spec in LAYERS} == {f.name for f in fields(Layers)}
 
 
 @pytest.mark.parametrize("spec", [s for s in LAYERS if s.optional], ids=lambda s: s.setting)
@@ -80,7 +78,10 @@ def test_switch_table_is_the_single_source_of_switches():
 
 def test_switches_that_need_a_layer_fail_without_it():
     needs = {switch: spec.setting for spec in LAYERS for switch in spec.required_by}
-    assert needs == {"facility_ranking": "facilities_dir", "roundabout_practice": "facilities_dir", "practice_zones": "practice_zones_file"}
+    assert needs == {
+        "facility_ranking": "facilities_dir", "roundabout_practice": "facilities_dir", "practice_zones": "practice_zones_file",
+        "practice_place_courses": "practice_places_file", "wide_road_national": "speed_roads_file",
+    }  # fmt: skip
     for switch, setting in needs.items():
         with pytest.raises(ValueError, match=f"TARAANG_{setting.upper()}"):
             Settings(**{switch: True})

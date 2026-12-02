@@ -1,63 +1,35 @@
-"""1단계 연습 장소 추천(GET /v1/practice-places, 계약 tarang-android/ARCHITECTURE.md 4.4). 코스(경로)가 아니라 장소다.
+"""1단계 연습 장소 레이어(data/practice_places_korea.json, scripts/build_practice_places.py, 선택 레이어 TARAANG_PRACTICE_PLACES_FILE).
 
-레이어: data/practice_places_korea.json(scripts/build_practice_places.py, 선택 레이어 TARAANG_PRACTICE_PLACES_FILE). 근거·규칙은
-../docs/research/PRACTICE_PLACES_20261201.md 5.6.
+1단계 "연습 장소에서 시작하는 후보"(engine.place_start_candidates, 스위치 practice_place_courses)가 쓴다. 장소 목록 엔드포인트는 없다
+(2026-12-02 사용자 결정: 주차장은 1단계 코스 생성 안에서만 쓴다). 근거·규칙은 ../docs/research/PRACTICE_PLACES_20261201.md 5.6, README 3-3장.
 
-고르기: 요청 좌표 RADIUS_M 안 → 평면 주차장 먼저(지하는 다음 메뉴, 문서 4장) → 지금 운영 중(KST, 모름은 뒤로, 닫힘은 그 뒤) →
-무료 → 면수 큰 순(모름은 뒤로) → 가까운 순. 가는 길은 내비로 가고 도착해서 연습한다(README 3-3): 앞 APPROACH_CHECKS곳만 출발지에서
-입구(없으면 장소 점)까지 단계 맞춤 경로 모델(engine.level_route_model, 코스와 같은 좌회전 벌점·금지 회전 거르기)로 경로를 받아
-1단계 조건(levels.violations)을 세고, 그 안에서 위반 있는 접근을 뒤로 보낸다(검사하지 않은 곳은 그 뒤, approach null). 운전자가
-알아야 할 위반이 있으면 warnings에 한 줄(APPROACH_WARNING)만 준다. 검사하지 못한 접근(경로 엔진 무응답·마감·경로 없음·금지 회전)은
-null이고 그 결과는 캐시하지 않는다(Recommendation.complete). 검사한 접근이 모두 경로 엔진 무응답이면 UpstreamUnavailable(서버 503).
+여기에는 읽기·검증(_place, 어기면 기동 실패), 반경 조회(near), 추천 순서(ranked: 평면 → 1km 안 → 운영 중 → 무료 → 면수 → 가까운 순),
+코스가 쓸 장소 고르기(course_places)가 있다.
 """
 
-import asyncio
 import json
-import logging
 import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import engine
-from .engine import Features, Layers, NoCourse
 from .geo import haversine
-from .graphhopper import RouteNotFound, UpstreamUnavailable  # noqa: F401 (scripts/measure_practice_places.py가 places.RouteNotFound를 쓴다)
-from .levels import LEVELS
-
-log = logging.getLogger("tarang_course")
 
 LAYER_NAME = "practice_places"
 SUPPORTED_VERSIONS = (1,)  # 이 서버가 읽는 형식(scripts/build_practice_places.FORMAT_VERSION)
 SURFACE, UNDERGROUND = "surface_lot", "underground_lot"
 RADIUS_M = 3000  # 가설값(문서 5.6)
-# 접근 경로를 검사하는 상위 후보 수(응답당 GraphHopper 요청 상한). 21곳 실측에서 접근 93%가 1단계 위반이라(README 3-3) 고르는 기준이
-# 아니라 안내로만 쓴다: 앞 두 곳만 본다
-APPROACH_CHECKS = 2
-MAX_PLACES = 5  # 응답 places 상한(limit 상한). 이만큼 만들어 캐시하고 응답 때 limit만큼 자른다
-CACHE_TTL_S = 60.0  # 장소 응답 캐시 상한(openNow가 시각에 따라 바뀐다)
-# 접근에 운전자가 알아야 할 위반(큰길·빠른 길·비보호 좌회전·유턴·회전교차로)이 있을 때 warnings 한 줄. README 3장 "사용자 문장"
-APPROACH_WARNING = "가는 길에 큰길이나 어려운 회전이 있어요"
-# 1단계 맞춤 모델로 갈 길이 없을 때(경로 없음, 받은 경로가 확인된 금지 회전을 한다): 위반으로 보고 이 한 줄을 준다
-APPROACH_UNKNOWN_WARNING = "가는 길에 어려운 구간이 있을 수 있어요"
+SAME_ENTRY_M = 50  # course_places: 들어가는 자리가 이 거리 안이면 같은 곳으로 보고 한 번만 쓴다
 NEAR_BAND_M = 1000  # 이 거리 안의 장소가 면수·운영·무료보다 먼저다(처음 운전하는 사람을 먼 큰 곳으로 보내지 않는다)
-NAME_MAX = HOURS_MAX = 60  # 이름·운영 시간 글자 수 상한(ARCHITECTURE.md 4.4, 빌드가 지킨다)
-ID_RE = re.compile(r"pp-[A-Za-z0-9_-]{1,61}")  # ARCHITECTURE.md 4.4 id 형식(64자 이하)
+NAME_MAX = HOURS_MAX = 60  # 이름·운영 시간 글자 수 상한(빌드가 지킨다. 이름은 사용자 문장에 들어간다)
+ID_RE = re.compile(r"pp-[A-Za-z0-9_-]{1,61}")  # id 형식(64자 이하, 코스 debug.practicePlace.id)
 CAPACITY_RANGE = (1, 100_000)
 KST = ZoneInfo("Asia/Seoul")
-STD_ATTRIBUTION = "공공데이터포털(data.go.kr) 전국주차장정보표준데이터"
-OSM_ATTRIBUTION = "© OpenStreetMap contributors (ODbL)"
 KOREA = (33.0, 39.0, 124.0, 132.0)
 CELL_DEG = 0.05
 REQUIRED_FIELDS = ("id", "name", "kind", "lat", "lon", "entranceLat", "entranceLon", "capacity", "free", "schedule", "hours", "sources")
-LEVEL = LEVELS[1]
-
-
-class NoPlace(NoCourse):
-    """반경 안에 장소가 없다(서버는 404 NO_PLACE)."""
 
 
 @dataclass(frozen=True)
@@ -73,11 +45,22 @@ class Place:
     schedule: tuple  # [평일, 토요일, 공휴일]: [시작, 종료] | "closed" | None
     hours: str | None
     sources: tuple[str, ...]
+    # 평면 주차장 면에서 가장 가까운 자동차 도로 점(빌드 drive_in_point, 선택 칸 driveInLat·driveInLon). 응답에는 싣지 않는다
+    drive_in: tuple[float, float] | None = None
+    # 주차장 안 통로 순환(빌드 aisle_loop, 선택 칸 aisleLoop): ((lat, lon), …) 들어가는 자리에서 시작해 들어가는 자리로 돌아온다, 길이 m
+    aisle_path: tuple = ()
+    aisle_m: int | None = None
 
     @property
     def target(self) -> tuple[float, float]:
         """접근 경로의 끝: 입구가 있으면 입구."""
         return self.entrance or (self.lat, self.lon)
+
+    @property
+    def course_entry(self) -> tuple[float, float] | None:
+        """1단계 장소 시작 코스가 들어가는 자리: 입구(OSM parking_entrance), 없으면 들어가는 자리(driveIn). 둘 다
+        없으면 None(그 장소로는 코스를 만들지 않는다)."""
+        return self.entrance or self.drive_in
 
 
 class PracticePlaces:
@@ -95,6 +78,33 @@ class PracticePlaces:
 
     def __len__(self) -> int:
         return len(self.items)
+
+    def ranked(self, lat: float, lon: float, now: datetime | None = None) -> list[tuple[float, Place]]:
+        """반경 RADIUS_M 안 장소를 추천 순(_rank)으로. now(없으면 지금 KST)는 운영 중 판단에 쓴다. course_places가
+        쓰는 추천 순서의 단일 출처."""
+        now = now or now_kst()
+        return sorted(self.near(lat, lon, RADIUS_M), key=lambda dp: _rank(dp[0], dp[1], now))
+
+    def course_places(
+        self, lat: float, lon: float, n: int, now: datetime | None = None, radius_m: float = RADIUS_M, nearest: bool = False
+    ) -> list[Place]:
+        """1단계 코스가 쓰는 장소(engine.place_start_candidates): radius_m 안에서 평면 주차장이고 지금 닫혀 있지 않고 들어가는 자리
+        (course_entry)가 있는 곳 n곳. 순서는 nearest면 가까운 순, 아니면 추천 순(ranked). 지하는 다음 메뉴라(연구 문서 4장) 1단계
+        코스로 보내지 않고, 닫힌 곳에서 "먼저 연습하세요"라고 하지 않는다."""
+        now = now or now_kst()
+        found = self.near(lat, lon, radius_m)
+        order = sorted(found, key=lambda dp: (dp[0], dp[1].id)) if nearest else sorted(found, key=lambda dp: _rank(dp[0], dp[1], now))
+        out: list[Place] = []
+        for _, p in order:
+            if p.kind != SURFACE or open_now(p.schedule, now) is False or p.course_entry is None:
+                continue
+            # 같은 자리 두 번 보지 않는다: 들어가는 자리가 앞서 고른 곳과 SAME_ENTRY_M 안이면(같은 주차장이 표준·공원 행으로 둘 있는 경우 등) 건너뛴다
+            if any(haversine(*p.course_entry, *q.course_entry) <= SAME_ENTRY_M for q in out):
+                continue
+            out.append(p)
+            if len(out) == n:
+                break
+        return out
 
     def near(self, lat: float, lon: float, radius_m: float) -> list[tuple[float, Place]]:
         ci, cj = self._cell(lat, lon)
@@ -133,7 +143,7 @@ def plain_text(text: str) -> str:
 
 
 def _place(raw: dict) -> Place:
-    """레이어 행 하나 → Place. 계약(ARCHITECTURE.md 4.4)을 어기면 ValueError(기동 실패): id 형식, 이름 1–NAME_MAX자, hours str|None
+    """레이어 행 하나 → Place. 레이어 계약을 어기면 ValueError(기동 실패): id 형식, 이름 1–NAME_MAX자, hours str|None
     NAME_MAX자 이하, free bool|None, 면수 정수 1–100,000|None, 입구는 둘 다 null이거나 둘 다 한국 범위. 이름·hours는 plain_text로 거른다."""
     pid = raw["id"]
     if not (isinstance(pid, str) and ID_RE.fullmatch(pid)):
@@ -160,11 +170,31 @@ def _place(raw: dict) -> Place:
     if (e_lat, e_lon) != (None, None) and not _in_korea(e_lat, e_lon):
         raise ValueError(f"입구는 둘 다 null이거나 둘 다 한국 범위 안: {pid}")
     entrance = None if e_lat is None else (float(e_lat), float(e_lon))
+    d_lat, d_lon = raw.get("driveInLat"), raw.get("driveInLon")  # 선택 칸(없는 옛 파일은 None)
+    if (d_lat, d_lon) != (None, None) and not _in_korea(d_lat, d_lon):
+        raise ValueError(f"들어가는 자리는 둘 다 null이거나 둘 다 한국 범위 안: {pid}")
+    drive_in = None if d_lat is None else (float(d_lat), float(d_lon))
+    aisle_path, aisle_m = _aisle(raw.get("aisleLoop"), pid)
     capacity = raw["capacity"]
     if capacity is not None and not (type(capacity) is int and CAPACITY_RANGE[0] <= capacity <= CAPACITY_RANGE[1]):
         raise ValueError(f"capacity는 {CAPACITY_RANGE[0]}–{CAPACITY_RANGE[1]:,} 정수나 null: {pid}")
     return Place(pid, name, raw["kind"], float(raw["lat"]), float(raw["lon"]), entrance, capacity, raw["free"], tuple(sched), hours,
-                 tuple(raw["sources"]))  # fmt: skip
+                 tuple(raw["sources"]), drive_in, aisle_path, aisle_m)  # fmt: skip
+
+
+AISLE_MAX_POINTS = 2000  # 통로 순환 점 수 상한(코스 경로 앞에 붙는다: 앱은 5,000점 넘는 코스를 버린다)
+
+
+def _aisle(raw, pid: str) -> tuple[tuple, int | None]:
+    """선택 칸 aisleLoop → (점들, 길이). null이면 ((), None). 깨졌으면 ValueError(기동 실패): 점 3–AISLE_MAX_POINTS개 모두 한국 범위,
+    처음 = 끝, 길이 정수 1–10,000m."""
+    if raw is None:
+        return (), None
+    path, length = raw.get("path") if isinstance(raw, dict) else None, raw.get("lengthM") if isinstance(raw, dict) else None
+    if not (isinstance(path, list) and 3 <= len(path) <= AISLE_MAX_POINTS and all(isinstance(p, list) and len(p) == 2 and _in_korea(*p) for p in path)
+            and path[0] == path[-1] and type(length) is int and 1 <= length <= 10_000):  # fmt: skip
+        raise ValueError(f"aisleLoop 형식이 아닙니다: {pid}")
+    return tuple((float(la), float(lo)) for la, lo in path), length
 
 
 def from_document(doc: dict) -> PracticePlaces:
@@ -204,6 +234,11 @@ def _covers(day, t: int, after_midnight: bool) -> bool:
     return o <= t < c if o < c else t >= o
 
 
+def now_kst() -> datetime:
+    """지금 시각(KST). 시험은 이 함수를 바꿔 운영 중 판단을 고정한다."""
+    return datetime.now(KST)
+
+
 def open_now(schedule, now: datetime) -> bool | None:
     """지금(KST) 운영 중인지. 자정을 넘긴 구간(시작 > 종료)의 자정 뒤는 전날 일정으로 본다(월 22:00–06:00이면 화 01시는 운영 중).
     그날(일요일 = 원문의 공휴일 운영, 시각 모르는 날)을 모르면 None. 서버는 공휴일 달력이 없어 평일 공휴일도 평일로 계산한다
@@ -223,81 +258,3 @@ def _rank(d: float, p: Place, now: datetime) -> tuple:
     third = {True: 0, None: 1, False: 2}
     return (p.kind != SURFACE, d > NEAR_BAND_M, third[open_now(p.schedule, now)], third[p.free], p.capacity is None, -(p.capacity or 0),
             round(d), p.id)  # fmt: skip
-
-
-async def approach(
-    client, layers: Layers, features: Features, origin: tuple[float, float], target: tuple[float, float]
-) -> dict[str, Any] | None:
-    """출발지 → target 길의 1단계 검사(engine.level1_approach: 코스와 같은 경로 모델·좌회전 벌점·금지 회전 거르기) → 응답 approach.
-    상태는 셋이다: 통과(levelOk true), 위반(levelOk false), 검사 불가(None).
-    - 경로가 없거나 받은 경로가 확인된 금지 회전을 하면 1단계 모델로 갈 길이 없다는 뜻이라 위반이다(distanceM null,
-      APPROACH_UNKNOWN_WARNING). 결정적인 결과라 캐시해도 된다.
-    - 분석 실패(우리 버그)는 None. 경로 엔진 무응답(UpstreamUnavailable)은 그대로 올리고 마감은 recommend가 끊는다(둘 다 일시 실패).
-
-    warnings는 한 줄뿐이다: 운전자가 알아야 할 위반(engine.APPROACH_WARN_SKILLS)이 있으면 APPROACH_WARNING. 가는 길은 내비가
-    안내하고, 실측 접근 93%가 위반이라 위반 하나하나를 늘어놓지 않는다(README 3-3). 신호 좌회전 초과 등 엔진 사정은 levelOk에만 남는다."""
-    a = await engine.level1_approach(client, layers, features, origin, target)
-    if a is None:
-        return None
-    if a.distance_m is None:
-        return {"distanceM": None, "levelOk": False, "warnings": [APPROACH_UNKNOWN_WARNING]}
-    return {"distanceM": a.distance_m, "levelOk": a.level_ok, "warnings": [APPROACH_WARNING] if a.hard else []}
-
-
-@dataclass(frozen=True)
-class Recommendation:
-    """추천 상위 MAX_PLACES곳(캐시하는 값). 응답은 body(limit)."""
-
-    origin: tuple[float, float]
-    places: tuple[tuple[dict[str, Any], tuple[str, ...]], ...]  # (응답 장소, 출처) 추천 순
-    complete: bool  # 검사한 접근에 일시 실패(경로 엔진 무응답·마감·분석 실패)가 없다(False면 서버가 캐시하지 않는다)
-
-    def body(self, limit: int) -> dict[str, Any]:
-        """앞 limit곳 응답. 출처 표기는 그 장소들의 출처로 만든다."""
-        chosen = self.places[:limit]
-        attributions = ([STD_ATTRIBUTION] if any("std" in sources for _, sources in chosen) else []) + [OSM_ATTRIBUTION]
-        return {"origin": {"lat": self.origin[0], "lon": self.origin[1]}, "places": [p for p, _ in chosen], "attributions": attributions}
-
-
-async def recommend(
-    client, layers: Layers, store: PracticePlaces, lat: float, lon: float,
-    now: datetime | None = None, approach_timeout_s: float = 4.0, features: Features = Features(),
-) -> Recommendation:  # fmt: skip
-    """반경 안이 비었으면 NoPlace. 검사한 접근이 모두 경로 엔진 무응답이면 UpstreamUnavailable."""
-    now = now or datetime.now(KST)
-    found = store.near(lat, lon, RADIUS_M)
-    if not found:
-        raise NoPlace("no practice place nearby")
-    ranked = sorted(found, key=lambda dp: _rank(dp[0], dp[1], now))
-    checked = ranked[:APPROACH_CHECKS]
-    tasks = [asyncio.create_task(approach(client, layers, features, (lat, lon), p.target)) for _, p in checked]
-    done, pending = await asyncio.wait(tasks, timeout=approach_timeout_s)
-    for t in pending:
-        t.cancel()
-    down = [t.exception() for t in done if isinstance(t.exception(), UpstreamUnavailable)]
-    if down and len(down) == len(tasks):
-        raise down[0]
-    for t in done:
-        if t.exception() is not None and not isinstance(t.exception(), UpstreamUnavailable):
-            raise t.exception()
-    results = {p.id: (t.result() if t in done and t.exception() is None else None) for (_, p), t in zip(checked, tasks)}
-    # 검사한 곳 안에서 통과 → 위반 → 검사 불가 순. 검사하지 않은 곳은 그 뒤: 모르는 접근이 위반 있는 접근보다 낫다는 근거가 없다
-    def state(pid: str) -> int:
-        r = results.get(pid)
-        return 2 if r is None else 0 if r["levelOk"] else 1
-
-    order = sorted(range(len(ranked)), key=lambda i: (i >= APPROACH_CHECKS, state(ranked[i][1].id)))
-    chosen = [ranked[i] for i in order][:MAX_PLACES]
-    return Recommendation(
-        (lat, lon), tuple((_json(d, p, now, results.get(p.id)), p.sources) for d, p in chosen),
-        complete=all(r is not None for r in results.values()),
-    )  # fmt: skip
-
-
-def _json(d: float, p: Place, now: datetime, approach_: dict | None) -> dict[str, Any]:
-    return {
-        "id": p.id, "name": p.name, "kind": p.kind, "lat": p.lat, "lon": p.lon,
-        "entrance": {"lat": p.entrance[0], "lon": p.entrance[1]} if p.entrance else None,
-        "capacity": p.capacity, "free": p.free, "openNow": open_now(p.schedule, now), "hours": p.hours,
-        "distanceM": round(d), "approach": approach_,
-    }  # fmt: skip

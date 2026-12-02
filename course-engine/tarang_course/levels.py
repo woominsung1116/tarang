@@ -40,8 +40,11 @@ MILD_ZONES = {SCHOOL_ZONES: "0.5", ELDERLY_ZONES: "0.5", ACCIDENT_HOTSPOTS: "0.5
 # 가중 위반 → 위반 합계 → 빠진 focus 기술 수(단계 조건이 늘 먼저다). 끝은 지름길 → 시작 거리 → 길이 → seed(결정적)
 _RULES_FIRST = ("fallback_cost", "penalty", "missing_focus")
 _TIE_BREAK = ("chords", "start_offset", "distance", "seed")
-# 1단계: 어린이보호구역을 지나지 않는 코스 → 좌회전 적은 순 → 회전 4곳 이하 → 시설 순위 보탬 → 1.0–1.7km → 회전 적은 순 → 보호구역 진입 수
-RANK_L1 = (*_RULES_FIRST, "school_any", "lefts", "many_turns", "facility", "outside_easy_range", "turns", "school_entries", *_TIE_BREAK)
+# 1단계: (위반이 같으면) 지금 위치에서 시작하는 코스 → 어린이보호구역을 지나지 않는 코스 → 좌회전 적은 순 → 회전 4곳 이하 → 시설 순위
+# 보탬 → 1.0–1.7km → 회전 적은 순 → 보호구역 진입 수. place_start: 연습 장소에서 시작하는 후보(스위치 practice_place_courses)는 위반
+# (시작점까지 길의 위반 포함, engine.rank_violations)이 같으면 지금 위치 코스 뒤다. 끄면 모든 후보가 같은 값이라 순서가 그대로다
+RANK_L1 = (*_RULES_FIRST, "place_start", "school_any", "lefts", "many_turns", "facility", "outside_easy_range", "turns", "school_entries",
+           *_TIE_BREAK)  # fmt: skip
 RANK_L2 = (*_RULES_FIRST, "facility", "outside_target", "school_entries", *_TIE_BREAK)
 # 3단계(기술 조합다운 순서): 신호 좌회전이 든 코스 → 큰길 구간(편도 3차로 이상·제한속도 모르는 간선)이 든 코스 → 우회전 + 한적한 좌회전뿐
 RANK_L3 = (*_RULES_FIRST, "no_signal_left", "no_big_road", "facility", "outside_target", "school_entries", *_TIE_BREAK)

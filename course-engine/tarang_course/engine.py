@@ -64,7 +64,7 @@ from .levels import (
 from .navnet import NavNet
 from .practice import lane_change_runs, lane_fill, ring_reach, roundabout_passes, roundabouts_near
 from .practice_graph import SEARCH_RADIUS_M, build_chains, ways_near
-from .roads import FAST_ROAD, MAJOR_ROAD, WIDE_ROAD, RoadLayer
+from .roads import FAST_ROAD, MAJOR_ROAD, WIDE_ROAD, NationalWide, RoadLayer
 from .zone_boundaries import BOUNDARY_ATTRIBUTION
 from .zones import ESTIMATED, VERIFIED, ZoneLayer
 
@@ -114,6 +114,41 @@ SAME_COURSE_MATCH = 0.8  # 두 코스의 경로 겹침(geo.route_match)이 이 �
 COMPOSED_SEED_BASE = 1000  # 구성한 순환의 seed(코스 id). round_trip seed(0–71)와 겹치지 않는다
 COMPOSED_WIDE_SEED_BASE = 1500  # 다시 찾기(wide)로 구성한 순환의 seed
 COMPOSED_ZONE_SEED_BASE = 2000  # 2단계 연습 구역(Features.practice_zones)에서 구성한 순환의 seed
+# 1단계 연습 장소에서 시작하는 후보(Features.practice_place_courses, README 3장 "연습 장소에서 시작하는 후보"): 요청 좌표 직선
+# PLACE_START_RADIUS_M 안의 연습 장소(평면·닫히지 않음·들어가는 자리 있음) 가까운 순 PLACE_START_TRIES곳마다 들어가는 자리를 중심으로
+# 1단계 구성기를 한 번 돌려(_composed) 조건 충족 순환 중 가장 앞 1개를 후보로 둔다. 순환 시작 교차로는 들어가는 자리 PLACE_START_MAX_M
+# 안이어야 한다(장소에서 시작하는 코스). 요청 좌표 → 시작점 길은 코스 밖이고(내비가 안내), 연습 장소 접근 검사(level1_approach)로 본다
+PLACE_START_RADIUS_M = 3000  # 연습 장소 접근 반경(places.RADIUS_M)과 같다
+PLACE_START_TRIES = 2
+PLACE_START_MAX_M = 200
+# 코스는 들어가는 자리에서 시작해 들어가는 자리로 돌아온다(join_routes): 순환 시작 교차로가 이보다 멀면 들어가는 자리 → 시작 교차로,
+# 시작 교차로 → 들어가는 자리 연결(1단계 모델, 경로 요청 2개)을 앞뒤에 붙이고 이은 코스 전체로 회전·1단계 조건을 다시 센다
+PLACE_ENTRY_SNAP_M = 30
+PLACE_LOOP_TRIES = 2  # 장소마다 이어 보는 순환 수(앞 순환이 연결 뒤 위반이면 다음 순환)
+PLACE_SEED_BASE = 3000  # 장소 i의 구성 순환 seed = PLACE_SEED_BASE + i × PLACE_SEED_STEP + (순환 번호 × 2 + 간격 번호)
+PLACE_SEED_STEP = 500
+# 사용자 문장(60자 이하). 이름이 길면 이름 없이. 이름은 자르지 않는다: 자르면 다른 주차장 이름이 될 수 있다
+PLACE_START_WARNINGS = ("{name}에서 먼저 천천히 연습한 뒤 출발해요", "주차장에서 먼저 천천히 연습한 뒤 출발해요")
+# 장소에 주차장 안 통로 순환(Place.aisle_path)이 있으면 코스 경로 맨 앞에 붙이고(들어가는 자리 → 통로 한 바퀴 → 들어가는 자리 →
+# 시작점까지 연결 → 1단계 순환) 이 문장을 쓴다
+PLACE_AISLE_WARNINGS = ("{name}에서 표시된 길로 안을 한 바퀴 천천히 돈 뒤 출발해요", "주차장에서 표시된 길로 안을 한 바퀴 천천히 돈 뒤 출발해요")
+PLACE_START_WARNING_MAX = 60
+
+
+def place_start_warning(name: str, aisle: bool = False) -> str:
+    """연습 장소에서 시작하는 코스의 사용자 문장 한 줄(PLACE_START_WARNING_MAX자 이하, 앞 꼴부터). aisle: 통로 순환을 붙인 코스."""
+    forms = PLACE_AISLE_WARNINGS if aisle else PLACE_START_WARNINGS
+    return next(t.format(name=name) for t in forms if len(t.format(name=name)) <= PLACE_START_WARNING_MAX)
+
+
+def aisle_prefix(c: "Candidate") -> tuple[list[list[float]], float]:
+    """통로 순환을 붙인 장소 코스의 경로 앞부분(들어가는 자리 → 통로 한 바퀴 → 들어가는 자리)과 그 길이. 없으면 ([], 0)."""
+    aisle = c.features.get("aisle")
+    if not aisle:
+        return [], 0.0
+    return list(aisle["path"]), float(aisle["lengthM"])
+
+
 # 구성한 순환을 GraphHopper로 확정할 때 경유지 간격. 100m는 촘촘해 지름길을 막고, 200m는 일방통행·도로 레이어와 GraphHopper 그래프의
 # 작은 어긋남을 덜 탄다. 실측(21곳) 엄격 충족 출발지 100m 12곳·200m 11곳, 둘 다 쓰면 13곳이라 앞 간격으로 조건에 맞게 확정하지 못한 순환만 다음 간격으로 다시 보낸다
 COMPOSE_SPACINGS_M = (100, 200)
@@ -186,6 +221,8 @@ class Layers:
     facilities: Any = None  # 시설(facilities.FacilityStore): 코스 선택 필드 facilities, 시설 순위 보탬
     speed_roads: Any = None  # 제한속도(speedLimits)에만 쓰는 도로 레이어. None이면 roads
     practice_zones: Any = None  # 2단계 연습 구역 표(practice.PracticeZones, data/practice_zones_korea.json). Features.practice_zones가 쓴다
+    # 1단계 연습 장소(places.PracticePlaces, data/practice_places_korea.json): GET /v1/practice-places, Features.practice_place_courses
+    practice_places: Any = None
 
 
 @dataclass(frozen=True)
@@ -201,6 +238,9 @@ class Features:
     multi_lane_practice: bool = False  # F: 3단계 편도 2차로 차선 변경 구간(도로 레이어가 있어야 뜻이 있다)
     roundabout_practice: bool = False  # K: 3단계 소형 회전교차로 통과 순환(시설 레이어 roundabouts + 도로 레이어)
     practice_zones: bool = False  # D: 2단계 조건 충족 후보가 없을 때 가까운 연습 구역에서 구성(Layers.practice_zones)
+    practice_place_courses: bool = False  # 1단계 연습 장소에서 시작하는 후보(place_start_candidates, Layers.practice_places)
+    # 1단계 큰길(편도 3차로 이상) 판정에 전국 차로 레이어(Layers.speed_roads = roads_korea_v3)도 쓴다(level1_layers, roads.NationalWide)
+    wide_road_national: bool = False
 
 
 class NoCourse(Exception):
@@ -224,6 +264,8 @@ class Candidate:
     # 순위 키(RANK_KEYS)가 쓰는 미리 잰 값(선택 스위치를 켰을 때만 채운다. 없는 키는 순서를 바꾸지 않는 값으로 읽는다):
     # "facility" 시설 순위 보탬(facility_ranker): (알려진 위험 시설 규칙에 걸린 수, 감속 시설 선호를 못 채웠으면 1)
     features: dict[str, Any] = field(default_factory=dict)
+    # 확정한 GraphHopper 경로 응답(장소 시작 후보만 _composed(keep_raw=True)에서 채운다: 들어가는 자리 연결과 이어 다시 분석, join_routes)
+    raw: Any = field(default=None, repr=False, compare=False)
 
     @property
     def penalty(self) -> int:
@@ -246,9 +288,16 @@ def school_entries(c: Candidate) -> int:
 FALLBACK_WEIGHTS = {U_TURN: 4, LEFT_TURN_UNKNOWN: 4, ROUNDABOUT: 4, MAJOR_ROAD: 2, WIDE_ROAD: 2, FAST_ROAD: 2}
 
 
+def rank_violations(c: Candidate) -> list[Violation]:
+    """순위·고르기에 쓰는 위반: 코스 위반 + 시작점까지 가는 길의 1단계 위반(연습 장소에서 시작하는 후보만, features["approachViolations"]).
+    응답의 violations·문장은 코스 기준 그대로다(course_json은 c.violations만 쓴다). 그 밖의 후보는 c.violations 그대로(같은 객체)."""
+    extra = c.features.get("approachViolations")
+    return c.violations + extra if extra else c.violations
+
+
 def fallback_cost(c: Candidate) -> int:
     """위반을 가중치로 더한 값. 조건에 딱 맞는 코스는 0이라 늘 먼저다."""
-    return sum(FALLBACK_WEIGHTS.get(v.skill, 1) * v.amount for v in c.violations)
+    return sum(FALLBACK_WEIGHTS.get(v.skill, 1) * v.amount for v in rank_violations(c))
 
 
 def missing_focus(c: Candidate, focus: frozenset[str]) -> int:
@@ -271,7 +320,7 @@ def _big_road(c: Candidate) -> bool:
 # 순위 키 표: 이름 → (후보, 단계, focus) → 비교 값(작을수록 먼저). 단계마다 쓰는 키와 순서는 levels.LevelSpec.rank_keys 한 곳에 있다
 RANK_KEYS: dict[str, Any] = {
     "fallback_cost": lambda c, spec, focus: fallback_cost(c),
-    "penalty": lambda c, spec, focus: c.penalty,
+    "penalty": lambda c, spec, focus: sum(v.amount for v in rank_violations(c)),
     "missing_focus": lambda c, spec, focus: missing_focus(c, focus),
     # 3단계(기술 조합다운 정도): 신호 좌회전이 든 코스 → 큰길 구간(편도 3차로 이상·제한속도 모르는 간선)이 든 코스 → 나머지.
     # 신호 좌회전이 있으면 큰길 여부를 보지 않는다
@@ -279,6 +328,8 @@ RANK_KEYS: dict[str, Any] = {
     "no_big_road": lambda c, spec, focus: 0 if c.analysis.skill_counts.get(LEFT_TURN_SIGNALIZED) or _big_road(c) else 1,
     # 1단계: 어린이보호구역을 지나지 않는 코스가 먼저(21곳 실측: 강남역 1위만 바뀌고 나빠진 곳 없음) → 좌회전이 적은 코스
     # → 회전 EASY_TURNS(4)곳 이하인 단순한 순환(우회전만으로 도는 블록 한 바퀴가 1단계에 가장 맞다) → EASY_RANGE_M(1.0–1.7km) → 회전이 적은 코스
+    # 연습 장소에서 시작하는 후보는 위반이 같으면 지금 위치 코스 뒤(levels.RANK_L1). 끄면 모두 False
+    "place_start": lambda c, spec, focus: "practicePlace" in c.features,
     "school_any": lambda c, spec, focus: school_entries(c) > 0,
     "lefts": lambda c, spec, focus: _lefts(c),
     "many_turns": lambda c, spec, focus: _turns(c) > EASY_TURNS,
@@ -404,18 +455,27 @@ def course_json(
         warnings.append(f"코스는 지금 위치에서 약 {away} 떨어진 곳에서 시작해요")
     if start_warning:
         warnings.append(start_warning)  # 시작점까지 가는 길의 1단계 검사(연습 구역 코스, plan)
+    place = c.features.get("practicePlace")
+    if place is not None:
+        warnings.append(place_start_warning(place["name"], "aisle" in c.features))  # 이름은 레이어가 거른 값(places._place: 60자, 서식 문자 뺌)
     if nav_match is not None and nav_match < NAV_MIN_MATCH:
         warnings.append(WARN_NAV_DIFFERS)
+    # 통로 순환(장소 코스만): 경로 앞에 붙이고 진행 거리를 그만큼 민다. 거리 범위·순위는 도로 순환(a)로 판정했고 통로 길이는 debug에 둔다
+    prefix, offset = aisle_prefix(c)
+    maneuvers = maneuvers_json(a)
+    if prefix:
+        for m in maneuvers:
+            m["distanceFromStartM"] = round(m["distanceFromStartM"] + offset, 1)
     return {
         "id": f"L{level}-{lat:.4f}-{lon:.4f}-s{c.seed}-{path_hash(a.path)}",
         "level": level,
         "title": course_title(a, level),
-        "distanceM": a.distance_m,
+        "distanceM": a.distance_m + round(offset),
         # 4.1 선택 필드(내비 목적지). 구성한 순환은 요청 좌표가 아니라 순환의 시작점에서 끝난다
         **({"destination": {"lat": c.start[0], "lon": c.start[1]}} if c.start is not None else {}),
-        "path": a.path,
+        "path": [*prefix, *a.path[1:]] if prefix else a.path,
         "waypoints": waypoints,
-        "maneuvers": maneuvers_json(a),
+        "maneuvers": maneuvers,
         "skillCounts": dict(sorted(a.skill_counts.items())),
         "warnings": warnings,
         "debug": {
@@ -426,6 +486,12 @@ def course_json(
             "navMatch": nav_match,
             **({"road": a.road.as_debug()} if a.road is not None else {}),
             **({"practice": practice} if (practice := practice_debug(c)) else {}),
+            # 연습 장소에서 시작하는 코스: 장소 id, 들어가는 자리가 OSM 입구였는지, 시작점까지 길의 1단계 위반(순위에만 쓴다), 통로·도로 길이
+            **({"practicePlace": {"id": place["id"], "entrance": place["entrance"],
+                                  "approachViolations": [v.as_debug() for v in c.features.get("approachViolations", [])],
+                                  **({"aisleM": c.features["aisle"]["lengthM"], "roadM": a.distance_m} if "aisle" in c.features else {}),
+                                  **({"entryLink": c.features["entryLink"]} if "entryLink" in c.features else {})}}
+               if place else {}),
         },
     }
 
@@ -711,13 +777,24 @@ class Approach:
     distance_m: int | None
     level_ok: bool
     hard: bool  # 운전자가 알아야 할 위반(APPROACH_WARN_SKILLS)이 있다
+    violations: tuple = ()  # 1단계 위반(levels.Violation). 경로 없음·금지 회전이면 비어 있다(distance_m None)
+
+
+def level1_layers(layers: Layers, features: Features) -> Layers:
+    """1단계 검사에 쓰는 레이어 묶음. features.wide_road_national을 켰고 도로 레이어와 차로 레이어(speed_roads, roads_korea_v3)가 다
+    있으면 도로 레이어의 큰길(편도 3차로 이상) 판정만 차로 레이어와 합친다(roads.NationalWide: 어느 한쪽이라도 큰길이면 큰길). 다른 판정은
+    그대로다. 1단계 순환(plan)·연습 장소 접근·연습 구역 시작점까지 길·연습 장소 코스가 함께 쓴다. 끄면 layers 그대로(같은 객체)."""
+    if not features.wide_road_national or layers.roads is None or layers.speed_roads is None or isinstance(layers.roads, NationalWide):
+        return layers
+    return replace(layers, roads=NationalWide(layers.roads, layers.speed_roads))
 
 
 async def level1_approach(client, layers: Layers, features: Features, origin, target) -> Approach | None:
-    """연습 장소 접근(places.approach)과 연습 구역 시작점까지 길(plan)이 함께 쓰는 1단계 검사. 1단계 경로 모델(level_route_model)로
+    """연습 장소에서 시작하는 후보(place_start_candidates)와 연습 구역 시작점까지 길(plan)이 함께 쓰는 1단계 검사. 1단계 경로 모델(level_route_model)로
     받아 1단계 조건을 센다. 경로가 없거나 확인된 금지 회전을 하면 위반(distance_m None). 분석 실패(우리 버그)는 None.
     경로 엔진 무응답(UpstreamUnavailable)은 그대로 올린다. 보호구역 areas는 넣지 않는다(정해진 목적지까지 가는 길이라 크게 돈다)."""
     spec = LEVELS[1]
+    layers = level1_layers(layers, features)
     model = level_route_model(spec, layers, features)
     try:
         path = await client.route([origin, target], custom_model=model.custom_model)
@@ -731,11 +808,11 @@ async def level1_approach(client, layers: Layers, features: Features, origin, ta
         log.exception("approach_analysis_failed")
         return None
     found = violations(spec, a.skill_counts, a.road.stretches if a.road is not None else None, a.quiet_lefts)
-    return Approach(a.distance_m, not found, any(v.kind == "max" and v.skill in APPROACH_WARN_SKILLS for v in found))
+    return Approach(a.distance_m, not found, any(v.kind == "max" and v.skill in APPROACH_WARN_SKILLS for v in found), tuple(found))
 
 
 def level_route_model(spec: LevelSpec, layers: Layers, features: Features) -> RouteModel:
-    """단계 맞춤 경로 모델의 단일 출처. 순환 코스(plan)와 1단계 연습 장소 접근(places.approach)이 함께 쓴다.
+    """단계 맞춤 경로 모델의 단일 출처. 순환 코스(plan)와 1단계 시작점까지 접근 검사(level1_approach)가 함께 쓴다.
 
     custom_model은 단계 모델에 1단계 좌회전 벌점(features.left_penalty_s > 0, 회전 비용을 아는 그래프에서만)을 더한 것이고, 벌점이
     없으면 단계 모델 그대로(같은 객체)다. 받은 경로는 확인된 금지 회전(layers.turn_rules)으로 거른다(RouteModel.illegal)."""
@@ -961,6 +1038,7 @@ async def _composed(
     lane: bool = False,
     rings: tuple = (),
     seed_base: int | None = None,
+    keep_raw: bool = False,
 ) -> tuple[list[Candidate], dict[str, int]]:
     """조건 기반 구성: 연습 그래프(practice_graph) → 제약 있는 순환(composer) → GraphHopper로 확정 → 기존 분석으로 채점.
 
@@ -1028,7 +1106,8 @@ async def _composed(
             # seed(코스 id): 순환 번호 × 간격 수 + 간격 번호. 확정 순서가 바뀌어도 같은 순환·간격이면 같은 seed다
             base = seed_base if seed_base is not None else COMPOSED_WIDE_SEED_BASE if wide else COMPOSED_SEED_BASE
             c = score(spec, base + len(COMPOSE_SPACINGS_M) * i + COMPOSE_SPACINGS_M.index(spacing), analysis)
-            out.append(Candidate(c.seed, c.analysis, c.violations, loop.start, loop.start_offset_m, loop.chords, loop.via))
+            out.append(Candidate(c.seed, c.analysis, c.violations, loop.start, loop.start_offset_m, loop.chords, loop.via,
+                                 raw=r if keep_raw else None))  # fmt: skip
             if c.violations:
                 failed.append(i)  # 다른 간격으로는 조건에 맞게 확정될 수 있다(강남역: 200m 한적한 좌회전 4곳, 100m 위반 없음)
         return failed
@@ -1246,7 +1325,7 @@ async def choose_navigable(
         tiers_so_far = [_choice_tier(c, nav[c.seed][1]) for c in ranked[:scanned]]
         # 조건에 딱 맞고 내비가 (대체로) 따라가는 코스가 count개면 끝. 조건에 맞는 후보가 더 남지 않았으면(순위는 위반 적은 순)
         # 위반 있는 코스까지 count개로 끝낸다
-        strict_left = scanned < len(ranked) and not ranked[scanned].violations
+        strict_left = scanned < len(ranked) and not rank_violations(ranked[scanned])
         good = _distinct_courses([c for c, t in zip(ranked[:scanned], tiers_so_far) if t in (0, 1)])
         usable = _distinct_courses([c for c, t in zip(ranked[:scanned], tiers_so_far) if t is not None])
         if len(good) >= count or (not strict_left and len(usable) >= count):
@@ -1278,7 +1357,7 @@ def choose_plain(
     ranked = select(spec, candidates, len(candidates), focus)  # 조건에 딱 맞는 코스가 앞이다
     chosen: list[Candidate] = []
     for c in ranked:
-        if len(chosen) >= count or (chosen and not chosen[0].violations and c.violations):
+        if len(chosen) >= count or (chosen and not rank_violations(chosen[0]) and rank_violations(c)):
             break
         if (reject is None or not reject(c)) and len(_distinct_courses([*chosen, c])) > len(chosen):
             chosen.append(c)
@@ -1304,7 +1383,7 @@ def _choice_tier(c: Candidate, match: float | None) -> int | None:
     WARN_NAV_DIFFERS와 함께), 3 위반 있음 + 내비가 따라감, None 고르지 않음(위반이 있고 내비도 따라가지 않는다).
 
     조건에 맞는 코스는 내비 일치가 낮아도 위반 있는 코스보다 먼저다: "내비 안내가 다를 수 있어요"가 "조건에 딱 맞는 코스가 없어요"보다 낫다."""
-    if not c.violations:
+    if not rank_violations(c):
         return 0 if _navigable(match) else 1 if match >= NAV_FOLLOW_MIN else 2
     return 3 if _navigable(match) else None
 
@@ -1362,6 +1441,8 @@ async def plan(
     GraphHopper 오류일 때만(경로 엔진 고장) 다시 만들지 않는다.
     보호구역 진입 지점은 어느 쪽이든 표시한다.
     """
+    if level == 1:
+        layers = level1_layers(layers, features)  # 1단계 큰길 판정(켰을 때만 바뀐다)
     signals, zones, roads, turn_rules, facilities = layers.signals, layers.zones, layers.roads, layers.turn_rules, layers.facilities
     nav_follow, compose_levels = features.nav_follow, features.compose_levels
     spec = LEVELS[level]
@@ -1476,6 +1557,7 @@ async def plan(
         chosen, nav = await choose_navigable(
             client, spec, candidates, count, lat, lon, focus, nav_check_factor, nav_deadline, net, reject, usage=usage
         )
+        measured = dict(nav)  # 이번 생성에서 잰 내비 일치(연습 장소 후보를 더해 다시 고를 때 다시 재지 않는다)
         # 늦은 구성: round_trip에 조건에 딱 맞는 코스가 있어 구성을 건너뛰었는데, 내비 확인을 해 보니 1위가 "조건 충족 + 내비가
         # 따라감"이 아니면(조건은 맞지만 내비가 다르게 안내하는 코스뿐) 그때 구성해서 내비가 따라가는 순환을 찾는다
         top_ok = bool(chosen) and not chosen[0].violations and _navigable(nav[chosen[0].seed][1])
@@ -1500,13 +1582,42 @@ async def plan(
                 chosen, nav = await choose_navigable(
                     client, spec, candidates, count, lat, lon, focus, nav_check_factor, nav_deadline, net, reject, known=nav, spent=spent
                 )
+                measured |= nav
     else:
         chosen, nav = choose_plain(spec, candidates, count, focus, reject)
+        measured = {}
+    # 연습 장소에서 시작하는 후보: 원래 탐색(round_trip·구성·추가 탐색·늦은 구성)과 고르기가 다 끝난 뒤에 만들어(계산 스레드·경로
+    # 엔진을 원래 탐색과 나눠 쓰지 않는다) 후보 풀에 더하고 같은 규칙으로 다시 고른다. 원래 탐색의 판단은 이 후보와 상관없다.
+    # 다시 고를 때는 새로 재지 않는다(확인 상한을 다 쓴 것으로 두고 이미 잰 값만 쓴다). 원래 1위는 빠지지 않는다(keep_top)
+    place_stats: dict[str, int] | None = None
+    place_starts: dict[int, str] = {}
+    if features.practice_place_courses and level == 1 and layers.practice_places is not None and upstream_errors < seeds:
+        found_places, place_nav, place_starts, place_stats = await place_start_candidates(
+            client, layers, features, spec, lat, lon, nav_deadline, count, nav_follow, now
+        )
+        marks.append(("place", clock()))
+        if found_places and rank is not None:
+            found_places = await _cpu(ranked, found_places)  # 시설 순위 보탬을 켰으면 다른 후보와 같은 값을 매긴다
+        if found_places:
+            top = chosen[0] if chosen else None
+            candidates = candidates + found_places
+            if nav_follow:
+                chosen, nav = await choose_navigable(
+                    client, spec, candidates, count, lat, lon, focus, nav_check_factor, nav_deadline, net, reject,
+                    known={**measured, **nav, **place_nav}, spent=nav_check_factor * count,
+                )  # fmt: skip
+            else:
+                chosen, nav = choose_plain(spec, candidates, count, focus, reject)
+            chosen, nav, kept = keep_top(chosen, nav, top, {**measured, **nav} if nav_follow else {}, count)
+            place_stats["chosen"] = sum(1 for c in chosen if "practicePlace" in c.features)
+            place_stats["keptTop"] = int(kept)
     start_warnings = None
     if zone_hit is not None and any(c.seed >= COMPOSED_ZONE_SEED_BASE for c in chosen):
         chosen, nav = with_nearby_course(spec, chosen, nav, candidates, count, focus, reject)
         start_warnings = await zone_start_warnings(client, layers, features, (lat, lon), chosen, nav_deadline)
         marks.append(("zone_approach", clock()))
+    if place_starts:
+        start_warnings = {**(start_warnings or {}), **{c.seed: place_starts[c.seed] for c in chosen if c.seed in place_starts}} or None
     plan_ = _finish_plan(
         spec, lat, lon, chosen, nav, signals, zones, roads, now, level, len(candidates), compose_stats,
         {
@@ -1518,6 +1629,7 @@ async def plan(
             "turn_dropped": len(turn_dropped),
             "nav_cut": nav_deadline is not None and asyncio.get_running_loop().time() >= nav_deadline,
             "nav_follow": nav_follow,
+            **({"practice_places": place_stats} if place_stats is not None else {}),
             **({"practice": {"laneFill": practice.lane_fill and round(practice.lane_fill, 3), "lane": practice.lane, "smallNear": len(practice.small_near)}} if practice.active or practice.lane_fill is not None else {}),
             "ms": {name: round((t - prev) * 1000) for (_, prev), (name, t) in zip(marks, [*marks[1:], ("choose", clock())])},
         },
@@ -1541,6 +1653,138 @@ def with_nearby_course(spec, chosen, nav, candidates, count, focus, reject):
             known = nav.get(c.seed) or (pick_waypoints(c.analysis.path, c.analysis.maneuvers), None)
             return [*chosen, c], {**nav, c.seed: known}
     return chosen, nav
+
+
+def keep_top(chosen: list[Candidate], nav: dict, top: Candidate | None, known: dict, count: int):
+    """연습 장소 후보를 더해 다시 고른 뒤에도 원래 1위(top)가 남게 한다. 빠졌으면(조건 충족 장소 코스가 생겨 위반 있는 원래 1위가
+    "조건 충족 코스가 있으면 위반 코스를 내지 않는다" 규칙으로 빠진 경우 등) 끝에 다시 넣는다(count를 넘으면 마지막 것과 바꾼다).
+    반환: (고른 코스, 내비, 다시 넣었는지)."""
+    if top is None or any(c.seed == top.seed for c in chosen):
+        return chosen, nav, False
+    kept = [*chosen[: count - 1], top]
+    entry = known.get(top.seed) or nav.get(top.seed) or (pick_waypoints(top.analysis.path, top.analysis.maneuvers), None)
+    return kept, {**nav, top.seed: entry}, True
+
+
+async def place_start_candidates(
+    client, layers: Layers, features: Features, spec: LevelSpec, lat: float, lon: float, deadline: float | None, count: int,
+    nav_follow: bool, now: datetime | None = None,
+) -> tuple[list[Candidate], dict, dict[int, str], dict[str, int]]:
+    """1단계 연습 장소에서 시작하는 후보(README 3장, 위 PLACE_START_* 상수 설명).
+
+    장소마다: 들어가는 자리 중심 1단계 구성(_composed, 장소당 1회) → 코스 위반 0이고 시작 교차로가 들어가는 자리 PLACE_START_MAX_M 안인
+    순환을 순위대로 PLACE_LOOP_TRIES개까지 들어가는 자리와 이어 본다(entry_course: 들어가는 자리에서 시작해 돌아오는 코스, 이은 코스 전체가
+    1단계 조건을 지켜야 한다) → 요청 좌표 → 들어가는 자리 1단계 접근 검사(level1_approach). 코스 시작점(start·destination)은 들어가는 자리다. 접근을 검사하지 못하면(마감·경로 엔진 무응답·분석
+    실패) 또는 1단계 모델로 갈 길이 없으면(경로 없음·금지 회전) 그 후보는 내지 않는다(모름을 통과로 보지 않는다). 접근이 1단계 조건을
+    넘으면 그 위반을 features["approachViolations"]에 담아 순위·고르기에만 센다(rank_violations). 내비 경유지는 nav_follow일 때 시작점
+    기준으로 잰다(nav_waypoints). 마감을 넘기면 그때까지 만든 것만 낸다.
+
+    반환: (후보, seed → (경유지, 내비 일치), seed → 시작점까지 경고 한 줄, 기록)."""
+    clock = asyncio.get_running_loop().time
+    origin = (lat, lon)
+    stats = {"places": 0, "loops": 0, "approachFailed": 0, "approachViolating": 0, "ok": 0}
+    found: list[Candidate] = []
+    nav: dict = {}
+    warnings: dict[int, str] = {}
+    store = layers.practice_places
+    picked = store.course_places(lat, lon, PLACE_START_TRIES, now, radius_m=PLACE_START_RADIUS_M, nearest=True)
+    for i, place in enumerate(picked):
+        if deadline is not None and clock() >= deadline:
+            stats["cut"] = 1
+            break
+        stats["places"] += 1
+        entry = place.course_entry
+        loops, _ = await _composed(
+            client, layers.signals, layers.zones, layers.roads, spec, entry[0], entry[1], deadline, None, min(count, COMPOSE_ENOUGH),
+            layers.turn_rules, seed_base=PLACE_SEED_BASE + i * PLACE_SEED_STEP, keep_raw=True,
+        )  # fmt: skip
+        near = [c for c in loops if not c.violations and haversine(entry[0], entry[1], *c.start) <= PLACE_START_MAX_M]
+        if not near:
+            continue
+        stats["loops"] += 1
+        c = None
+        for loop_c in select(spec, near, PLACE_LOOP_TRIES):
+            c = await entry_course(client, layers, spec, loop_c, entry, deadline, clock)
+            if c is not None:
+                break
+            stats["entryViolating"] = stats.get("entryViolating", 0) + 1
+        if c is None:
+            continue
+        remaining = None if deadline is None else max(0.0, deadline - clock())
+        try:
+            a = await asyncio.wait_for(level1_approach(client, layers, features, origin, entry), remaining)
+        except (TimeoutError, UpstreamUnavailable):
+            a = None
+        if a is None or a.distance_m is None:
+            stats["approachFailed"] += 1
+            continue
+        extra = list(a.violations)
+        stats["approachViolating"] += bool(extra)
+        c = replace(c, start=tuple(entry), start_offset_m=haversine(lat, lon, *entry), features={
+            **c.features, "practicePlace": {"id": place.id, "name": place.name, "entrance": place.entrance is not None},
+            **({"approachViolations": extra} if extra else {}),
+            **({"aisle": {"path": [list(pt) for pt in place.aisle_path], "lengthM": place.aisle_m}} if place.aisle_path else {}),
+        })  # fmt: skip
+        stats["aisle"] = stats.get("aisle", 0) + bool(place.aisle_path)
+        if a.hard:
+            warnings[c.seed] = START_APPROACH_WARNING
+        if nav_follow:
+            nav[c.seed] = await nav_waypoints(client, *entry, c.analysis, deadline, via=c.via)
+        found.append(c)
+        stats["ok"] += 1
+    return found, nav, warnings, stats
+
+
+async def entry_course(client, layers: Layers, spec: LevelSpec, c: Candidate, entry, deadline: float | None, clock) -> Candidate | None:
+    """구성한 순환 c를 들어가는 자리에서 시작해 들어가는 자리로 돌아오는 코스로 만든다. 시작 교차로가 PLACE_ENTRY_SNAP_M 안이면 그대로,
+    아니면 들어가는 자리 → 시작 교차로, 시작 교차로 → 들어가는 자리를 1단계 모델로 받아 앞뒤에 잇고(join_routes) 이은 경로 전체를 다시
+    분석한다(이음매 회전도 센다). 1단계 위반이 생기거나 연결을 받지 못하면 None."""
+    if haversine(entry[0], entry[1], *c.start) <= PLACE_ENTRY_SNAP_M:
+        return c
+    if c.raw is None:
+        return None
+    remaining = None if deadline is None else max(0.0, deadline - clock())
+    try:
+        out_leg, back_leg = await asyncio.wait_for(asyncio.gather(
+            client.route([tuple(entry), c.start], custom_model=spec.custom_model), client.route([c.start, tuple(entry)], custom_model=spec.custom_model),
+        ), remaining)  # fmt: skip
+    except (TimeoutError, UpstreamUnavailable, RouteNotFound):
+        return None
+    joined = join_routes([out_leg, c.raw, back_leg])
+    try:
+        a = await _cpu(analyze, joined, layers.signals, layers.zones, layers.roads)
+    except Exception:  # noqa: BLE001 (분석 실패는 우리 버그: 기록하고 이 후보만 뺀다)
+        log.exception("entry_course_analysis_failed")
+        return None
+    joined_c = score(spec, c.seed, a)
+    if joined_c.violations or prohibited_turn(a.path, layers.turn_rules):
+        return None
+    link = {"loopStart": [round(c.start[0], 6), round(c.start[1], 6)], "outM": round(float(out_leg["distance"])),
+            "backM": round(float(back_leg["distance"]))}  # fmt: skip
+    return replace(c, analysis=a, violations=[], raw=None, features={**c.features, "entryLink": link})
+
+
+def join_routes(parts: list[dict]) -> dict:
+    """GraphHopper 경로 응답 여러 개를 하나로 잇는다. 이음매마다 경유지 표시(sign 5)를 넣어 다음 첫 안내의 꺾임을 경로 기하로 다시
+    보게 한다(analysis.via_turn_sign: 이음매의 좌·우회전·유턴을 센다). 앞 경로의 도착 안내(sign 4)는 빼고 마지막 것만 둔다."""
+    coords: list = []
+    instructions: list = []
+    for k, part in enumerate(parts):
+        pts = part["points"]["coordinates"]
+        offset = 0 if not coords else len(coords) - 1
+        body = pts if not coords else pts[1:]
+        if coords and pts[0][:2] != coords[-1][:2]:
+            body, offset = pts, len(coords)
+        last = k == len(parts) - 1
+        if coords:
+            instructions.append({"sign": 5, "street_name": "", "interval": [offset, offset], "distance": 0.0})
+        for ins in part["instructions"]:
+            if ins["sign"] == 4 and not last:
+                continue
+            instructions.append({**ins, "interval": [ins["interval"][0] + offset, ins["interval"][1] + offset]})
+        coords += body
+    return {"distance": sum(float(p["distance"]) for p in parts), "points": {"type": "LineString", "coordinates": coords},
+            "instructions": instructions}  # fmt: skip
 
 
 async def zone_start_warnings(client, layers: Layers, features: Features, origin, chosen, deadline: float | None) -> dict[int, str]:
@@ -1629,10 +1873,14 @@ def render(p: Plan, count: int) -> dict[str, Any]:
     notes = data_notes(p.spec, chosen, school_note(courses, p.zones) + list(p.region_notes))
     for c, course in zip(chosen, courses):
         course["debug"]["notes"] = notes
+        _, offset = aisle_prefix(c)  # 통로 순환을 붙인 장소 코스: 진행 거리를 통로 길이만큼 민다
+        shift = round(offset)
         if p.facilities and p.facilities.get(c.seed):
-            course["facilities"] = p.facilities[c.seed]
+            course["facilities"] = {k: [{**x, "alongM": x["alongM"] + shift} for x in v] for k, v in p.facilities[c.seed].items()} if shift \
+                else p.facilities[c.seed]
         if p.speed_limits and p.speed_limits.get(c.seed):
-            course["speedLimits"] = p.speed_limits[c.seed]
+            course["speedLimits"] = [{**x, "fromM": x["fromM"] + shift, "toM": x["toM"] + shift} for x in p.speed_limits[c.seed]] if shift \
+                else p.speed_limits[c.seed]
     return {
         "schemaVersion": SCHEMA_VERSION,
         "origin": {"lat": p.lat, "lon": p.lon},

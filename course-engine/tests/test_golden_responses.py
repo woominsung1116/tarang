@@ -26,7 +26,7 @@ def test_every_optional_switch_is_off_by_default():
     assert {name: getattr(s, name) for name in OFF_SWITCHES} == OFF_SWITCHES
     assert OFF_SWITCHES and not any(OFF_SWITCHES.values())  # 끔 = False·0.0
     # 연습 길 유형·연습 구역·연습 장소도 든다(표에서 빠지면 골든이 그것들을 끈 응답인지 보지 못한다)
-    assert {"multi_lane_practice", "roundabout_practice", "practice_zones", "facility_ranking"} <= set(OFF_SWITCHES)
+    assert {"multi_lane_practice", "roundabout_practice", "practice_zones", "facility_ranking", "practice_place_courses"} <= set(OFF_SWITCHES)
     assert {"practice_places_file", "practice_zones_file"} <= set(OPTIONAL_LAYERS)
 
 
@@ -75,6 +75,9 @@ KEY_MUTATIONS = {
     "L3-no_signal_left": (3, lambda: without(3, "no_signal_left")),
     "L3-chords-start_offset": (3, lambda: swapped(3, "chords", "start_offset")),
 }
+# practice_place_courses는 여기 넣지 않는다: 골든 칸(부산 금정구)에서는 장소(3km 안 1–2곳)를 보지만 골든 도로 레이어(금정구 파일)로는
+# 장소 둘레 순환이 하나도 나오지 않아 켜도 응답·경로 요청이 같다(정당한 까닭). "켜면 결과가 바뀐다"는 장소 하나와 가짜 경로 엔진으로
+# 따로 증명한다(tests/test_practice_place_courses.py::test_switching_on_changes_the_response, 꺼짐 불변은 위 골든 시험)
 SWITCH_MUTATIONS = [
     {"multi_lane_practice": True}, {"left_penalty_s": 30.0}, {"compose_levels": ""}, {"nav_follow": "off"},
     {"speed_limits": False}, {"narrow_road_rules": True},
@@ -90,4 +93,6 @@ def test_the_golden_breaks_when_a_rank_key_moves(monkeypatch, name):
 
 @pytest.mark.parametrize("overrides", SWITCH_MUTATIONS, ids=lambda o: next(iter(o)))
 def test_the_golden_breaks_when_a_switch_is_on(overrides):
-    assert replay(**overrides)[0] != golden_responses.GOLDEN.read_text()
+    """켜면 응답이 골든과 다르거나, 골든이 보내지 않은 경로 엔진 요청을 보낸다(꺼짐 시험의 misses == []가 깨진다)."""
+    text, misses = replay(**overrides)
+    assert text != golden_responses.GOLDEN.read_text() or misses

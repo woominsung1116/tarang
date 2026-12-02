@@ -78,7 +78,7 @@ curl -fsS "<기존 서비스 확인 주소>"   # 기존 서비스 정상(그쪽 
 | (선택) 시설 `facilities_korea/`의 필요한 파일만 | 약 26MB | `course-engine/data/facilities_korea/`: `TARANG_FACILITIES_DIR`이면 `speed_bumps.json`·`cameras.json`·`crossings.json`(시설 순위 보탬 `TARANG_FACILITY_RANKING=1`도 이 세 파일만 쓴다), `TARANG_EXTRA_SIGNALS_FILE`이면 `public_signals.json`, `TARANG_ROUNDABOUT_PRACTICE=1`이면 `roundabouts.json`(없거나 0행이면 코스 서버가 뜨지 않는다). 폴더 전체(36MB)는 필요 없다 |
 | (선택) 신호 교차로 `signals_crossroads.json` | 0.4MB | `course-engine/data/`. `TARANG_CROSSROAD_SIGNALS_FILE`을 켤 때만 |
 | (선택) 보호구역 경계 `public/zones/korea_zone_boundaries_v2.geojson` | 17MB | `course-engine/data/public/zones/`. `TARANG_ZONE_BOUNDARIES_FILE`을 켤 때만. 형식 버전이 이름에 든다: 올리는 순서는 아래 A-9 |
-| (선택) 연습 장소 `practice_places_korea.json` | 0.3MB | `course-engine/data/`(git에 있다). `TARANG_PRACTICE_PLACES_FILE`을 켤 때만. 끄면 `GET /v1/practice-places`가 404 `NO_PLACE` |
+| (선택) 연습 장소 `practice_places_korea.json` | 0.4MB | `course-engine/data/`(git에 있다). `TARANG_PRACTICE_PLACES_FILE`을 켤 때만(1단계 장소 시작 코스 `TARANG_PRACTICE_PLACE_COURSES`가 쓴다. 장소 목록 엔드포인트는 없다) |
 
 ```bash
 KEY=~/.ssh/<키 파일>; HOST=<사용자>@<공인IP>

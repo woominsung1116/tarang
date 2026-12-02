@@ -12,7 +12,7 @@ import json
 import math
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -223,6 +223,15 @@ class RoadLayer:
         source[matched] = np.where(known & self._verified[w], SPEED_OBSERVED, np.where(known, SPEED_ESTIMATED, SPEED_UNKNOWN))
         return kmh, source
 
+    def wide_samples(self, path: list[list[float]]) -> np.ndarray:
+        """경로 표본(SAMPLE_M)마다 큰길(편도 3차로 이상) way에 붙었는지. 출발·도착 ENDPOINT_EXEMPT_M 표본은 False(summarize와 같은 셈)."""
+        ways = self.match(path)
+        counted = ways >= 0
+        edge = ENDPOINT_EXEMPT_M // SAMPLE_M
+        counted[:edge] = False
+        counted[max(len(ways) - edge, 0) :] = False
+        return np.where(counted, self._wide[np.maximum(ways, 0)], False) if len(ways) else np.zeros(0, dtype=bool)
+
     def summarize(self, path: list[list[float]]) -> RoadSummary:
         ways = self.match(path)
         n = len(ways)
@@ -432,6 +441,14 @@ class TiledRoadLayer:
             return np.zeros(n, dtype=int), np.zeros(n, dtype=int)
         return layer.speed_samples(path)
 
+    def wide_samples(self, path: list[list[float]]) -> np.ndarray:
+        if len(path) < 2:
+            return np.zeros(0, dtype=bool)
+        pad = MATCH_M / M_PER_DEG_LAT * 2
+        lats, lons = [p[0] for p in path], [p[1] for p in path]
+        layer = self.layer_for(min(lats) - pad, min(lons) - pad, max(lats) + pad, max(lons) + pad)
+        return np.zeros(0, dtype=bool) if layer is None else layer.wide_samples(path)
+
     def junction_quiet(self, lat: float, lon: float) -> bool | None:
         pad = JUNCTION_M / M_PER_DEG_LAT * 2
         layer = self.layer_for(lat - pad, lon - pad, lat + pad, lon + pad)
@@ -441,6 +458,32 @@ class TiledRoadLayer:
         pad = JUNCTION_M / M_PER_DEG_LAT * 2
         layer = self.layer_for(lat - pad, lon - pad, lat + pad, lon + pad)
         return None if layer is None else layer.junction_arms(lat, lon)
+
+
+class NationalWide:
+    """큰길(편도 3차로 이상, WIDE_ROAD) 판정만 차로 레이어 하나를 더 보는 도로 레이어(스위치 wide_road_national, engine.level1_layers).
+
+    base(코스 선택 도로 레이어, 금정구 밖은 차로를 거의 모른다)의 큰길 표본과 lanes(roads_korea_v3: 전국 표준노드링크 차로)의 큰길
+    표본을 합쳐(어느 한쪽이라도 큰길) 구간을 센다. 다른 판정(한적한 길·빠른 길·교차로·제한속도·구성 그래프)은 모두 base 그대로다:
+    v3를 그 판정에 쓰면 이면도로가 한적하지 않게 되는 부작용이 있어 채택하지 않았다(README 3장)."""
+
+    def __init__(self, base, lanes):
+        self.base, self.lanes = base, lanes
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    def __len__(self) -> int:
+        return len(self.base)
+
+    def summarize(self, path: list[list[float]]) -> RoadSummary:
+        summary = self.base.summarize(path)
+        a, b = self.base.wide_samples(path), self.lanes.wide_samples(path)
+        n = max(len(a), len(b))
+        flags = np.zeros(n, dtype=bool)
+        flags[: len(a)] |= a
+        flags[: len(b)] |= b
+        return replace(summary, stretches={**summary.stretches, WIDE_ROAD: _stretches(flags)})
 
 
 def load_road_layer(path: Path = ROAD_FILE) -> "RoadLayer | TiledRoadLayer":
