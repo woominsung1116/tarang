@@ -57,9 +57,9 @@ internal data class CourseDto(
     val speedLimits: JsonElement? = null,
 )
 
-/** `assets/courses/demo_goal.json`의 시연 목표(4.1 형식 위에 덧붙인 `demoGoal`). */
+/** `assets/courses/demo_goal.json`의 시연 목표(4.1 형식 위에 덧붙인 `demoGoal`). 출발지는 4.1의 `origin`을 그대로 쓴다. */
 @Serializable
-internal data class DemoGoalFileDto(val demoGoal: DemoGoalDto? = null)
+internal data class DemoGoalFileDto(val origin: LatLonDto? = null, val demoGoal: DemoGoalDto? = null)
 
 @Serializable
 internal data class DemoGoalDto(val name: String, val destination: LatLonDto, val hardSpots: List<DemoSpotDto> = emptyList())
@@ -148,11 +148,13 @@ object CourseJson {
         }
 
     /**
-     * 시연 목표 파일의 `demoGoal` → 도메인. 이름 1~[MAX_DEMO_NAME]자, 도착·지점 한국 범위, 지점 ≤[MAX_DEMO_SPOTS]개, 지점 이름 1~[MAX_DEMO_LABEL]자.
+     * 시연 목표 파일의 `origin`·`demoGoal` → 도메인. 이름 1~[MAX_DEMO_NAME]자, 출발·도착·지점 한국 범위, 지점 ≤[MAX_DEMO_SPOTS]개, 지점 이름 1~[MAX_DEMO_LABEL]자.
      * 하나라도 어기거나 `demoGoal`이 없으면 null(시연값 채우기는 앱 상수로 대체한다). 지점 id는 파일에 없어 순서로 만든다.
      */
     fun parseDemoGoal(text: String): DemoGoal? = runCatching {
-        val dto = json.decodeFromString(DemoGoalFileDto.serializer(), text).demoGoal ?: return null
+        val file = json.decodeFromString(DemoGoalFileDto.serializer(), text)
+        val dto = file.demoGoal ?: return null
+        val origin = file.origin?.let { LatLng(it.lat, it.lon) }?.takeIf(::isValidPoint) ?: return null
         val destination = LatLng(dto.destination.lat, dto.destination.lon)
         if (dto.name.isBlank() || dto.name.length > MAX_DEMO_NAME || !isValidPoint(destination)) return null
         if (dto.hardSpots.size > MAX_DEMO_SPOTS) return null
@@ -161,7 +163,7 @@ object CourseJson {
             if (s.label.isBlank() || s.label.length > MAX_DEMO_LABEL || !isValidPoint(p)) return null
             HardSpot("demo-$i", p, s.label)
         }
-        DemoGoal(dto.name, destination, spots)
+        DemoGoal(dto.name, origin, destination, spots)
     }.getOrNull()
 
     /** 응답 문장 목록(안내·출처): 너무 긴 것([MAX_TEXT]자 초과)은 빼고 앞 [MAX_WARNINGS]개만. 치명적이지 않다. */

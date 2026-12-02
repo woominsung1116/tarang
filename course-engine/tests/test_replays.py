@@ -405,8 +405,11 @@ def test_goal_bundle_matches_the_app_contract():
     assert course["level"] == 4
     o = GOAL_FILE["origin"]
     d = course["destination"]
-    # id는 반올림한 출발·도착과 경로 해시뿐이라 레이어(신호·보호구역·도로)가 바뀌어도 같은 경로면 같다
-    assert course["id"] == f"L4-G-{o['lat']:.3f}-{o['lon']:.3f}-{d['lat']:.3f}-{d['lon']:.3f}-{path_hash(course['path'])}"
+    # id는 반올림한 출발·요청 도착과 경로 해시뿐이라 레이어(신호·보호구역·도로)가 바뀌어도 같은 경로면 같다.
+    # 요청 도착은 길 밖(캠퍼스 안)일 수 있어 코스 destination(경로 끝)과 다르다: 앱이 번들로 보는 거리(200m) 안이면 된다
+    prefix, asked_lat, asked_lon, digest = course["id"].rsplit("-", 3)
+    assert prefix == f"L4-G-{o['lat']:.3f}-{o['lon']:.3f}" and digest == path_hash(course["path"])
+    assert haversine(float(asked_lat), float(asked_lon), d["lat"], d["lon"]) <= 200
     assert 1 <= len(DEMO_GOAL["name"]) <= 40 and len(DEMO_GOAL["hardSpots"]) <= 10
     assert haversine(DEMO_GOAL["destination"]["lat"], DEMO_GOAL["destination"]["lon"], d["lat"], d["lon"]) <= 200
     path = course["path"]

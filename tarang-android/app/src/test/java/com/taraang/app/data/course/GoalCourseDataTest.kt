@@ -78,7 +78,7 @@ class GoalCourseDataTest {
         val goal = CourseJson.parseDemoGoal(response(goalCourse(), extra = demoGoalJson))
         assertEquals(
             DemoGoal(
-                "회사 지하주차장 가기", arrival,
+                "회사 지하주차장 가기", LatLng(35.231, 129.084), arrival,
                 listOf(HardSpot("demo-0", LatLng(35.226, 129.085), "겁나는 좌회전"), HardSpot("demo-1", LatLng(35.2206, 129.0866), "지하주차장 입구")),
             ),
             goal,
@@ -87,6 +87,8 @@ class GoalCourseDataTest {
         assertNull(CourseJson.parseDemoGoal(response(goalCourse(), extra = demoGoalJson.replace("겁나는 좌회전", " "))))
         assertNull(CourseJson.parseDemoGoal(response(goalCourse(), extra = demoGoalJson.replace("\"lat\":35.226", "\"lat\":10.0"))))
         assertNull(CourseJson.parseDemoGoal(response(goalCourse(), extra = demoGoalJson.replace("회사 지하주차장 가기", "가".repeat(41)))))
+        // 출발지는 파일의 origin이다: 한국 밖이면 시연 목표로 쓰지 않는다
+        assertNull(CourseJson.parseDemoGoal(response(goalCourse(), extra = demoGoalJson).replace("\"origin\":{\"lat\":35.231", "\"origin\":{\"lat\":10.0")))
         assertNull(CourseJson.parseDemoGoal("not json"))
     }
 

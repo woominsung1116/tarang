@@ -549,7 +549,7 @@ private fun GoalEditPreview() {
                 loading = false,
                 existingId = "g",
                 form = GoalForm(
-                    name = "출근길",
+                    name = "등굣길",
                     originLat = "35.231", originLon = "129.084",
                     destLat = "35.2205", destLon = "200",
                     skills = mapOf(Skill.LEFT_TURN_SIGNALIZED to 2, Skill.MERGE to 1),

@@ -104,7 +104,7 @@ assets/map 내장 지도·스타일·글리프(8.1), tools/map 스타일 생성 
 - `destination`(선택, `{"lat","lon"}`): 내비 목적지. 없으면 `origin`으로 본다(순환 코스, 옛 응답·번들·세션 스냅샷). 4단계 목표 코스(편도)는 도착지를 준다. 앱 `Course.destination`의 기본값이 `origin`이라 순환 코스의 내비 요청은 바뀌지 않는다.
 - `id`는 같은 출발지·단계·seed라도 경로가 다르면 달라야 한다(경로 해시 포함). 앱은 주행 시작 시 코스 전체를 세션에 함께 저장하므로 나중에 같은 id가 다른 경로로 바뀌어도 기록은 원래 코스를 보여준다.
 - id는 `L{level}-`로 시작한다(앱이 세션 단계를 id에서 읽는다, `DriveRepositoryImpl.levelFromId`). 4단계 목표 코스는 `L4-G-{fromLat}-{fromLon}-{toLat}-{toLon}-{경로 해시}`(좌표는 요청과 같은 소수점 3자리). `L4-G-` 접두어로 순환 연습 코스(`/v1/courses?level=4`)와 구분한다.
-- 시연 목표 번들 `assets/courses/demo_goal.json`: 이 형식에 코스 **1개**(level 4, id `L4-G-…`, `destination` 있음) + 최상위 `"demoGoal": {"name": "...", "destination": {"lat","lon"}, "hardSpots": [{"label": "...", "lat": .., "lon": ..}]}`. 이름 1~40자, 지점 이름 1~30자, 지점 ≤10개, 좌표 한국 범위(목표 화면 입력 한도와 같다). 지점 id는 앱이 순서로 만든다(`demo-0`, …). 코스와 `demoGoal` 중 계약에 안 맞는 쪽만 무시한다. 1~3단계 번들(`demo_pnu.json`)과 따로 둔다.
+- 시연 목표 번들 `assets/courses/demo_goal.json`: 이 형식에 코스 **1개**(level 4, id `L4-G-…`, `destination` 있음) + 최상위 `"demoGoal": {"name": "...", "destination": {"lat","lon"}, "hardSpots": [{"label": "...", "lat": .., "lon": ..}]}`. 이름 1~40자, 지점 이름 1~30자, 지점 ≤10개, 좌표 한국 범위(목표 화면 입력 한도와 같다). 지점 id는 앱이 순서로 만든다(`demo-0`, …). 코스와 `demoGoal` 중 계약에 안 맞는 쪽만 무시한다. 1~3단계 번들(`demo_pnu.json`)과 따로 둔다. 목표의 출발지는 이 파일의 `origin`이다: 목표 화면 "시연값 채우기"가 `origin`·`demoGoal`로 출발·이름·도착·지점을 채운다(1~3단계 시연 출발지 `demoOrigin()`과는 다른 곳이다. `origin`이 한국 범위 밖이면 `demoGoal`을 무시한다).
 
 ### 4.2 서버 API
 

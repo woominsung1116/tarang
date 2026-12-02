@@ -3,13 +3,15 @@
 출력: tarang-android/app/src/main/assets/courses/demo_goal.json
   4.1 코스 형식(4단계 코스 1개) + "demoGoal": {name, destination(= 코스 destination), hardSpots[{label, lat, lon}]}
 사용: uv run python scripts/build_goal_demo_course.py [--gh http://localhost:8989]
+  도로 레이어는 서버 설정 그대로 읽는다. 전국 타일(data/roads_korea)이 이 작업 폴더에 없으면 TARAANG_ROADS_FILE로 가리킨다
+  (없이 돌리면 금정구 파일만 써서 debug.road의 matchedShare가 1보다 낮게 나온다).
 
 서버 `/v1/goal-course`와 같은 방식으로 만든다: 레이어는 서버 로더(server.load_*), 출발·도착은 소수 3자리로 반올림해
 넘긴다(코스 id가 서버 응답과 같아야 재생 로그와 짝이 맞는다). generatedAt은 고정값이라 경로·레이어가 같으면 같은 파일이 나온다.
 
 어려운 지점(사용자가 찍은 지점 시연값)은 이 스크립트가 고른다:
   ① 출발에서 선을 따라 250m 이상 떨어진 실제 좌회전 하나("겁나는 좌회전")
-  ② 경로 끝("지하주차장 입구")
+  ② 경로 끝(SPOT_END_LABEL)
 그리고 재생 로그(build_replays.py)가 방향지시등을 놓칠 회전 T가 따로 있어야 한다. 세 지점은 서로 MIN_APART_M 이상
 떨어져야 한다(앱 최소 발화 간격 20초를 40km/h로 달리는 거리). 조건을 못 맞추면 파일을 쓰지 않고 멈춘다.
 """
@@ -28,9 +30,13 @@ from tarang_course.server import ORIGIN_DECIMALS, Settings, load_roads, load_sig
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT.parent / "tarang-android" / "app" / "src" / "main" / "assets" / "courses" / "demo_goal.json"
 
-ORIGIN = (35.2310, 129.0840)  # 부산대 정문 앞(build_demo_courses.ORIGIN, 앱 demoOrigin()과 같다)
-DESTINATION = (35.2205, 129.0868)  # 앱 목표 화면 시연 도착(GoalEditViewModel DEMO_DEST)
-GOAL_NAME = "출근길"
+ORIGIN = (35.2205, 129.0868)  # 집. 반올림한 값이 파일 `origin`이 되고 앱 "시연값 채우기"가 그것을 출발지로 쓴다
+# 부산대 넉넉한터(지하주차장). 캠퍼스 안은 경로가 없어 코스는 정문으로 들어가는 길(부산대학로64번길)에서 끝난다.
+# 반올림 격자를 하나 옮기면 경로 끝이 달라진다: (35.232, 129.084)는 마지막 우회전 40m 뒤에서 끝나 ② 예고가 그 회전 안내와
+# 붙어 나오고, (35.232, 129.082)는 T와 ② 사이가 MIN_APART_M보다 짧다
+DESTINATION = (35.2318, 129.0826)
+GOAL_NAME = "등굣길"
+SPOT_END_LABEL = "넉넉한터 지하주차장 입구"
 GENERATED_AT = datetime(2026, 11, 24, tzinfo=UTC)  # 재현용 고정 시각
 NAV_MAX_PAIRS = 64  # 서버(16)보다 넉넉히 확인한다. 번들은 생성 비용이 상관없다
 
@@ -89,7 +95,7 @@ async def build(gh: str) -> tuple[dict, dict]:
         "destination": end,
         "hardSpots": [
             {"label": "겁나는 좌회전", "lat": first["lat"], "lon": first["lon"]},
-            {"label": "지하주차장 입구", "lat": end["lat"], "lon": end["lon"]},
+            {"label": SPOT_END_LABEL, "lat": end["lat"], "lon": end["lon"]},
         ],
     }
     return data, t

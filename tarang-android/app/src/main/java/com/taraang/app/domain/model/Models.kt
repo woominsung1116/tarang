@@ -134,8 +134,11 @@ fun GoalRoute?.stage(): GoalStage {
     return GoalStage.Ready(goal, course)
 }
 
-/** 시연 목표(번들 `courses/demo_goal.json`의 `demoGoal`). 목표 화면 "시연값 채우기"가 쓴다. 출발지는 [com.taraang.app.domain.repository.CourseRepository.demoOrigin]. */
-data class DemoGoal(val name: String, val destination: LatLng, val hardSpots: List<HardSpot>)
+/**
+ * 시연 목표(번들 `courses/demo_goal.json`). 목표 화면 "시연값 채우기"가 쓴다. [origin]은 그 파일의 `origin`(목표 코스의 출발지)이고
+ * 나머지는 `demoGoal`이다. 1~3단계 시연 출발지([com.taraang.app.domain.repository.CourseRepository.demoOrigin])와는 다른 곳이다.
+ */
+data class DemoGoal(val name: String, val origin: LatLng, val destination: LatLng, val hardSpots: List<HardSpot>)
 
 enum class PastMistakeKind { SIGNAL_MISSED, HARD_BRAKE, FELT_MISTAKE, FELT_TENSE }
 

@@ -219,13 +219,13 @@ class GoalEditViewModel(
     }
 
     /**
-     * PT 시연 시나리오(IDEA 8장): 부산대 앞 출발 → 회사 지하주차장. 번들 시연 목표(`demoGoal()`)에서 이름·도착·어려운 지점을
+     * PT 시연 시나리오: 집 → 부산대 넉넉한터 지하주차장(등굣길). 번들 시연 목표(`demoGoal()`)에서 이름·출발·도착·어려운 지점을
      * 읽어 채우고 바로 분석한다. 번들이 없으면 화면 상수로 대신한다.
      */
     fun fillDemo() {
-        val origin = container.courseRepository.demoOrigin()
         viewModelScope.launch {
             val demo = container.logger.guard(TAG, "demoGoal") { container.courseRepository.demoGoal() }.getOrNull()
+            val origin = demo?.origin ?: DEMO_ORIGIN
             val dest = demo?.destination ?: DEMO_DEST
             val spots = demo?.hardSpots?.map { HardSpotForm(label = it.label, lat = it.position.lat.toString(), lon = it.position.lon.toString()) }
                 ?: listOf(HardSpotForm(label = DEMO_SPOT_LABEL, lat = DEMO_DEST.lat.toString(), lon = DEMO_DEST.lon.toString()))
@@ -338,9 +338,11 @@ class GoalEditViewModel(
     companion object {
         private const val TAG = "GoalEditVM"
         private const val DRAFT_KEY = "goalDraft"
-        private val DEMO_DEST = LatLng(35.2205, 129.0868)
-        private const val DEMO_NAME = "출근길"
-        private const val DEMO_SPOT_LABEL = "지하주차장 입구"
+        // 번들 시연 목표를 못 읽을 때만 쓰는 값(값의 출처는 course-engine/scripts/build_goal_demo_course.py)
+        private val DEMO_ORIGIN = LatLng(35.2205, 129.0868)
+        private val DEMO_DEST = LatLng(35.2318, 129.0826)
+        private const val DEMO_NAME = "등굣길"
+        private const val DEMO_SPOT_LABEL = "넉넉한터 지하주차장 입구"
 
         /** 회전 지점을 어려운 지점 이름으로: "좌회전 부산대학로64번길"(도로명이 없으면 동작만). */
         internal fun maneuverSpotLabel(m: Maneuver): String {

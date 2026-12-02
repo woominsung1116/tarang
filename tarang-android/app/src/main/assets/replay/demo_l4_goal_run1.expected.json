@@ -1,34 +1,34 @@
 {
  "schemaVersion": 1,
  "replay": "demo_l4_goal_run1.json",
- "courseId": "L4-G-35.231-129.084-35.221-129.087-2a8636f9",
+ "courseId": "L4-G-35.221-129.087-35.232-129.083-a16c28da",
  "spoken": [
   "TURN_GUIDANCE",
+  "ROUTE_GUIDANCE",
   "TURN_GUIDANCE",
+  "ROUTE_GUIDANCE",
   "TURN_GUIDANCE",
   "ROUTE_GUIDANCE",
   "TURN_GUIDANCE",
   "TURN_SIGNAL_MISSING",
   "ROUTE_GUIDANCE",
-  "TURN_GUIDANCE",
-  "ROUTE_GUIDANCE",
   "TURN_GUIDANCE"
  ],
  "spokenAt": [
-  11000,
-  30000,
+  0,
+  22500,
+  31500,
   51500,
-  77000,
-  89000,
-  96500,
-  122500,
-  130000,
-  153000,
-  162000
+  57000,
+  115000,
+  126500,
+  134500,
+  156000,
+  161500
  ],
  "guidance": [
   "near",
-  "near",
+  "far",
   "near",
   "far",
   "near",
@@ -38,7 +38,7 @@
   "near"
  ],
  "events": {
-  "TURN_SIGNAL_OK": 5,
+  "TURN_SIGNAL_OK": 3,
   "TURN_SIGNAL_MISSED": 1,
   "SPEEDING": 0,
   "SCHOOL_ZONE_SPEEDING": 0,

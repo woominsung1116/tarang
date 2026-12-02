@@ -84,7 +84,7 @@ object PreviewData {
 
     val goal = GoalRoute(
         id = "goal-1",
-        name = "출근길",
+        name = "등굣길",
         origin = origin,
         destination = LatLng(35.2205, 129.0868),
         skills = mapOf(Skill.LEFT_TURN_SIGNALIZED to 2, Skill.MERGE to 1, Skill.UNDERGROUND_PARKING to 1),

@@ -215,6 +215,19 @@ class GoalEditViewModelTest {
     }
 
     @Test
+    fun `demo fill without a bundle starts from home, not from the practice demo origin`() {
+        val courses = RecordingCourseRepository()
+        val vm = GoalEditViewModel(TestContainer(courseRepository = courses, goalRepository = EmptyGoalRepository()), SavedStateHandle())
+        vm.fillDemo()
+        val (origin, destination) = courses.analyzed.single()
+        assertEquals(LatLng(35.2205, 129.0868), origin)
+        assertTrue(com.taraang.app.core.Geo.distanceM(origin, courses.demoOrigin()) > 1_000.0)
+        assertEquals(LatLng(35.2318, 129.0826), destination)
+        assertEquals("등굣길", vm.state.value.form.name)
+        assertEquals(listOf("넉넉한터 지하주차장 입구"), vm.state.value.form.hardSpots.map { it.label })
+    }
+
+    @Test
     fun `stored goal with skills starts as analysed`() {
         val vm = GoalEditViewModel(TestContainer(), SavedStateHandle())
         assertEquals(RouteAnalysis.Done, vm.state.value.analysis)
@@ -296,12 +309,13 @@ class GoalEditViewModelTest {
     fun `demo fill reads the bundled demo goal`() {
         val courses = RecordingCourseRepository().apply {
             demo = com.taraang.app.domain.model.DemoGoal(
-                "번들 목표", LatLng(35.2207, 129.0866), listOf(com.taraang.app.domain.model.HardSpot("s", LatLng(35.2206, 129.0866), "입구")),
+                "번들 목표", LatLng(35.2311, 129.0841), LatLng(35.2207, 129.0866), listOf(com.taraang.app.domain.model.HardSpot("s", LatLng(35.2206, 129.0866), "입구")),
             )
         }
         val vm = GoalEditViewModel(TestContainer(courseRepository = courses, goalRepository = EmptyGoalRepository()), SavedStateHandle())
         vm.fillDemo()
         assertEquals("번들 목표", vm.state.value.form.name)
+        assertEquals("35.2311" to "129.0841", vm.state.value.form.originLat to vm.state.value.form.originLon)
         assertEquals("35.2207", vm.state.value.form.destLat)
         assertEquals(listOf("입구"), vm.state.value.form.hardSpots.map { it.label })
         assertEquals(1, courses.analyzed.size)
