@@ -50,5 +50,5 @@ code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 8 "$SERVER/v1/courses?l
 sleep 3
 "$ADB" emu avd hostmicon >/dev/null 2>&1 && ok "노트북 마이크 켬(Gleo 음성)" || warn "노트북 마이크를 켜지 못했어요"
 print
-print "Gleo 부르기: adb shell cmd car_service inject-key 231  → \"운전석에서 듣는 중…\"이 뜨면 바로 말하기"
+print "Gleo 부르기: scripts/gleo.sh  → \"운전석에서 듣는 중…\"이 뜨면 바로 말하기"
 print "홈 지도의 내 위치 버튼을 눌러 강남 코스가 뜨는지 보세요."
