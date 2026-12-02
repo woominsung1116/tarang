@@ -15,7 +15,7 @@ android {
         minSdk = 28
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.1.1"
         // 지도 엔진(MapLibre) 네이티브 코드가 ABI마다 약 11MB라 차량·에뮬레이터 ABI(arm64)만 담는다.
         ndk { abiFilters += listOf("arm64-v8a") }
     }

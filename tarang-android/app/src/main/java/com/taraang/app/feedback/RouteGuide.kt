@@ -69,6 +69,14 @@ class RouteGuide(private val config: FeedbackConfig = FeedbackConfig()) {
     private var offAnnouncedAtMs: Long? = null
     private var pending: Pending? = null
 
+    /** 이번 주행에서 연속으로 OK인 깜빡이 판정 수. [FeedbackConfig.turnSignalOkStreakToQuiet] 이상이면 임박 문장에 깜빡이 말을 붙이지 않는다. */
+    private var signalOkStreak = 0
+
+    /** 깜빡이 기록 판정(TurnSignalJudge, 40m)이 나왔다. 놓치면 연속 횟수를 0으로 돌린다. */
+    fun onSignalJudged(ok: Boolean) {
+        signalOkStreak = if (ok) signalOkStreak + 1 else 0
+    }
+
     fun evaluate(input: GuideInput): FeedbackCandidate? {
         pending = null
         val turn = input.turn
@@ -89,7 +97,7 @@ class RouteGuide(private val config: FeedbackConfig = FeedbackConfig()) {
                     turn.kind,
                     if (chained) turn.following else null,
                     turn.lead,
-                    signal = !turn.signalOn && turn.kind != GuidanceTurn.ROUNDABOUT,
+                    signal = !turn.signalOn && turn.kind != GuidanceTurn.ROUNDABOUT && signalOkStreak < config.turnSignalOkStreakToQuiet,
                     thenLead = if (chained) turn.followingLead else null,
                     leadNamesTurn = turn.leadNamesTurn,
                 )

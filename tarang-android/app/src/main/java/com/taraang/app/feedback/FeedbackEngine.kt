@@ -247,6 +247,12 @@ class FeedbackEngine(
             candidates += candidate
             candidateRules += rule
         }
+        // 깜빡이 판정(40m)은 이 회전의 임박 안내 뒤라 다음 회전 임박 문장부터 반영된다(실차·재생 같은 판정).
+        for (e in events) when (e.type) {
+            DriveEventType.TURN_SIGNAL_OK -> guide.onSignalJudged(ok = true)
+            DriveEventType.TURN_SIGNAL_MISSED -> guide.onSignalJudged(ok = false)
+            else -> Unit
+        }
         trackNewWarnings(vehicle, availability)
         val chosen = arbiter.select(candidates, nowMs, turnTracker.nearTurn, speaking)
         if (chosen != null) {

@@ -447,3 +447,47 @@ def test_course_line_key_survives_a_switch_to_an_unmatched_navi_turn():
     """M2: 코스 선 입력으로 임박 안내를 한 회전이 같은 회전 id로 내비 입력이 되고 맞춤에 실패해도 다시 안내하지 않는다."""
     frames = guide_frames(620.0, 50.0, lambda tr: {"type": "RIGHT", "distanceM": 600.0 - tr - 45.0} if tr >= 515 else None)
     assert len(nears(fs.run(TURN600, frames, guidance=True))) == 1
+
+
+# --- 깜빡이 연속 OK 뒤 임박 문장의 깜빡이 말 생략(앱 GuidanceTest와 같은 장면) ---
+
+FOUR_RIGHTS = [400.0, 800.0, 1_200.0, 1_600.0]
+FOUR_RIGHTS_COURSE = {"maneuvers": [maneuver(i, "RIGHT_TURN", at) for i, at in enumerate(FOUR_RIGHTS)] + [FAR_MERGE], "path": COURSE["path"]}
+
+
+def four_rights(missed: set[int]) -> fs.Result:
+    """우회전마다 60m 전에 켜고 지난 뒤 10m에서 끈다. missed 번째 회전은 끝까지 안 켠다. 40km/h."""
+    frames = guide_frames(1_620.0, 40.0)
+    for f in frames:
+        tr = traveled_at(f["t"], 40.0)
+        k = next((i for i, at in enumerate(FOUR_RIGHTS) if tr < at + 10), None)
+        f["turnSignal"] = "RIGHT" if k is not None and k not in missed and FOUR_RIGHTS[k] - tr <= 60 else "OFF"
+    return fs.run(FOUR_RIGHTS_COURSE, frames, guidance=True)
+
+
+def signal_records(r) -> list[str]:
+    return [t for t in r.event_types() if t.startswith("TURN_SIGNAL")]
+
+
+def test_after_two_turns_signalled_in_time_the_next_near_sentence_drops_the_advice():
+    r = four_rights(missed=set())
+    assert signal_records(r) == ["TURN_SIGNAL_OK"] * 4
+    # 임박 문장마다 "깜빡이를 켜 주세요"를 붙였나: OK 2번 뒤(3·4번째)는 없다
+    assert [s for _, s in r.near_signal] == [True, True, False, False]
+    assert "TURN_SIGNAL_MISSING" not in r.spoken_types()
+
+
+def test_a_quiet_turn_left_unsignalled_still_gets_the_reminder_and_the_next_turn_gets_the_advice_back():
+    r = four_rights(missed={2})
+    assert signal_records(r) == ["TURN_SIGNAL_OK", "TURN_SIGNAL_OK", "TURN_SIGNAL_MISSED", "TURN_SIGNAL_OK"]
+    assert [s for _, s in r.near_signal] == [True, True, False, True]  # 놓친 뒤 다음 회전은 다시 붙인다
+    quiet_t = r.near_signal[2][0]
+    # 깜빡이 말을 뺀 회전에서도 안 켠 채 다가가면 바로 다음 문장이 재안내(회전 전)
+    after = [(t, c) for t, c in r.spoken if t > quiet_t]
+    assert after[0][1] == "TURN_SIGNAL_MISSING"
+    assert traveled_at(after[0][0], 40.0) < FOUR_RIGHTS[2]
+
+
+def test_the_ok_streak_counts_only_turns_in_a_row():
+    r = four_rights(missed={1})
+    assert [s for _, s in r.near_signal] == [True, True, True, True]

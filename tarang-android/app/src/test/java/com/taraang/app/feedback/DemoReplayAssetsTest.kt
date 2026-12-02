@@ -260,18 +260,21 @@ class DemoReplayAssetsTest {
     }
 
     /**
-     * 깜빡이 대비 장면: 회전 임박 안내 "곧 …이에요. 깜빡이를 켜 주세요." 뒤 끝까지 안 켠 회전은 "깜빡이를 켜 주세요."가 한 번 더 나오고,
-     * 안내를 듣고 켠 회전은 재안내가 없다(임박 안내가 재안내보다 많다).
+     * 깜빡이 대비 장면(1단계 시연·발표 하이라이트, 회전 셋): 1·2번째 회전은 "곧 …이에요. 깜빡이를 켜 주세요."를 듣고 켜서 재안내가 없다.
+     * 연속 OK 2번이라 3번째 회전 임박 문장은 깜빡이 말 없이 "곧 오늘 연습할 우회전 구간이에요."만 나오고(연습 기술 예고가 합쳐진 임박 문장),
+     * 끝까지 안 켜서 바로 다음 문장이 재안내 "깜빡이를 켜 주세요."다.
      */
     private fun assertSignalContrast(out: Outcome) {
-        val nearAdvice = out.texts.withIndex().filter { (k, t) -> out.spoken[k] == FeedbackType.TURN_GUIDANCE && t.endsWith(FeedbackMessages.TURN_SIGNAL) }
+        val near = out.texts.withIndex().filter { (k, _) -> out.spoken[k] == FeedbackType.TURN_GUIDANCE }
+        assertEquals(out.texts.toString(), 3, near.size)
+        assertTrue(near[0].value.endsWith(FeedbackMessages.TURN_SIGNAL))
+        assertTrue(near[1].value.endsWith(FeedbackMessages.TURN_SIGNAL))
+        assertEquals("곧 오늘 연습할 우회전 구간이에요.", near[2].value)
         val reminders = out.spoken.withIndex().filter { it.value == FeedbackType.TURN_SIGNAL_MISSING }
         assertEquals(out.texts.toString(), 1, reminders.size)
+        assertEquals(near[2].index + 1, reminders.single().index)
         assertEquals(FeedbackMessages.TURN_SIGNAL, out.texts[reminders.single().index])
-        // 재안내 바로 앞 문장이 그 회전의 임박 안내다
-        assertEquals(FeedbackType.TURN_GUIDANCE, out.spoken[reminders.single().index - 1])
-        assertTrue(out.texts[reminders.single().index - 1].endsWith(FeedbackMessages.TURN_SIGNAL))
-        assertTrue("안내 듣고 켠 회전이 있다", nearAdvice.size > reminders.size)
+        assertEquals(listOf(DriveEventType.TURN_SIGNAL_OK, DriveEventType.TURN_SIGNAL_OK, DriveEventType.TURN_SIGNAL_MISSED), out.events.filter { it.name.startsWith("TURN_SIGNAL") })
     }
 
     @Test

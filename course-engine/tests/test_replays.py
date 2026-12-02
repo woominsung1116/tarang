@@ -460,6 +460,16 @@ def test_pt_highlight_shows_every_scene_once_in_order_within_three_minutes():
     assert 4_000 <= nag_t - last_near <= 10_000
 
 
+def test_pt_highlight_third_turn_drops_the_signal_advice_then_reminds():
+    """1·2번째 회전은 안내 듣고 켬(OK 2번) → 3번째 회전 임박 문장은 "곧 우회전이에요."만 → 안 켜서 바로 다음 문장이 재안내."""
+    res = simulate(PT_REPLAY)
+    assert [s for _, s in res.near_signal] == [True, True, False]
+    third_t = res.near_signal[2][0]
+    k = next(i for i, (t, c) in enumerate(res.spoken) if t == third_t)
+    assert res.spoken[k][1] == "TURN_GUIDANCE" and res.spoken[k + 1][1] == "TURN_SIGNAL_MISSING"
+    assert [e for e in res.event_types() if e.startswith("TURN_SIGNAL")] == ["TURN_SIGNAL_OK", "TURN_SIGNAL_OK", "TURN_SIGNAL_MISSED"]
+
+
 def test_pt_highlight_is_on_the_level1_demo_course_and_drives_it_to_the_end():
     """같은 코스의 1단계 시연 기록이 복기의 '지난 주행'이 된다. 끝까지 달려야 부분 주행이 아니라 비교된다."""
     log = load(PT_REPLAY)
@@ -520,6 +530,7 @@ CONFIG_PAIRS = {
     "naviTurnFreshMs": "NAVI_TURN_FRESH_MS",
     "guidanceMatchM": "GUIDE_MATCH_M",
     "turnGapHoldMs": "TURN_GAP_HOLD_MS",
+    "turnSignalOkStreakToQuiet": "SIGNAL_OK_STREAK_QUIET",
     "newTurnDistanceJumpM": "NEW_TURN_JUMP_M",
     "turnSignalNagDistanceM": "NAG_M",
     "turnSignalJudgeDistanceM": "JUDGE_M",

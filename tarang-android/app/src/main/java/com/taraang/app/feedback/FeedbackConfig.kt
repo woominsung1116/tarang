@@ -34,6 +34,11 @@ data class FeedbackConfig(
      * 새 회전으로 다시 안내하지 않게). 회전 판정 거리 안에서 사라진 회전은 지난 것이라 잇지 않는다.
      */
     val turnGapHoldMs: Long = 2_000,
+    /**
+     * 코칭 가설값: 이번 주행에서 깜빡이 판정이 연속 이만큼 OK면 다음 회전 임박 문장에서 "깜빡이를 켜 주세요."를 뺀다.
+     * 한 번이라도 놓치면(MISSED) 0으로 돌아가 다시 붙인다. 안 켠 채 50m 안에 들면 기존 재안내는 그대로 나간다.
+     */
+    val turnSignalOkStreakToQuiet: Int = 2,
 
     // 어린이보호구역
     val schoolZoneAheadM: Int = 300, // 코칭 가설값: 예고 거리

@@ -159,6 +159,63 @@ class GuidanceTest {
         assertTrue(d.events.contains(DriveEventType.TURN_SIGNAL_OK))
     }
 
+    /** 우회전 [turnsAtM]마다 60m 전에 켜고 지난 뒤 10m에서 끈다. [missed] 번째 회전은 끝까지 안 켠다. */
+    private fun Drive.signalTurns(turnsAtM: List<Double>, missed: Set<Int>) {
+        val k = turnsAtM.indexOfFirst { traveledM < it + 10 }
+        val on = k >= 0 && k !in missed && turnsAtM[k] - traveledM <= 60
+        vehicle = vehicle.copy(turnSignal = if (on) TurnSignalState.RIGHT else TurnSignalState.OFF)
+    }
+
+    private val fourRights = listOf(400.0, 800.0, 1_200.0, 1_600.0)
+
+    private fun fourRightsDrive(missed: Set<Int>): Drive {
+        val d = Drive(testCourse(fourRights.mapIndexed { i, at -> maneuver(i, Skill.RIGHT_TURN, at) } + farMerge))
+        d.kmh = 40.0
+        d.run(1_620.0) { signalTurns(fourRights, missed) }
+        return d
+    }
+
+    @Test
+    fun `after two turns signalled in time the next near sentence drops the signal advice`() {
+        val d = fourRightsDrive(missed = emptySet())
+        assertEquals(List(4) { DriveEventType.TURN_SIGNAL_OK }, d.events.filter { it.name.startsWith("TURN_SIGNAL") })
+        val near = d.of(FeedbackType.TURN_GUIDANCE).map { it.second.text }
+        assertEquals(near.toString(), 4, near.size)
+        // OK 2번 뒤: 3·4번째 임박 문장에 "깜빡이를 켜 주세요"가 없다.
+        assertTrue(near[0].endsWith(FeedbackMessages.TURN_SIGNAL))
+        assertTrue(near[1].endsWith(FeedbackMessages.TURN_SIGNAL))
+        assertEquals("곧 우회전이에요.", near[2])
+        assertEquals("곧 우회전이에요.", near[3])
+        assertTrue(d.of(FeedbackType.TURN_SIGNAL_MISSING).isEmpty())
+    }
+
+    @Test
+    fun `a quiet turn left unsignalled still gets the reminder, and the next turn gets the advice back`() {
+        val d = fourRightsDrive(missed = setOf(2))
+        assertEquals(
+            listOf(DriveEventType.TURN_SIGNAL_OK, DriveEventType.TURN_SIGNAL_OK, DriveEventType.TURN_SIGNAL_MISSED, DriveEventType.TURN_SIGNAL_OK),
+            d.events.filter { it.name.startsWith("TURN_SIGNAL") },
+        )
+        val texts = d.texts()
+        val third = texts.indexOfFirst { it == "곧 우회전이에요." }
+        assertTrue(texts.toString(), third >= 0)
+        // 깜빡이 말을 뺀 회전에서도 안 켠 채 다가가면 바로 다음 문장이 재안내다.
+        assertEquals(FeedbackMessages.TURN_SIGNAL, texts[third + 1])
+        assertEquals(FeedbackType.TURN_SIGNAL_MISSING, d.heard[third + 1].second.type)
+        assertTrue("재안내는 그 회전 전", d.heard[third + 1].first < fourRights[2])
+        // 놓친 뒤 다음 회전은 다시 붙인다.
+        val near = d.of(FeedbackType.TURN_GUIDANCE).map { it.second.text }
+        assertEquals(near.toString(), "곧 우회전이에요. 깜빡이를 켜 주세요.", near[3])
+    }
+
+    @Test
+    fun `the streak counts only turns in a row - ok, missed, ok keeps the advice`() {
+        val d = fourRightsDrive(missed = setOf(1))
+        val near = d.of(FeedbackType.TURN_GUIDANCE).map { it.second.text }
+        assertEquals(near.toString(), 4, near.size)
+        assertTrue(near.toString(), near.all { it.endsWith(FeedbackMessages.TURN_SIGNAL) })
+    }
+
     @Test
     fun `turns close together are said in one sentence and the second gets nothing more`() {
         val d = Drive(testCourse(listOf(maneuver(0, Skill.RIGHT_TURN, 400.0), maneuver(1, Skill.RIGHT_TURN, 480.0), farMerge)))
