@@ -2,7 +2,7 @@
   "packageName": "com.taraang.app",
   "appDescription": "A driving practice coach for new drivers that recommends practice courses by skill level and reviews each drive.",
   "invokeWord": "타랑",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "actionCalls": [
     {
       "type": "function",
